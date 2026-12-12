@@ -1,5 +1,43 @@
 # 更新日志 (Changelog)
 
+## v1.2.0
+
+### 路由分流诊断与单节点出口 / AI 解锁静默探测
+- **离线分流模拟诊断（规则页内置）**：
+  - 在「规则」页顶部新增可折叠分流诊断条，支持输入任意域名、IPv4/IPv6（及桌面端进程名 / OpenWrt 局域网设备 IP），按 Mio 真实四层优先级（`① 设备策略 → ② 我的手动规则 → ③ 内置/订阅规则集 → ④ 兜底策略`）精准推演命中规则、完整解析链与最终落地节点，并支持一键「覆写为我的规则」。
+- **单节点出口 IP 与 AI / 流媒体解锁静默探测**：
+  - 通过隔离的本地回环探针通道（`__mio_probe_in` + 隐藏组 `__MioProbe`）独立测试任意单个节点的真实出口 IP、国家/城市、ASN/运营商、住宅/机房倾向，以及 **OpenAI / ChatGPT、Claude、Google / Gemini、YouTube、Netflix、Disney+** 的实际解锁状态与延迟，**全程不切换、不打断当前全局代理连接**；在代理节点卡片、世界地图节点列表与自建/链式节点卡片均可一键触发。
+
+### 加密配置备份与桌面 ↔ OpenWrt WebDAV 跨端同步
+- **端到端加密本地备份与跨端云同步**：
+  - 在「设置 → 更新与维护」新增跨端同步模块，支持本地 JSON 导出/导入与 WebDAV（坚果云 / Alist / Nextcloud / 群晖等）一键测试、推送与拉取。
+  - 可选口令启用 **PBKDF2-HMAC-SHA256 + AES-256-GCM** 认证加密，支持勾选同步范围（订阅列表、本地 YAML、我的手动规则、自定义分组、自建与链式节点、OpenWrt 设备策略、YAML 全局覆写），并在应用前弹出差异预览弹窗自由选择「智能合并」或「完全覆盖」。
+  - **本机运行态安全隔离**：同步过程绝不覆盖每台设备专属的系统代理、TUN 透明代理、监听端口、本地控制 API 开关与访问密钥，电脑与路由器之间互传零冲突，重载失败自动原子回滚配置与本地 Provider 文件。
+
+### OpenWrt 路由器面板一键安全升级
+- **全链路安全校验 + 自动回滚保护**：
+  - GitHub Release CI 同步产出架构专属 `SHA256SUMS-{arch}.txt` 校验清单；OpenWrt 面板「检查更新」检测到新版后支持一键在线升级。
+  - 升级流程强制从官方仓库确定性拉取对应架构安装包与 `SHA256SUMS`，执行 **Fail-Closed SHA256 摘要校验**、防目录穿越与体积上限解压、`--version` 架构兼容性冒烟自检、原子替换 `/usr/bin/kaze-openwrt`（规避 Linux `ETXTBSY`）与 LuCI 缓存刷新，并通过 `setsid` 会话脱离看门狗重启 `procd` 服务——新进程健康存活后自动清理 `.bak` 释放闪存，异常启动则自动回滚旧版本重启。
+
+### 小白友好链式代理 (`dialer-proxy`) 与独立节点导入
+- **「订阅管理 | 自建与链式节点」三步可视化向导**：
+  - 支持两种落地节点来源：**直接从已有订阅节点池挑选**（自动克隆配置）或 **粘贴独立分享链接 / 住宅代理**（兼容 `vless://` 含 Reality/XTLS、`vmess://`、`trojan://`、`ss://`、`hy2://` / `hysteria2://`、`socks5://`、`http://` 与 `ip:port:user:pass` 快捷格式及手动表单）。
+  - 内置可折叠 30 秒链路示意图与三大场景一键预设（AI 纯净住宅出口 / 流媒体解锁 / 独立节点），自动为引用 `proxy-provider` 节点的前置中转生成隐藏单节点组 `__MioRelay_N`，并内置防自循环校验，在多合一与单订阅双模式下稳定生效。
+
+### YAML 全局覆写（深度合并 + `mihomo -t` 真内核预检）
+- **无损深度定制 Mihomo 底层配置**：
+  - 在「设置 → 高级与调试」新增「YAML 全局覆写」卡片与宽屏编辑器（桌面端与 OpenWrt 双端同步支持），在多合一与单订阅生成最终配置末尾统一合并，支持 `dns` / `tun` / `sniffer` / `hosts` / `experimental` 等 Map 递归深度合并与 `null` 删键。
+  - 支持 7 个专用列表操作符（合并后自动剥离）：`prepend-rules`、`append-rules`（自动插在末尾 `MATCH,...` 之前）、`prepend/append-proxies`、`prepend/append-proxy-groups` 与 `append-fake-ip-filter`。
+  - **多层防锁死安全边界**：自动屏蔽并保护 `external-controller*`、`secret`、`__mio_probe_in`、`__MioProbe` 与 `__MioRelay_*`；防御 YAML 锚点/别名内存放大攻击（Alias Bomb）；开启保存前强制执行真实 **`mihomo -t`** 校验拦截错误，并支持随时一键关闭总开关紧急绕过而不丢失已编辑 YAML；编辑器内置常用片段与实时 Markdown 编写教程页签。
+
+### 桌面端可选本地控制 API 与面向 AI 的自描述文档体系
+- **桌面端可选本地控制 API（默认关闭，端口 `19198`）**：
+  - 在「设置 → 高级与调试 → 本地控制 API 与 AI 接入」可一键热启停本地 HTTP API（无需重启 Mio 或中断代理），与 OpenWrt 共用对称的 `/api/*` 契约。
+  - 默认严格绑定 `127.0.0.1`，内置常量时间 Bearer Token 鉴权、一键重置令牌、拦截跨站 `Sec-Fetch-Site` / 浏览器 `Origin` 请求、严格回环 `Host` 防 DNS Rebinding 校验，以及对外 `GET /api/state` 敏感密码/令牌自动脱敏。
+- **动态 Markdown 文档接口与仓库级 AI 指南**：
+  - 桌面端与 OpenWrt 双端同步提供 **`GET /api/ai-guide`**（返回 `text/markdown; charset=utf-8`），实时注入当前运行端口、分流模式、活跃策略组列表、Mio 控制 API 与 Mihomo `19097` 外部控制端口分工及完整 YAML 覆写编写教程（加 `?section=yaml` 仅输出 YAML 教程）。
+  - 仅在开启本地控制 API（及 OpenWrt 端）时呈现「**复制 AI 接入提示词**」与「**查看实时 AI 文档 (MD)**」弹窗（升级 `MarkdownView` 支持 GFM 表格与转义管道符渲染），同步在仓库新增 `docs/AI_GUIDE.md` 与根目录 `llms.txt`。
+
 ## v1.1.2
 
 ### 全站极简去描边视觉重构与设置页五分类重排

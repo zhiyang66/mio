@@ -66,6 +66,16 @@
   background: var(--surface-high);
 }
 
+.btn-ghost {
+  background: transparent;
+  border-color: transparent;
+  color: var(--text-sub);
+}
+.btn-ghost:hover:not(:disabled) {
+  background: var(--surface-container);
+  color: var(--text);
+}
+
 .btn-tint {
   background: var(--primary-tint);
   color: var(--on-primary-tint);

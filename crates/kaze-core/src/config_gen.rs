@@ -8,6 +8,26 @@ use std::collections::HashSet;
 use std::fs;
 use std::path::Path;
 
+pub const PROBE_GROUP_NAME: &str = "__MioProbe";
+pub const PROBE_LISTENER_NAME: &str = "__mio_probe_in";
+
+/// Deterministic local loopback port for silent single-node exit & unlock probing.
+/// Avoids colliding with `mixed_port`, `controller_port`, and `local_api_port`.
+pub fn probe_port(cfg: &AppConfig) -> u16 {
+    let mut port = cfg.settings.controller_port.saturating_add(1);
+    for _ in 0..32 {
+        if port >= 1024
+            && port != cfg.settings.mixed_port
+            && port != cfg.settings.controller_port
+            && port != cfg.settings.local_api_port
+        {
+            return port;
+        }
+        port = if port >= 65000 { 19099 } else { port + 1 };
+    }
+    19109
+}
+
 pub(crate) const EXCLUDE_INFO_REGEX: &str =
     "(?i)traffic|expire|到期|剩余|剩余流量|已用流量|总流量|流量剩余|流量重置|流量[:：]|官网|重置|过期|套餐|更新订阅|订阅地址|电报群|交流群|通知群|官方群|群组|通知|维护|失联|网址|邀请";
 
@@ -429,7 +449,7 @@ fn emit_device_policy_rules(
     }
 }
 
-fn is_openwrt_mode() -> bool {
+pub fn is_openwrt_mode() -> bool {
     std::env::var("KAZE_OPENWRT_MODE")
         .ok()
         .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
@@ -661,15 +681,339 @@ fn build_base_settings(root: &mut Mapping, cfg: &AppConfig, openwrt_mode: bool) 
     insert(root, "sniffer", Value::Mapping(sniffer));
 }
 
-pub fn generate_mihomo_yaml(cfg: &AppConfig, runtime_dir: &Path) -> Result<String> {
-    generate_mihomo_yaml_with_mode(cfg, runtime_dir, is_openwrt_mode())
+fn strip_sub_prefix(name: &str) -> &str {
+    if let Some(rest) = name.strip_prefix('[') {
+        if let Some(idx) = rest.find("] ") {
+            return rest[idx + 2..].trim();
+        }
+    }
+    name.trim()
 }
 
+fn collect_all_cached_sub_node_names(
+    runtime_dir: &Path,
+    provider_prefixes: &[(String, String)],
+) -> Vec<(String, String, String)> {
+    let mut out = Vec::new();
+    for (sid, prefix) in provider_prefixes {
+        let path = runtime_dir.join("providers").join(format!("{}.yaml", sid));
+        let Ok(raw) = fs::read_to_string(&path) else {
+            continue;
+        };
+        let Ok(Value::Mapping(doc)) = serde_yaml::from_str::<Value>(&raw) else {
+            continue;
+        };
+        let Some(Value::Sequence(proxies)) = doc.get(&y_str("proxies")) else {
+            continue;
+        };
+        for item in proxies {
+            if let Some(raw_name) = item
+                .as_mapping()
+                .and_then(|m| m.get(&y_str("name")))
+                .and_then(|v| v.as_str())
+                .map(|s| s.trim())
+                .filter(|s| !s.is_empty())
+            {
+                let full = format!("{}{}", prefix, raw_name);
+                out.push((sid.clone(), raw_name.to_string(), full));
+            }
+        }
+    }
+    out
+}
+
+fn has_dialer_cycle(
+    start: &str,
+    dialer_map: &std::collections::HashMap<String, String>,
+) -> bool {
+    let mut visited = HashSet::new();
+    let mut cur = start;
+    while let Some(next) = dialer_map.get(cur) {
+        if next == start || !visited.insert(next.as_str()) {
+            return true;
+        }
+        cur = next.as_str();
+    }
+    false
+}
+
+/// Resolves enabled custom / chained nodes into Mihomo `proxies:` YAML entries and
+/// returns `(proxy_yamls, enabled_names, group_name -> Vec<node_name>, hidden_relay_groups)`.
+/// Note: Mihomo's `dialer-proxy` only accepts top-level proxies or proxy-groups, NOT direct
+/// proxy-provider node names. Whenever a user selects a specific provider node as front relay
+/// in Mode A, we emit a `hidden: true` single-node relay group backed by that provider!
+fn build_custom_nodes_payload(
+    cfg: &AppConfig,
+    runtime_dir: &Path,
+    provider_prefixes: &[(String, String)],
+    available_group_names: &HashSet<String>,
+    existing_proxy_names: &HashSet<String>,
+    default_group: Option<&str>,
+    providers_backed: bool,
+) -> (
+    Vec<Value>,
+    Vec<String>,
+    std::collections::HashMap<String, Vec<String>>,
+    Vec<Value>,
+) {
+    let sub_node_triples = collect_all_cached_sub_node_names(runtime_dir, provider_prefixes);
+
+    let enabled_nodes: Vec<&crate::models::CustomNode> = cfg
+        .custom_nodes
+        .iter()
+        .filter(|n| {
+            let nm = n.name.trim();
+            n.enabled
+                && !nm.is_empty()
+                && nm != "DIRECT"
+                && nm != "REJECT"
+                && nm != "GLOBAL"
+                && nm != PROBE_GROUP_NAME
+                && !existing_proxy_names.contains(nm)
+        })
+        .collect();
+
+    if enabled_nodes.is_empty() {
+        return (
+            Vec::new(),
+            Vec::new(),
+            std::collections::HashMap::new(),
+            Vec::new(),
+        );
+    }
+
+    // Pre-filter to nodes that can actually build valid Mihomo YAML so custom_name_set never
+    // contains unbuildable nodes that would leave dangling dialer-proxy references.
+    let enabled_nodes: Vec<_> = enabled_nodes
+        .into_iter()
+        .filter(|n| crate::node_uri::build_custom_node_yaml(n, runtime_dir, cfg, None).is_some())
+        .collect();
+
+    if enabled_nodes.is_empty() {
+        return (
+            Vec::new(),
+            Vec::new(),
+            std::collections::HashMap::new(),
+            Vec::new(),
+        );
+    }
+
+    let custom_name_set: HashSet<&str> = enabled_nodes.iter().map(|n| n.name.trim()).collect();
+
+    // First pass: resolve each custom node's requested dialer-proxy
+    let mut resolved_dialers: std::collections::HashMap<String, String> =
+        std::collections::HashMap::new();
+    let mut relay_group_by_node: std::collections::HashMap<String, String> =
+        std::collections::HashMap::new();
+    let mut hidden_relay_groups: Vec<Value> = Vec::new();
+
+    for node in &enabled_nodes {
+        let nm = node.name.trim();
+        let Some(raw_dialer) = node
+            .dialer_proxy
+            .as_deref()
+            .map(|s| s.trim())
+            .filter(|s| !s.is_empty())
+        else {
+            continue;
+        };
+        if raw_dialer == nm || raw_dialer == "DIRECT" || raw_dialer == "REJECT" {
+            continue;
+        }
+        // 1. Exact group name or custom node name or existing top-level single-sub proxy name
+        let resolved = if available_group_names.contains(raw_dialer)
+            || custom_name_set.contains(raw_dialer)
+            || existing_proxy_names.contains(raw_dialer)
+        {
+            Some(raw_dialer.to_string())
+        } else {
+            // 2. Subscription provider node name (exact full match or prefix-adapted match)
+            let bare = strip_sub_prefix(raw_dialer);
+            let matched = sub_node_triples
+                .iter()
+                .find(|(_, _, full)| full == raw_dialer)
+                .or_else(|| {
+                    sub_node_triples
+                        .iter()
+                        .find(|(_, raw, _)| raw == raw_dialer || raw == bare)
+                });
+            if let Some((sid, _, full)) = matched {
+                if providers_backed {
+                    let relay_name = if let Some(existing_rg) = relay_group_by_node.get(full) {
+                        existing_rg.clone()
+                    } else {
+                        let rg_name = format!("__MioRelay_{}", hidden_relay_groups.len() + 1);
+                        let mut rg = Mapping::new();
+                        insert(&mut rg, "name", y_str(&rg_name));
+                        insert(&mut rg, "type", y_str("select"));
+                        insert(&mut rg, "hidden", y_bool(true));
+                        insert(&mut rg, "use", y_seq(vec![y_str(sid)]));
+                        insert(
+                            &mut rg,
+                            "filter",
+                            y_str(&format!("^{}$", regex::escape(full))),
+                        );
+                        hidden_relay_groups.push(Value::Mapping(rg));
+                        relay_group_by_node.insert(full.clone(), rg_name.clone());
+                        rg_name
+                    };
+                    Some(relay_name)
+                } else {
+                    Some(full.clone())
+                }
+            } else {
+                None
+            }
+        };
+        if let Some(target) = resolved {
+            resolved_dialers.insert(nm.to_string(), target);
+        }
+    }
+
+    // Break any cycle among custom nodes safely so Mihomo never rejects config
+    let mut safe_dialers = resolved_dialers.clone();
+    for node in &enabled_nodes {
+        let nm = node.name.trim();
+        if has_dialer_cycle(nm, &safe_dialers) {
+            safe_dialers.remove(nm);
+        }
+    }
+
+    let mut proxy_yamls: Vec<Value> = Vec::new();
+    let mut emitted_names: Vec<String> = Vec::new();
+    let mut seen_names: HashSet<String> = HashSet::new();
+    let mut by_group: std::collections::HashMap<String, Vec<String>> =
+        std::collections::HashMap::new();
+
+    for node in &enabled_nodes {
+        let nm = node.name.trim().to_string();
+        if !seen_names.insert(nm.clone()) {
+            continue;
+        }
+        let dialer = safe_dialers.get(&nm).map(|s| s.as_str());
+        let Some(yaml_map) = crate::node_uri::build_custom_node_yaml(node, runtime_dir, cfg, dialer)
+        else {
+            continue;
+        };
+        proxy_yamls.push(Value::Mapping(yaml_map));
+        emitted_names.push(nm.clone());
+
+        let mut assigned = false;
+        for tg in &node.target_groups {
+            let tg = tg.trim();
+            // Guard against Group -> CustomNode -> dialer-proxy: Group cycle
+            if !tg.is_empty() && available_group_names.contains(tg) && dialer != Some(tg) {
+                by_group.entry(tg.to_string()).or_default().push(nm.clone());
+                assigned = true;
+            }
+        }
+        if !assigned {
+            if let Some(def_g) = default_group {
+                if dialer != Some(def_g) {
+                    by_group
+                        .entry(def_g.to_string())
+                        .or_default()
+                        .push(nm.clone());
+                }
+            }
+        }
+    }
+
+    (proxy_yamls, emitted_names, by_group, hidden_relay_groups)
+}
+
+fn append_probe_listener_and_group(
+    root: &mut Mapping,
+    cfg: &AppConfig,
+    provider_ids: &[String],
+    extra_proxy_names: &[String],
+) {
+    // 1. Add silent loopback HTTP listener bound strictly to 127.0.0.1
+    let mut listener = Mapping::new();
+    insert(&mut listener, "name", y_str(PROBE_LISTENER_NAME));
+    insert(&mut listener, "type", y_str("http"));
+    insert(&mut listener, "listen", y_str("127.0.0.1"));
+    insert(&mut listener, "port", y_u64(probe_port(cfg) as u64));
+    insert(&mut listener, "proxy", y_str(PROBE_GROUP_NAME));
+
+    let mut listeners = root
+        .get(&y_str("listeners"))
+        .and_then(|v| v.as_sequence())
+        .cloned()
+        .unwrap_or_default();
+    listeners.retain(|item| {
+        item.as_mapping()
+            .and_then(|m| m.get(&y_str("name")))
+            .and_then(|v| v.as_str())
+            != Some(PROBE_LISTENER_NAME)
+    });
+    listeners.push(Value::Mapping(listener));
+    insert(root, "listeners", y_seq(listeners));
+
+    // 2. Add hidden __MioProbe select group with all proxies + providers + DIRECT
+    let mut probe_group = Mapping::new();
+    insert(&mut probe_group, "name", y_str(PROBE_GROUP_NAME));
+    insert(&mut probe_group, "type", y_str("select"));
+    insert(&mut probe_group, "hidden", y_bool(true));
+
+    let mut p_refs: Vec<Value> = vec![y_str("DIRECT")];
+    let mut seen: HashSet<String> = HashSet::from(["DIRECT".to_string()]);
+    for pname in extra_proxy_names {
+        if seen.insert(pname.clone()) {
+            p_refs.push(y_str(pname));
+        }
+    }
+    insert(&mut probe_group, "proxies", y_seq(p_refs));
+    if !provider_ids.is_empty() {
+        insert(
+            &mut probe_group,
+            "use",
+            y_seq(provider_ids.iter().map(|i| y_str(i)).collect()),
+        );
+    }
+
+    let mut groups = root
+        .get(&y_str("proxy-groups"))
+        .and_then(|v| v.as_sequence())
+        .cloned()
+        .unwrap_or_default();
+    groups.retain(|item| {
+        item.as_mapping()
+            .and_then(|m| m.get(&y_str("name")))
+            .and_then(|v| v.as_str())
+            != Some(PROBE_GROUP_NAME)
+    });
+    groups.push(Value::Mapping(probe_group));
+    insert(root, "proxy-groups", y_seq(groups));
+}
+
+pub fn generate_mihomo_yaml(cfg: &AppConfig, runtime_dir: &Path) -> Result<String> {
+    let (yaml, _) = generate_mihomo_yaml_with_mode_and_report(cfg, runtime_dir, is_openwrt_mode())?;
+    Ok(yaml)
+}
+
+pub fn generate_mihomo_yaml_with_report(
+    cfg: &AppConfig,
+    runtime_dir: &Path,
+) -> Result<(String, crate::override_yaml::OverrideApplyReport)> {
+    generate_mihomo_yaml_with_mode_and_report(cfg, runtime_dir, is_openwrt_mode())
+}
+
+#[cfg(test)]
 fn generate_mihomo_yaml_with_mode(
     cfg: &AppConfig,
     runtime_dir: &Path,
     openwrt_mode: bool,
 ) -> Result<String> {
+    let (yaml, _) = generate_mihomo_yaml_with_mode_and_report(cfg, runtime_dir, openwrt_mode)?;
+    Ok(yaml)
+}
+
+fn generate_mihomo_yaml_with_mode_and_report(
+    cfg: &AppConfig,
+    runtime_dir: &Path,
+    openwrt_mode: bool,
+) -> Result<(String, crate::override_yaml::OverrideApplyReport)> {
     store::ensure_dirs()?;
 
     // Mode B: Single-subscription exclusive mode (keep active subscription's own groups & rules)
@@ -809,8 +1153,112 @@ fn generate_mihomo_yaml_with_mode(
                                 insert(&mut sub_map, "rules", y_seq(custom_prefix));
                             }
 
-                            return serde_yaml::to_string(&Value::Mapping(sub_map))
-                                .context("failed to serialize single-sub Mihomo YAML");
+                            // Inject enabled custom / chained nodes into single-sub YAML + silent probe listener
+                            let existing_sub_proxy_names: HashSet<String> = sub_map
+                                .get(&y_str("proxies"))
+                                .and_then(|v| v.as_sequence())
+                                .map(|seq| {
+                                    seq.iter()
+                                        .filter_map(|p| {
+                                            p.as_mapping()
+                                                .and_then(|m| m.get(&y_str("name")))
+                                                .and_then(|n| n.as_str())
+                                                .map(|s| s.to_string())
+                                        })
+                                        .collect()
+                                })
+                                .unwrap_or_default();
+                            let single_prov_prefixes = vec![(sub.id.clone(), String::new())];
+                            let (custom_yamls, _custom_names, custom_by_group, _) =
+                                build_custom_nodes_payload(
+                                    cfg,
+                                    runtime_dir,
+                                    &single_prov_prefixes,
+                                    &sub_group_names,
+                                    &existing_sub_proxy_names,
+                                    single_fallback_group.as_deref(),
+                                    false,
+                                );
+                            if !custom_yamls.is_empty() {
+                                let mut proxies_seq = sub_map
+                                    .get(&y_str("proxies"))
+                                    .and_then(|v| v.as_sequence())
+                                    .cloned()
+                                    .unwrap_or_default();
+                                proxies_seq.extend(custom_yamls);
+                                insert(&mut sub_map, "proxies", y_seq(proxies_seq));
+
+                                if let Some(Value::Sequence(gs)) =
+                                    sub_map.get_mut(&y_str("proxy-groups"))
+                                {
+                                    for g in gs.iter_mut() {
+                                        let Some(gm) = g.as_mapping_mut() else {
+                                            continue;
+                                        };
+                                        let gname = gm
+                                            .get(&y_str("name"))
+                                            .and_then(|v| v.as_str())
+                                            .unwrap_or("")
+                                            .to_string();
+                                        if let Some(inject_list) = custom_by_group.get(&gname) {
+                                            let mut existing = gm
+                                                .get(&y_str("proxies"))
+                                                .and_then(|v| v.as_sequence())
+                                                .cloned()
+                                                .unwrap_or_default();
+                                            let mut prepended: Vec<Value> = inject_list
+                                                .iter()
+                                                .map(|n| y_str(n))
+                                                .collect();
+                                            for item in existing.drain(..) {
+                                                let dup = item
+                                                    .as_str()
+                                                    .map(|s| inject_list.iter().any(|x| x == s))
+                                                    .unwrap_or(false);
+                                                if !dup {
+                                                    prepended.push(item);
+                                                }
+                                            }
+                                            insert(gm, "proxies", y_seq(prepended));
+                                        }
+                                    }
+                                }
+                            }
+
+                            let override_report = if cfg.global_override.enabled
+                                && !cfg.global_override.yaml.trim().is_empty()
+                            {
+                                crate::override_yaml::apply_global_override(
+                                    &mut sub_map,
+                                    &cfg.global_override.yaml,
+                                )?
+                            } else {
+                                crate::override_yaml::OverrideApplyReport::default()
+                            };
+
+                            let probe_extra =
+                                crate::override_yaml::collect_top_level_proxy_names(&sub_map);
+                            let sub_provider_ids: Vec<String> = sub_map
+                                .get(&y_str("proxy-providers"))
+                                .and_then(|v| v.as_mapping())
+                                .map(|m| {
+                                    m.keys()
+                                        .filter_map(|k| k.as_str().map(|s| s.to_string()))
+                                        .collect()
+                                })
+                                .unwrap_or_default();
+                            if !probe_extra.is_empty() || !sub_provider_ids.is_empty() {
+                                append_probe_listener_and_group(
+                                    &mut sub_map,
+                                    cfg,
+                                    &sub_provider_ids,
+                                    &probe_extra,
+                                );
+                            }
+
+                            let yaml = serde_yaml::to_string(&Value::Mapping(sub_map))
+                                .context("failed to serialize single-sub Mihomo YAML")?;
+                            return Ok((yaml, override_report));
                         }
                     }
                 }
@@ -846,6 +1294,9 @@ fn generate_mihomo_yaml_with_mode(
     let mut provider_prefixes: Vec<(String, String)> = Vec::new();
 
     for sub in &enabled_subs {
+        if store::validate_sub_id(&sub.id).is_err() {
+            continue;
+        }
         let mut p = Mapping::new();
         let rel_path = format!("./providers/{}.yaml", sub.id);
 
@@ -918,16 +1369,47 @@ fn generate_mihomo_yaml_with_mode(
         insert(&mut root, "hosts", Value::Mapping(merged_hosts));
     }
 
-    let effective_groups = if cfg.proxy_groups.is_empty() && !all_ids.is_empty() {
+    let has_enabled_custom_nodes = cfg
+        .custom_nodes
+        .iter()
+        .any(|n| n.enabled && !n.name.trim().is_empty());
+
+    let effective_groups = if cfg.proxy_groups.is_empty() && (!all_ids.is_empty() || has_enabled_custom_nodes) {
         crate::models::default_proxy_groups()
     } else {
         cfg.proxy_groups.clone()
     };
 
+    let planned_group_names: HashSet<String> = effective_groups
+        .iter()
+        .map(|g| g.name.clone())
+        .collect();
+    let planned_default_group = effective_groups
+        .iter()
+        .find(|g| g.id != "grp-reject" && g.name != "广告拦截")
+        .map(|g| g.name.as_str());
+    let (custom_proxy_yamls, enabled_custom_names, custom_nodes_by_group, hidden_relay_groups) =
+        build_custom_nodes_payload(
+            cfg,
+            runtime_dir,
+            &provider_prefixes,
+            &planned_group_names,
+            &HashSet::new(),
+            planned_default_group,
+            true,
+        );
+    let enabled_custom_set: HashSet<&str> =
+        enabled_custom_names.iter().map(|s| s.as_str()).collect();
+    let has_any_proxy_source = !all_ids.is_empty() || !enabled_custom_names.is_empty();
+
+    if !custom_proxy_yamls.is_empty() {
+        insert(&mut root, "proxies", y_seq(custom_proxy_yamls));
+    }
+
     let mut groups: Vec<Value> = Vec::new();
     let mut valid_group_names: HashSet<String> = HashSet::new();
 
-    if !all_ids.is_empty() {
+    if has_any_proxy_source {
         let enabled_set: HashSet<&str> = all_ids.iter().map(|s| s.as_str()).collect();
         let has_both_roles = !primary_ids.is_empty() && !backup_ids.is_empty();
 
@@ -1021,31 +1503,60 @@ fn generate_mihomo_yaml_with_mode(
             if has_explicit_nodes {
                 // Explicit node selection mode: pin group strictly to user-picked nodes
                 // without injecting meta groups or EXCLUDE_INFO_REGEX.
-                let exact_filter = build_explicit_nodes_filter(
-                    &explicit_nodes,
-                    runtime_dir,
-                    &selected_provider_ids,
-                    &provider_prefixes,
-                );
-                insert(&mut g, "use", y_seq(selected_providers));
-                insert(&mut g, "filter", y_str(&exact_filter));
+                let explicit_custom: Vec<Value> = explicit_nodes
+                    .iter()
+                    .filter(|n| enabled_custom_set.contains(n.as_str()))
+                    .map(|n| y_str(n))
+                    .collect();
+                let explicit_sub: Vec<String> = explicit_nodes
+                    .iter()
+                    .filter(|n| !enabled_custom_set.contains(n.as_str()))
+                    .cloned()
+                    .collect();
+                if !explicit_custom.is_empty() {
+                    insert(&mut g, "proxies", y_seq(explicit_custom));
+                }
+                if !explicit_sub.is_empty() && !selected_providers.is_empty() {
+                    let exact_filter = build_explicit_nodes_filter(
+                        &explicit_sub,
+                        runtime_dir,
+                        &selected_provider_ids,
+                        &provider_prefixes,
+                    );
+                    insert(&mut g, "use", y_seq(selected_providers));
+                    insert(&mut g, "filter", y_str(&exact_filter));
+                } else if g.get(&y_str("proxies")).is_none() {
+                    insert(&mut g, "proxies", y_seq(vec![y_str("DIRECT")]));
+                }
             } else if gtype == "fallback"
                 && has_both_roles
                 && cg.subscription_ids.is_empty()
                 && cg.filter.trim().is_empty()
             {
                 // Multi-subscription failover: primary pool first, backup pool second
-                insert(
-                    &mut g,
-                    "proxies",
-                    y_seq(vec![y_str("主力自动"), y_str("备用自动")]),
-                );
+                let mut fb_refs: Vec<Value> = Vec::new();
+                if let Some(cnodes) = custom_nodes_by_group.get(&cg.name) {
+                    for cn in cnodes {
+                        fb_refs.push(y_str(cn));
+                    }
+                }
+                fb_refs.push(y_str("主力自动"));
+                fb_refs.push(y_str("备用自动"));
+                insert(&mut g, "proxies", y_seq(fb_refs));
             } else {
+                let targeted_custom = custom_nodes_by_group
+                    .get(&cg.name)
+                    .cloned()
+                    .unwrap_or_default();
                 if gtype == "select" {
                     let mut p_refs: Vec<Value> = Vec::new();
                     let prefer_direct = cg.id == "grp-apple-ms" || cg.name == "苹果与微软";
                     if prefer_direct {
                         p_refs.push(y_str("DIRECT"));
+                    }
+                    // Prepend user's custom / chained nodes targeting this group so they are 1 click away
+                    for cn in &targeted_custom {
+                        p_refs.push(y_str(cn));
                     }
 
                     // For region-filtered select groups (e.g. AI 服务 excluding HK), only create and
@@ -1053,7 +1564,8 @@ fn generate_mihomo_yaml_with_mode(
                     // >= 1 matching node; otherwise fall back safely to global Auto 自动测速 so
                     // empty filters never collapse into Mihomo COMPATIBLE (DIRECT).
                     let filter_trimmed = cg.filter.trim();
-                    if !filter_trimmed.is_empty()
+                    if !selected_providers.is_empty()
+                        && !filter_trimmed.is_empty()
                         && cached_providers_match_filter(
                             runtime_dir,
                             &selected_provider_ids,
@@ -1091,16 +1603,34 @@ fn generate_mihomo_yaml_with_mode(
                             p_refs.push(y_str(cname));
                         }
                     }
+                    if selected_providers.is_empty() && targeted_custom.is_empty() {
+                        for cn in &enabled_custom_names {
+                            p_refs.push(y_str(cn));
+                        }
+                    }
                     if !prefer_direct {
                         p_refs.push(y_str("DIRECT"));
                     }
                     insert(&mut g, "proxies", y_seq(p_refs));
+                } else {
+                    // url-test / fallback / load-balance: include targeted custom nodes (or all custom nodes if no subscriptions)
+                    let mut c_refs: Vec<Value> = targeted_custom.iter().map(|n| y_str(n)).collect();
+                    if selected_providers.is_empty() && c_refs.is_empty() {
+                        c_refs = enabled_custom_names.iter().map(|n| y_str(n)).collect();
+                    }
+                    if !c_refs.is_empty() {
+                        insert(&mut g, "proxies", y_seq(c_refs));
+                    }
                 }
-                insert(&mut g, "use", y_seq(selected_providers));
-                if !cg.filter.trim().is_empty() {
-                    insert(&mut g, "filter", y_str(cg.filter.trim()));
+                if !selected_providers.is_empty() {
+                    insert(&mut g, "use", y_seq(selected_providers));
+                    if !cg.filter.trim().is_empty() {
+                        insert(&mut g, "filter", y_str(cg.filter.trim()));
+                    }
+                    insert(&mut g, "exclude-filter", y_str(EXCLUDE_INFO_REGEX));
+                } else if g.get(&y_str("proxies")).is_none() {
+                    insert(&mut g, "proxies", y_seq(vec![y_str("DIRECT")]));
                 }
-                insert(&mut g, "exclude-filter", y_str(EXCLUDE_INFO_REGEX));
             }
 
             if gtype != "select" {
@@ -1127,13 +1657,14 @@ fn generate_mihomo_yaml_with_mode(
             groups.extend(aux);
         }
         groups.extend(hidden_auto_groups);
+        groups.extend(hidden_relay_groups);
     }
 
     if !groups.is_empty() {
         insert(&mut root, "proxy-groups", y_seq(groups));
     }
 
-    let default_proxy_target = if all_ids.is_empty() {
+    let default_proxy_target = if !has_any_proxy_source {
         "DIRECT"
     } else {
         effective_groups
@@ -1156,7 +1687,7 @@ fn generate_mihomo_yaml_with_mode(
     emit_device_policy_rules(
         cfg,
         &valid_group_names,
-        if all_ids.is_empty() {
+        if !has_any_proxy_source {
             None
         } else {
             Some(default_proxy_target)
@@ -1210,8 +1741,8 @@ fn generate_mihomo_yaml_with_mode(
             r.action.as_str()
         } else if valid_group_names.contains(&r.action) {
             r.action.as_str()
-        } else if all_ids.is_empty() {
-            // Without subscriptions, skip proxy-targeted rules (except DIRECT/REJECT)
+        } else if !has_any_proxy_source {
+            // Without subscriptions or custom nodes, skip proxy-targeted rules (except DIRECT/REJECT)
             continue;
         } else {
             default_proxy_target
@@ -1244,9 +1775,31 @@ fn generate_mihomo_yaml_with_mode(
     rules.push(y_str(&format!("MATCH,{}", default_proxy_target)));
     insert(&mut root, "rules", y_seq(rules));
 
+    let override_report = if cfg.global_override.enabled
+        && !cfg.global_override.yaml.trim().is_empty()
+    {
+        crate::override_yaml::apply_global_override(&mut root, &cfg.global_override.yaml)?
+    } else {
+        crate::override_yaml::OverrideApplyReport::default()
+    };
+
+    let probe_extra = crate::override_yaml::collect_top_level_proxy_names(&root);
+    let surviving_providers: Vec<String> = root
+        .get(&y_str("proxy-providers"))
+        .and_then(|v| v.as_mapping())
+        .map(|m| {
+            m.keys()
+                .filter_map(|k| k.as_str().map(|s| s.to_string()))
+                .collect()
+        })
+        .unwrap_or_default();
+    if !surviving_providers.is_empty() || !probe_extra.is_empty() {
+        append_probe_listener_and_group(&mut root, cfg, &surviving_providers, &probe_extra);
+    }
+
     let yaml = serde_yaml::to_string(&Value::Mapping(root))
         .context("failed to serialize Mihomo YAML")?;
-    Ok(yaml)
+    Ok((yaml, override_report))
 }
 
 pub fn write_mihomo_config(cfg: &AppConfig) -> Result<String> {
@@ -1930,6 +2483,106 @@ rules:
         assert!(
             check.status.success(),
             "explicit selected_nodes mihomo -t failed:\n{}\n{}",
+            String::from_utf8_lossy(&check.stdout),
+            String::from_utf8_lossy(&check.stderr)
+        );
+    }
+
+    #[test]
+    fn custom_chained_nodes_and_probe_listener_pass_real_mihomo_validation() {
+        let tmp = std::env::temp_dir().join(format!("kaze-chain-test-{}", uuid::Uuid::new_v4()));
+        let prov = tmp.join("providers");
+        fs::create_dir_all(&prov).unwrap();
+
+        let sample_provider = r#"proxies:
+  - name: "🇭🇰 香港 IEPL 01"
+    type: ss
+    server: 127.0.0.1
+    port: 10011
+    cipher: aes-128-gcm
+    password: pass
+  - name: "🇺🇸 美国原生节点"
+    type: trojan
+    server: 127.0.0.1
+    port: 10012
+    password: secret
+    sni: us.example.com
+"#;
+        fs::write(prov.join("sub-main.yaml"), sample_provider).unwrap();
+
+        let mut cfg = AppConfig::default();
+        cfg.settings.use_client_rules = true;
+        cfg.subscriptions.push(Subscription {
+            id: "sub-main".into(),
+            name: "主机场".into(),
+            kind: "file".into(),
+            url: "local://sub-main.yaml".into(),
+            role: "primary".into(),
+            enabled: true,
+            interval: 3600,
+            prefix: String::new(),
+            updated_at: None,
+            traffic_info: None,
+        });
+        cfg.proxy_groups = crate::models::default_proxy_groups();
+
+        // 1. Standalone residential SOCKS5 chained via HK IEPL subscription node
+        cfg.custom_nodes.push(crate::models::CustomNode {
+            id: "cn-res".into(),
+            name: "🇺🇸 美国住宅 · 链式".into(),
+            source: "uri".into(),
+            uri: "198.51.100.88:10808:myuser:mypass".into(),
+            protocol: "socks5".into(),
+            server: "198.51.100.88".into(),
+            port: 10808,
+            source_subscription_id: None,
+            source_node_name: None,
+            dialer_proxy: Some("🇭🇰 香港 IEPL 01".into()),
+            target_groups: vec!["AI 服务".into()],
+            enabled: true,
+            comment: "AI 纯净落地".into(),
+        });
+
+        // 2. Existing subscription node cloned & chained via Proxy group
+        cfg.custom_nodes.push(crate::models::CustomNode {
+            id: "cn-clone".into(),
+            name: "🇺🇸 已有美国 · 经中转".into(),
+            source: "existing".into(),
+            uri: String::new(),
+            protocol: "trojan".into(),
+            server: "127.0.0.1".into(),
+            port: 10012,
+            source_subscription_id: Some("sub-main".into()),
+            source_node_name: Some("🇺🇸 美国原生节点".into()),
+            dialer_proxy: Some("Proxy 节点选择".into()),
+            target_groups: vec!["AI 服务".into(), "Streaming 流媒体".into()],
+            enabled: true,
+            comment: "复用已有节点走链式".into(),
+        });
+
+        let yaml = generate_mihomo_yaml_with_mode(&cfg, &tmp, false).unwrap();
+        assert!(yaml.contains("__MioRelay_1"));
+        assert!(yaml.contains("dialer-proxy: __MioRelay_1"));
+        assert!(yaml.contains("dialer-proxy: Proxy 节点选择") || yaml.contains("dialer-proxy: 'Proxy 节点选择'"));
+        assert!(yaml.contains("__MioProbe"));
+        assert!(yaml.contains("__mio_probe_in"));
+
+        let bin = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../src-tauri/binaries")
+            .join(crate::mihomo::MihomoManager::target_sidecar_name());
+        let cfg_path = tmp.join("chain-probe.yaml");
+        fs::write(&cfg_path, &yaml).unwrap();
+        let check = Command::new(&bin)
+            .args(["-t", "-d"])
+            .arg(&tmp)
+            .arg("-f")
+            .arg(&cfg_path)
+            .output()
+            .expect("mihomo -t failed");
+        let _ = fs::remove_dir_all(&tmp);
+        assert!(
+            check.status.success(),
+            "chain + probe listener mihomo -t failed:\n{}\n{}",
             String::from_utf8_lossy(&check.stdout),
             String::from_utf8_lossy(&check.stderr)
         );

@@ -3,27 +3,43 @@ import type {
   AppSettings,
   AppStateSnapshot,
   AppUpdateInfo,
+  BackupExportResult,
+  BackupInspectResult,
+  BackupScopes,
   ConnectionsSnapshot,
   CoreUpdateInfo,
   CoreUpgradeResult,
+  CustomNode,
   CustomProxyGroup,
   CustomRule,
   DevicePolicy,
   DownloadedUpdateResult,
+  GlobalOverrideConfig,
+  GlobalOverrideValidationResult,
   LanDeviceItem,
+  LocalApiStatus,
   LogEntry,
+  NodeExitProbeResult,
+  OpenWrtUpgradeResult,
+  ParsedNodePreview,
   ProxiesOverview,
   ProxyMode,
+  RouteTestRequest,
+  RouteTestResult,
   RuleProviderItem,
   RuleSetEntriesPage,
   RuleSetGlobalMatch,
   RouterDiagnosticsLog,
   RuntimeInfo,
   RuntimeMode,
+  SaveGlobalOverrideResponse,
   SubscriptionInspection,
   SubscriptionYamlPayload,
   SystemAppProcess,
   TrafficSnapshot,
+  WebDavSyncConfig,
+  WebDavSyncResult,
+  WebDavTestResult,
 } from "../types";
 
 export const isTauri = (): boolean =>
@@ -138,7 +154,7 @@ export async function initRuntime(): Promise<RuntimeInfo> {
     currentRuntimeMode = "desktop";
     currentRuntimeInfo = {
       runtime: "desktop",
-      version: "1.1.2",
+      version: "1.2.0",
       arch: "desktop",
       authRequired: false,
       authenticated: true,
@@ -175,7 +191,7 @@ export async function initRuntime(): Promise<RuntimeInfo> {
   currentRuntimeMode = "preview";
   currentRuntimeInfo = {
     runtime: "preview",
-    version: "1.1.2",
+    version: "1.2.0",
     arch: "preview",
     authRequired: false,
     authenticated: true,
@@ -257,6 +273,10 @@ let previewState: AppStateSnapshot = {
       dnsFakeIp: true,
       autoCheckUpdate: true,
       updateCheckIntervalMins: 60,
+      localApiEnabled: false,
+      localApiPort: 19198,
+      localApiToken: "mio-preview-token-8f3c2d9a1b4e",
+      localApiAllowLan: false,
     },
     subscriptions: [
       {
@@ -459,11 +479,41 @@ let previewState: AppStateSnapshot = {
       },
     ],
     devicePolicies: [],
+    customNodes: [
+      {
+        id: "cn-demo-1",
+        name: "🇺🇸 美国住宅落地 · 链式",
+        source: "uri",
+        uri: "socks5://demo:pass@198.51.100.88:10808",
+        protocol: "socks5",
+        server: "198.51.100.88",
+        port: 10808,
+        sourceSubscriptionId: null,
+        sourceNodeName: null,
+        dialerProxy: "🇭🇰 HK-01 香港高速",
+        targetGroups: ["AI 服务"],
+        enabled: true,
+        comment: "AI 纯净住宅出口（经香港高速中转）",
+      },
+    ],
+    webdav: {
+      url: "",
+      username: "",
+      password: "",
+      fileName: "mio-sync.json",
+      lastSyncAt: null,
+      lastSyncAction: null,
+      lastSyncDevice: null,
+    },
+    globalOverride: {
+      enabled: false,
+      yaml: "",
+    },
   },
   core: {
     running: true,
     version: "v1.19.34",
-    appVersion: "1.1.2",
+    appVersion: "1.2.0",
     binaryPath: "src-tauri/binaries/mihomo-x86_64-unknown-linux-gnu",
     configPath: "~/.config/kaze/runtime/config.yaml",
     dataDir: "~/.config/kaze",
@@ -1647,26 +1697,27 @@ export const api = {
     if (isTauri()) return invoke("check_app_update");
     if (isOpenWrt()) return owrtFetch<AppUpdateInfo>("/api/updates/app");
     return {
-      currentVersion: "1.1.2",
-      latestVersion: "1.1.2",
+      currentVersion: "1.2.0",
+      latestVersion: "1.2.0",
       hasUpdate: false,
-      releaseName: "Mio v1.1.2",
+      releaseName: "Mio v1.2.0",
       releaseNotes: [
-        "### 界面质感、动效与世界地图全面升级",
-        "- **全站去描边极简重构**：移除全站 300 余处生硬边框，升级 6 套主题色阶浮起层次，顶栏精简为当前页标题，左下角升级为独立内核状态卡并展示 Mio 应用版本号。",
-        "- **设置页五分类 Tab 重排**：拆分为「常规与外观 / 代理与入口 / 虚拟网卡 / 高级与调试 / 更新与维护」，彻底告别长列表拥挤与多层叠框。",
-        "- **全站 Q 弹物理动效与 Tab 滑动胶囊**：侧边栏、分段 Tab 与 LuCI 顶栏均具备平滑弹簧位移动效，开关支持果冻弹性拉伸。",
-        "- **高端世界地图拓扑雷达**：新增 6 套主题制图材质、本机大圆航线弧光与流光脉冲、毛玻璃「全球/亚太/欧洲/美洲」弹性缩放、四角毛玻璃遥测 HUD 与智能防遮挡浮卡。",
-        "- **OpenWrt LuCI 右侧自动铺满与一键网页全屏**：自适应填满右侧视口高度与宽度，支持无刷新跨端口网页全屏（含 Esc 退出）。",
+        "### Mio v1.2.0 核心功能升级",
+        "- **路由分流诊断与单节点出口 / AI 解锁探测**：规则页支持输入域名/IP/进程实时模拟完整匹配路径；代理页与地图支持通过独立本地探针通道静默检测单节点出口 IP、归属地、ASN 及 OpenAI / Claude / Gemini / Netflix / Disney+ / YouTube 解锁状态，不打断当前上网线路。",
+        "- **加密配置备份与 WebDAV 跨端同步**：支持桌面端 ↔ OpenWrt 一键加密导出/导入及 WebDAV 云端同步（PBKDF2 + AES-256-GCM），可视化差异预览合并/覆盖，并自动隔离每台设备本机的 TUN/系统代理/监听端口/本地 API 开关。",
+        "- **OpenWrt 面板一键安全升级**：CI 自动生成 `SHA256SUMS` 校验清单，路由器面板支持在线下载、强制 SHA256 校验、`--version` 架构冒烟自检、原子二进制替换及 `setsid` 独立回滚看门狗。",
+        "- **小白友好链式代理 (`dialer-proxy`) 与独立节点导入**：订阅页新增「自建与链式节点」三步向导，支持直接挑选已有订阅节点或粘贴 `vless/vmess/trojan/ss/hy2/socks5/http` / 住宅代理 `ip:port:user:pass`，内置 30 秒链路示意图与场景预设，自动生成防环路隐藏中转组。",
+        "- **YAML 全局覆写（真内核预检）**：设置页新增全局覆写编辑器，支持多合一与单订阅双模式下的 Map 深度合并、7 个 `prepend/append` 列表操作符、受保护控制字段防锁死、防 Alias Bomb 与保存前 `mihomo -t` 真内核校验。",
+        "- **桌面端可选本地控制 API 与 AI 接入文档**：新增默认关闭的 `127.0.0.1:19198` 本地控制 API（Bearer 鉴权 + CSRF/Origin/DNS Rebinding 防护 + 敏感密码脱敏，与 OpenWrt `/api/*` 契约对齐），提供实时动态 Markdown 接口 `GET /api/ai-guide`（含 `?section=yaml` 覆写教程）、一键复制 AI 接入提示词以及仓库级 `docs/AI_GUIDE.md` 与 `llms.txt`。",
       ].join("\n"),
       publishedAt: new Date().toISOString(),
       htmlUrl: "https://github.com/zhiyang66/mio/releases",
-      assetName: "Mio_1.1.2_amd64.deb",
+      assetName: "Mio_1.2.0_amd64.deb",
       assetSize: 26_800_000,
       downloadUrl:
-        "https://github.com/zhiyang66/mio/releases/download/v1.1.2/Mio_1.1.2_amd64.deb",
+        "https://github.com/zhiyang66/mio/releases/download/v1.2.0/Mio_1.2.0_amd64.deb",
       repoUrl: "https://github.com/zhiyang66/mio",
-      message: "当前已是最新版本 v1.1.2",
+      message: "当前已是最新版本 v1.2.0",
     };
   },
   async downloadAppUpdate(
@@ -1722,5 +1773,576 @@ export const api = {
   },
   async openDownloadedFolder(filePath: string): Promise<void> {
     if (isTauri()) return invoke("open_downloaded_folder", { filePath });
+  },
+
+  // ---------- Feature 3: OpenWrt One-Click Self Upgrade ----------
+  async installOpenWrtAppUpdate(
+    targetVersion: string,
+    downloadUrl?: string | null
+  ): Promise<OpenWrtUpgradeResult> {
+    if (isOpenWrt()) {
+      return owrtFetch<OpenWrtUpgradeResult>("/api/updates/app/install", {
+        method: "POST",
+        body: JSON.stringify({ targetVersion, downloadUrl: downloadUrl ?? null }),
+      });
+    }
+    await new Promise((r) => window.setTimeout(r, 800));
+    return {
+      ok: true,
+      targetVersion: targetVersion.startsWith("v") ? targetVersion : `v${targetVersion}`,
+      arch: "x86_64",
+      sha256Verified: true,
+      message: `预览模式模拟：已校验并升级至 ${targetVersion}`,
+    };
+  },
+
+  // ---------- Feature 4: Custom & Chained Nodes ----------
+  async parseNodeUris(rawInput: string): Promise<ParsedNodePreview[]> {
+    if (isTauri()) return invoke("parse_node_uris", { input: rawInput });
+    if (isOpenWrt()) {
+      return owrtFetch<ParsedNodePreview[]>("/api/custom-nodes/parse", {
+        method: "POST",
+        body: JSON.stringify({ input: rawInput }),
+      });
+    }
+    return rawInput
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .filter((l) => l && !l.startsWith("#"))
+      .map((line) => {
+        const m4 = line.match(/^([^:\s]+):(\d+):([^:\s]+):(.+)$/);
+        if (m4) {
+          return {
+            ok: true,
+            rawLine: line,
+            name: `SOCKS5 (${m4[1]}:${m4[2]})`,
+            protocol: "socks5",
+            server: m4[1],
+            port: Number(m4[2]),
+            normalizedUri: `socks5://${encodeURIComponent(m4[3])}:${encodeURIComponent(m4[4])}@${m4[1]}:${m4[2]}`,
+            summary: "SOCKS5 住宅/认证代理",
+          };
+        }
+        const protoMatch = line.match(/^(vless|vmess|trojan|ss|hysteria2|hy2|socks5|socks|http|https):\/\//i);
+        if (!protoMatch) {
+          return {
+            ok: false,
+            rawLine: line,
+            name: "",
+            protocol: "",
+            server: "",
+            port: 0,
+            normalizedUri: "",
+            summary: "",
+            error: "无法识别节点格式，支持 vless/vmess/trojan/ss/hy2/socks5/http 或 IP:端口:账号:密码",
+          };
+        }
+        const rawProto = protoMatch[1].toLowerCase();
+        const proto = rawProto === "hy2" ? "hysteria2" : rawProto === "socks" ? "socks5" : rawProto;
+        const fragIdx = line.indexOf("#");
+        const frag = fragIdx >= 0 ? decodeURIComponent(line.slice(fragIdx + 1)) : "";
+        const hostMatch = line.match(/@([^/:?#]+):(\d+)/);
+        const server = hostMatch ? hostMatch[1] : "example.com";
+        const port = hostMatch ? Number(hostMatch[2]) : 443;
+        return {
+          ok: true,
+          rawLine: line,
+          name: frag || `${proto.toUpperCase()} (${server}:${port})`,
+          protocol: proto,
+          server,
+          port,
+          normalizedUri: line,
+          summary: `${proto.toUpperCase()} 节点`,
+        };
+      });
+  },
+  async saveCustomNode(
+    node: CustomNode,
+    selectAfterSave = false
+  ): Promise<AppStateSnapshot> {
+    if (isTauri()) return invoke("save_custom_node", { node, selectAfterSave });
+    if (isOpenWrt()) {
+      return owrtFetch<AppStateSnapshot>("/api/custom-nodes", {
+        method: "POST",
+        body: JSON.stringify({ node, selectAfterSave }),
+      });
+    }
+    const list = previewState.config.customNodes || [];
+    const nextNode: CustomNode = {
+      ...node,
+      id: node.id || `cn-${Date.now().toString(36)}`,
+    };
+    const idx = list.findIndex((x) => x.id === nextNode.id);
+    if (idx >= 0) list[idx] = nextNode;
+    else list.push(nextNode);
+    previewState.config.customNodes = list;
+    return structuredClone(previewState);
+  },
+  async toggleCustomNode(id: string, enabled: boolean): Promise<AppStateSnapshot> {
+    if (isTauri()) return invoke("toggle_custom_node", { id, enabled });
+    if (isOpenWrt()) {
+      return owrtFetch<AppStateSnapshot>(
+        `/api/custom-nodes/${encodeURIComponent(id)}/toggle`,
+        { method: "POST", body: JSON.stringify({ enabled }) }
+      );
+    }
+    const item = (previewState.config.customNodes || []).find((x) => x.id === id);
+    if (item) item.enabled = enabled;
+    return structuredClone(previewState);
+  },
+  async deleteCustomNode(id: string): Promise<AppStateSnapshot> {
+    if (isTauri()) return invoke("delete_custom_node", { id });
+    if (isOpenWrt()) {
+      return owrtFetch<AppStateSnapshot>(
+        `/api/custom-nodes/${encodeURIComponent(id)}`,
+        { method: "DELETE" }
+      );
+    }
+    previewState.config.customNodes = (previewState.config.customNodes || []).filter(
+      (x) => x.id !== id
+    );
+    return structuredClone(previewState);
+  },
+
+  // ---------- Feature 1: Route Simulation & Single-Node Exit / Unlock Probe ----------
+  async testRoute(req: RouteTestRequest): Promise<RouteTestResult> {
+    if (isTauri()) return invoke("test_route", { req });
+    if (isOpenWrt()) {
+      return owrtFetch<RouteTestResult>("/api/diagnostics/route-test", {
+        method: "POST",
+        body: JSON.stringify(req),
+      });
+    }
+    const clean = req.target
+      .trim()
+      .replace(/^https?:\/\//i, "")
+      .split(/[/?#]/)[0]
+      .replace(/:\d+$/, "")
+      .toLowerCase();
+    const isAi = /(openai|chatgpt|claude|anthropic|gemini|google|antigravity)/.test(clean);
+    const isCn = /(baidu|qq|weixin|bilibili|taobao|jd|zhihu|\.cn$)/.test(clean);
+    const action = isAi ? "AI 服务" : isCn ? "DIRECT" : "Proxy 节点选择";
+    return {
+      normalizedTarget: clean || "example.com",
+      targetKind: /^\d+\.\d+\.\d+\.\d+$/.test(clean) ? "ipv4" : "domain",
+      proxyMode: previewState.config.settings.mode,
+      matchedStage: isAi || isCn ? "builtin" : "fallback",
+      matchedStageLabel: isAi || isCn ? "③ 内置场景规则" : "④ 兜底策略",
+      matchedRuleType: isAi || isCn ? "RULE-SET" : "MATCH",
+      matchedPayload: isAi ? "ai-intl" : isCn ? "geosite-cn" : "*",
+      matchedRuleset: isAi ? "ai-intl" : isCn ? "geosite-cn" : null,
+      matchedEntry: isAi ? `+.${clean}` : isCn ? `+.${clean}` : null,
+      matchedComment: isAi ? "海外 AI 服务走专属纯净线路" : isCn ? "中国大陆域名直连" : "未命中前置规则，由默认代理组兜底",
+      action,
+      resolvedChain:
+        action === "DIRECT"
+          ? ["DIRECT"]
+          : isAi
+            ? ["AI 服务", "🇺🇸 美国住宅落地 · 链式"]
+            : ["Proxy 节点选择", "Auto 自动测速", "🇭🇰 HK-01 香港高速"],
+      finalNode:
+        action === "DIRECT"
+          ? "DIRECT"
+          : isAi
+            ? "🇺🇸 美国住宅落地 · 链式"
+            : "🇭🇰 HK-01 香港高速",
+      finalDelay: action === "DIRECT" ? null : isAi ? 128 : 28,
+      dialerProxy: isAi ? "🇭🇰 HK-01 香港高速" : null,
+      notes: [],
+    };
+  },
+  async probeNodeExit(nodeName: string): Promise<NodeExitProbeResult> {
+    if (isTauri()) return invoke("probe_node_exit", { nodeName });
+    if (isOpenWrt()) {
+      return owrtFetch<NodeExitProbeResult>("/api/diagnostics/probe-node", {
+        method: "POST",
+        body: JSON.stringify({ nodeName }),
+      });
+    }
+    await new Promise((r) => window.setTimeout(r, 650));
+    const isUs = /美国|US|🇺🇸/i.test(nodeName);
+    const isJp = /日本|JP|🇯🇵/i.test(nodeName);
+    const isHk = /香港|HK|🇭🇰/i.test(nodeName);
+    const matchedCustom = (previewState.config.customNodes || []).find(
+      (n) => n.name === nodeName
+    );
+    return {
+      nodeName,
+      dialerProxy: matchedCustom?.dialerProxy ?? null,
+      exitIp: isUs ? "23.160.192.42" : isJp ? "103.152.220.18" : "45.141.65.112",
+      country: isUs ? "美国" : isJp ? "日本" : isHk ? "中国香港" : "新加坡",
+      countryCode: isUs ? "US" : isJp ? "JP" : isHk ? "HK" : "SG",
+      region: isUs ? "California" : isJp ? "Tokyo" : "",
+      city: isUs ? "Los Angeles" : isJp ? "Tokyo" : isHk ? "Hong Kong" : "Singapore",
+      asn: isUs ? "AS7922" : isJp ? "AS2516" : "AS45102",
+      isp: isUs ? "Comcast Cable Communications" : isJp ? "KDDI Corporation" : "Cloudflare / Datacenter",
+      ipType: isUs || isJp ? "residential" : "datacenter",
+      latencyMs: isUs ? 132 : isJp ? 64 : 28,
+      services: [
+        { id: "openai", name: "OpenAI / ChatGPT", status: isHk ? "blocked" : "ok", detail: isHk ? "地区不支持" : "地区支持（API 可用）", latencyMs: 146 },
+        { id: "claude", name: "Claude", status: isHk ? "blocked" : "ok", detail: isHk ? "当前地区不受支持" : "可正常访问", latencyMs: 162 },
+        { id: "gemini", name: "Google / Gemini", status: isHk ? "blocked" : "ok", detail: isHk ? "地区暂不支持 Gemini" : "支持访问", latencyMs: 118 },
+        { id: "youtube", name: "YouTube", status: "ok", detail: "完整可用", latencyMs: 84 },
+        { id: "netflix", name: "Netflix", status: isUs || isJp ? "ok" : "partial", detail: isUs || isJp ? "完整解锁（含非自制剧）" : "仅解锁自制剧", latencyMs: 192 },
+        { id: "disney", name: "Disney+", status: "ok", detail: "可正常访问", latencyMs: 155 },
+      ],
+      checkedAt: new Date().toTimeString().slice(0, 8),
+    };
+  },
+
+  // ---------- Feature 2: Encrypted Backup & WebDAV Cross-Device Sync ----------
+  async exportBackup(
+    scopes: BackupScopes,
+    passphrase?: string | null
+  ): Promise<BackupExportResult> {
+    if (isTauri()) {
+      return invoke("export_backup", { scopes, passphrase: passphrase || null });
+    }
+    if (isOpenWrt()) {
+      return owrtFetch<BackupExportResult>("/api/sync/export", {
+        method: "POST",
+        body: JSON.stringify({ scopes, passphrase: passphrase || null }),
+      });
+    }
+    const content = JSON.stringify(
+      {
+        format: "mio-backup-v1",
+        encrypted: Boolean(passphrase),
+        exportedAt: new Date().toISOString().slice(0, 19).replace("T", " "),
+        sourcePlatform: "preview-web",
+        sourceAppVersion: "1.2.0",
+        scopes,
+        payload: {
+          subscriptions: scopes.subscriptions ? previewState.config.subscriptions : undefined,
+          manualRules: scopes.manualRules
+            ? previewState.config.rules.filter((r) => !r.id.startsWith("builtin-"))
+            : undefined,
+          proxyGroups: scopes.proxyGroups ? previewState.config.proxyGroups : undefined,
+          customNodes: scopes.customNodes ? previewState.config.customNodes || [] : undefined,
+          devicePolicies: scopes.devicePolicies ? previewState.config.devicePolicies || [] : undefined,
+        },
+      },
+      null,
+      2
+    );
+    return {
+      fileName: passphrase ? "mio-backup-preview-enc.json" : "mio-backup-preview.json",
+      content,
+      encrypted: Boolean(passphrase),
+      sizeBytes: content.length,
+    };
+  },
+  async inspectBackup(
+    rawJson: string,
+    passphrase?: string | null
+  ): Promise<BackupInspectResult> {
+    if (isTauri()) {
+      return invoke("inspect_backup", { rawJson, passphrase: passphrase || null });
+    }
+    if (isOpenWrt()) {
+      return owrtFetch<BackupInspectResult>("/api/sync/inspect", {
+        method: "POST",
+        body: JSON.stringify({ rawJson, passphrase: passphrase || null }),
+      });
+    }
+    const parsed = JSON.parse(rawJson);
+    const p = parsed.payload || {};
+    return {
+      format: parsed.format || "mio-backup-v1",
+      encrypted: Boolean(parsed.encrypted),
+      needsPassphrase: Boolean(parsed.encrypted && !passphrase),
+      exportedAt: parsed.exportedAt || "刚刚",
+      sourcePlatform: parsed.sourcePlatform || "linux-x86_64",
+      sourceAppVersion: parsed.sourceAppVersion || "1.2.0",
+      availableScopes: parsed.scopes || {
+        subscriptions: true,
+        manualRules: true,
+        proxyGroups: true,
+        customNodes: true,
+        devicePolicies: true,
+        includeLocalYaml: true,
+        globalOverride: true,
+      },
+      subscriptions: { incoming: p.subscriptions?.length || 0, added: p.subscriptions?.length || 0, updated: 0, localOnly: previewState.config.subscriptions.length },
+      manualRules: { incoming: p.manualRules?.length || 0, added: p.manualRules?.length || 0, updated: 0, localOnly: 0 },
+      proxyGroups: { incoming: p.proxyGroups?.length || 0, added: 0, updated: p.proxyGroups?.length || 0, localOnly: 0 },
+      customNodes: { incoming: p.customNodes?.length || 0, added: p.customNodes?.length || 0, updated: 0, localOnly: 0 },
+      devicePolicies: { incoming: p.devicePolicies?.length || 0, added: p.devicePolicies?.length || 0, updated: 0, localOnly: 0 },
+      localYamlCount: 0,
+      hasGlobalOverride: Boolean(p.globalOverride),
+      globalOverrideEnabled: Boolean(p.globalOverride?.enabled),
+      globalOverrideLines: (p.globalOverride?.yaml || "")
+        .split("\n")
+        .filter((l: string) => l.trim().length > 0).length,
+    };
+  },
+  async importBackup(
+    rawJson: string,
+    passphrase: string | null,
+    mode: "merge" | "overwrite",
+    scopes: BackupScopes
+  ): Promise<AppStateSnapshot> {
+    if (isTauri()) {
+      return invoke("import_backup", { rawJson, passphrase, mode, scopes });
+    }
+    if (isOpenWrt()) {
+      return owrtFetch<AppStateSnapshot>("/api/sync/import", {
+        method: "POST",
+        body: JSON.stringify({ rawJson, passphrase, mode, scopes }),
+      });
+    }
+    return structuredClone(previewState);
+  },
+  async saveWebDavConfig(webdav: WebDavSyncConfig): Promise<AppStateSnapshot> {
+    if (isTauri()) return invoke("save_webdav_config", { webdav });
+    if (isOpenWrt()) {
+      return owrtFetch<AppStateSnapshot>("/api/sync/webdav", {
+        method: "PUT",
+        body: JSON.stringify(webdav),
+      });
+    }
+    previewState.config.webdav = { ...webdav };
+    return structuredClone(previewState);
+  },
+  async testWebDav(webdav: WebDavSyncConfig): Promise<WebDavTestResult> {
+    if (isTauri()) return invoke("test_webdav", { webdav });
+    if (isOpenWrt()) {
+      return owrtFetch<WebDavTestResult>("/api/sync/webdav/test", {
+        method: "POST",
+        body: JSON.stringify(webdav),
+      });
+    }
+    await new Promise((r) => window.setTimeout(r, 400));
+    return {
+      ok: Boolean(webdav.url.trim()),
+      message: webdav.url.trim()
+        ? "连接成功，检测到云端已有 Mio 同步文件（预览模式）"
+        : "请先填写 WebDAV 地址",
+      remoteExists: true,
+      targetUrl: `${webdav.url.replace(/\/$/, "")}/${webdav.fileName || "mio-sync.json"}`,
+    };
+  },
+  async pushWebDav(
+    webdav: WebDavSyncConfig,
+    scopes: BackupScopes,
+    passphrase?: string | null
+  ): Promise<WebDavSyncResult> {
+    if (isTauri()) {
+      return invoke("push_webdav", { webdav, scopes, passphrase: passphrase || null });
+    }
+    if (isOpenWrt()) {
+      return owrtFetch<WebDavSyncResult>("/api/sync/webdav/push", {
+        method: "POST",
+        body: JSON.stringify({ webdav, scopes, passphrase: passphrase || null }),
+      });
+    }
+    await new Promise((r) => window.setTimeout(r, 500));
+    const syncedAt = new Date().toISOString().slice(0, 19).replace("T", " ");
+    previewState.config.webdav = { ...webdav, lastSyncAt: syncedAt, lastSyncAction: "push" };
+    return {
+      ok: true,
+      message: `已推送至云端（${passphrase ? "已加密" : "明文"}，预览模式）`,
+      syncedAt,
+    };
+  },
+  async pullWebDavInspect(
+    webdav: WebDavSyncConfig,
+    passphrase?: string | null
+  ): Promise<WebDavSyncResult> {
+    if (isTauri()) {
+      return invoke("pull_webdav_inspect", { webdav, passphrase: passphrase || null });
+    }
+    if (isOpenWrt()) {
+      return owrtFetch<WebDavSyncResult>("/api/sync/webdav/pull", {
+        method: "POST",
+        body: JSON.stringify({ webdav, passphrase: passphrase || null }),
+      });
+    }
+    const exp = await api.exportBackup(
+      {
+        subscriptions: true,
+        manualRules: true,
+        proxyGroups: true,
+        customNodes: true,
+        devicePolicies: true,
+        includeLocalYaml: true,
+      },
+      passphrase
+    );
+    const inspect = await api.inspectBackup(exp.content, passphrase);
+    return {
+      ok: true,
+      message: "已拉取云端备份，请确认差异后应用（预览模式）",
+      syncedAt: new Date().toISOString().slice(0, 19).replace("T", " "),
+      inspect,
+      rawContent: exp.content,
+    };
+  },
+
+  // ---------- Global YAML Override, Desktop Local API & AI Guide ----------
+  async getGlobalOverride(): Promise<GlobalOverrideConfig> {
+    if (isTauri()) return invoke("get_global_override");
+    if (isOpenWrt()) return owrtFetch<GlobalOverrideConfig>("/api/override");
+    return structuredClone(
+      previewState.config.globalOverride ?? { enabled: false, yaml: "" }
+    );
+  },
+  async validateGlobalOverride(
+    yaml: string,
+    enabled: boolean
+  ): Promise<GlobalOverrideValidationResult> {
+    if (isTauri()) return invoke("validate_global_override", { yaml, enabled });
+    if (isOpenWrt()) {
+      return owrtFetch<GlobalOverrideValidationResult>("/api/override/validate", {
+        method: "POST",
+        body: JSON.stringify({ yaml, enabled }),
+      });
+    }
+    const trimmed = yaml.trim();
+    if (!trimmed) {
+      return {
+        valid: true,
+        coreChecked: false,
+        message: "覆写内容为空（将按 Mio 默认配置生效）",
+        warnings: [],
+        appliedKeys: [],
+      };
+    }
+    if (/^\s*-\s+/.test(trimmed)) {
+      return {
+        valid: false,
+        coreChecked: false,
+        message: "YAML 语法或结构不合法",
+        warnings: [],
+        appliedKeys: [],
+        errorDetail: "全局覆写 YAML 根节点必须是键值对映射（Mapping），不能是纯数组",
+      };
+    }
+    const keys = Array.from(
+      new Set(
+        trimmed
+          .split("\n")
+          .map((l) => l.match(/^([a-zA-Z0-9_-]+)\s*:/)?.[1])
+          .filter((k): k is string => Boolean(k))
+      )
+    );
+    const warnings: string[] = [];
+    if (keys.includes("external-controller") || keys.includes("secret")) {
+      warnings.push("已忽略受保护控制字段 external-controller / secret（由 Mio 托管）");
+    }
+    return {
+      valid: true,
+      coreChecked: true,
+      message: `Mihomo 内核预检 (mihomo -t) 通过，生效 ${keys.length} 个覆写字段（预览模式）`,
+      warnings,
+      appliedKeys: keys.filter((k) => k !== "external-controller" && k !== "secret"),
+    };
+  },
+  async saveGlobalOverride(
+    yaml: string,
+    enabled: boolean
+  ): Promise<SaveGlobalOverrideResponse> {
+    if (isTauri()) return invoke("save_global_override", { yaml, enabled });
+    if (isOpenWrt()) {
+      return owrtFetch<SaveGlobalOverrideResponse>("/api/override", {
+        method: "PUT",
+        body: JSON.stringify({ yaml, enabled }),
+      });
+    }
+    const validation = await api.validateGlobalOverride(yaml, enabled);
+    if (!validation.valid) {
+      throw new Error(validation.errorDetail || validation.message);
+    }
+    previewState.config.globalOverride = { enabled, yaml };
+    return { validation, state: structuredClone(previewState) };
+  },
+  async getLocalApiStatus(): Promise<LocalApiStatus> {
+    if (isTauri()) return invoke("get_local_api_status");
+    const s = previewState.config.settings;
+    const port = s.localApiPort ?? 19198;
+    const allowLan = Boolean(s.localApiAllowLan);
+    const enabled = Boolean(s.localApiEnabled);
+    return {
+      enabled,
+      running: enabled,
+      bindAddr: `${allowLan ? "0.0.0.0" : "127.0.0.1"}:${port}`,
+      port,
+      allowLan,
+      lastError: null,
+    };
+  },
+  async regenerateLocalApiToken(): Promise<AppStateSnapshot> {
+    if (isTauri()) return invoke("regenerate_local_api_token");
+    const rand = Math.random().toString(16).slice(2) + Date.now().toString(16);
+    previewState.config.settings.localApiToken = `mio-${rand.slice(0, 24)}`;
+    return structuredClone(previewState);
+  },
+  async getAiGuide(section?: "yaml"): Promise<string> {
+    if (isTauri()) return invoke("get_ai_guide", { section: section ?? null });
+    if (isOpenWrt()) {
+      const qs = section ? `?section=${encodeURIComponent(section)}` : "";
+      return owrtFetch<string>(`/api/ai-guide${qs}`);
+    }
+    const s = previewState.config.settings;
+    const apiPort = s.localApiPort ?? 19198;
+    const groups = previewState.config.proxyGroups.map((g) => `\`${g.name}\``).join("、");
+    const yamlTutorial = `## Mio YAML 全局覆写编写教程
+
+> **当前实例可用策略组**：${groups}（以及内建目标 \`DIRECT\`、\`REJECT\`）
+
+### 1. 合并规则与专用操作符
+- **Map 深度合并**：嵌套对象（\`dns\`、\`tun\`、\`sniffer\`、\`hosts\`、\`experimental\`）会逐键合并，未写字段保留 Mio 默认值；显式设为 \`null\` 可删除键。
+- **7 个专用列表操作符**（合并后自动剥离，不污染 Mihomo YAML）：
+
+| 操作符 | 作用位置 | 说明 |
+| :--- | :--- | :--- |
+| \`prepend-rules\` | \`rules\` 最顶部 | 优先级高于内置与订阅规则 |
+| \`append-rules\` | \`MATCH,...\` 兜底规则之前 | 智能插在兜底前确保可命中 |
+| \`prepend-proxies\` / \`append-proxies\` | \`proxies\` 顶/末尾 | 追加自定义出站节点 |
+| \`prepend-proxy-groups\` / \`append-proxy-groups\` | \`proxy-groups\` 顶/末尾 | 追加自定义策略组 |
+| \`append-fake-ip-filter\` | \`dns.fake-ip-filter\` 末尾 | 追加 Fake-IP 绕过域名 |
+
+- **受保护字段**：\`external-controller\`、\`secret\`、\`__mio_probe_in\`、\`__MioProbe\` 由 Mio 托管，自动忽略覆写并告警。
+
+### 2. 常用完整示例
+\`\`\`yaml
+dns:
+  nameserver:
+    - https://dns.alidns.com/dns-query
+    - https://doh.pub/dns-query
+hosts:
+  nas.home: 192.168.1.10
+prepend-rules:
+  - DOMAIN-SUFFIX,corp.internal,DIRECT
+append-rules:
+  - AND,((NETWORK,UDP),(DST-PORT,443)),REJECT
+append-fake-ip-filter:
+  - "+.corp.internal"
+\`\`\``;
+    if (section === "yaml") return yamlTutorial;
+    return `# Mio AI 操作指南（预览模式）
+
+> 所有 Mio API 请求均需携带 \`Authorization: Bearer <TOKEN>\`（除 \`/api/health\` 外）。
+
+| 项目 | 当前值 |
+| :--- | :--- |
+| Mio 本地控制 API | \`http://127.0.0.1:${apiPort}/api\` |
+| Mihomo 外部控制接口 | \`http://127.0.0.1:${s.controllerPort}\` |
+| 混合代理端口 | \`127.0.0.1:${s.mixedPort}\` |
+
+## 核心接口速查
+| 方法 | 路径 | 用途 |
+| :--- | :--- | :--- |
+| \`GET\` | \`/api/ai-guide\` | 获取实时完整 Markdown 文档（\`?section=yaml\` 仅拉取 YAML 教程） |
+| \`GET\` | \`/api/state\` | 获取配置与内核状态（敏感密码自动脱敏） |
+| \`POST\` | \`/api/diagnostics/route-test\` | 路由分流模拟 |
+| \`POST\` | \`/api/diagnostics/probe-node\` | 单节点出口 IP 与 AI/流媒体解锁检测 |
+| \`POST\` | \`/api/rules/save\` | 新增/编辑置顶规则 |
+| \`POST\` | \`/api/override/validate\` | 真实 \`mihomo -t\` 预检 YAML 全局覆写 |
+| \`PUT\` | \`/api/override\` | 保存全局覆写并热重载 |
+
+---
+
+${yamlTutorial}`;
   },
 };

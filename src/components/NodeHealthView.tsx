@@ -7,6 +7,7 @@ import {
   Loader2,
   RefreshCw,
   Rss,
+  ShieldCheck,
   X,
   XCircle,
 } from "lucide-react";
@@ -120,6 +121,7 @@ interface NodeHealthViewProps {
   healthTestProgress: { done: number; total: number } | null;
   onTestAllHealth: (targetNames?: string[]) => void;
   onTestSingle: (name: string) => void;
+  onProbeNode?: (nodeName: string) => void;
   onGoSubscriptions: () => void;
   embedded?: boolean;
 }
@@ -155,6 +157,7 @@ export function NodeHealthView({
   healthTestProgress,
   onTestAllHealth,
   onTestSingle,
+  onProbeNode,
   onGoSubscriptions,
   embedded = false,
 }: NodeHealthViewProps) {
@@ -1267,6 +1270,18 @@ export function NodeHealthView({
                                 ? "超时"
                                 : "待测"}
                         </span>
+                        {onProbeNode && (
+                          <button
+                            type="button"
+                            className="btn btn-secondary btn-sm btn-icon"
+                            disabled={!running}
+                            title={`检测 ${item.label} 出口 IP 与 AI/流媒体解锁`}
+                            aria-label={`检测 ${item.label} 出口与解锁`}
+                            onClick={() => onProbeNode(item.node.name)}
+                          >
+                            <ShieldCheck size={13} />
+                          </button>
+                        )}
                         <button
                           type="button"
                           className="btn btn-secondary btn-sm btn-icon"

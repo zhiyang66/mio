@@ -1,23 +1,40 @@
 import { useState } from "react";
 import {
+  ArrowRight,
+  ChevronDown,
+  ChevronUp,
   Code2,
   Copy,
   Download,
   FolderOpen,
+  GitFork,
+  Globe2,
+  Laptop,
   Link2,
+  Pencil,
+  Plus,
   RefreshCw,
   Rss,
+  Server,
+  ShieldCheck,
+  Sparkles,
   Trash2,
+  Zap,
 } from "lucide-react";
 import { formatBytes, formatExpireDetail, maskUrl } from "../lib/format";
-import type { Subscription, SubscriptionTrafficInfo } from "../types";
+import { splitNodePrefix } from "../lib/proxyNodes";
+import type { CustomNode, Subscription, SubscriptionTrafficInfo } from "../types";
+import type { ChainPresetKind } from "./CustomNodeModal";
+import { SlidingTabs } from "./SlidingTabs";
 
 interface SubscriptionsViewProps {
   subscriptions: Subscription[];
+  customNodes?: CustomNode[];
   providerCounts: Record<string, number>;
   subscriptionInfos?: Record<string, SubscriptionTrafficInfo>;
   useClientRules: boolean;
   activeSingleSubId?: string | null;
+  running?: boolean;
   searchQuery: string;
   refreshing: boolean;
   refreshingSubId: string | null;
@@ -32,14 +49,23 @@ interface SubscriptionsViewProps {
   onToggleClientRules?: (enable: boolean) => void;
   onCopyUrl?: (url: string, name: string) => void;
   onGoSettings: () => void;
+  onOpenAddCustomNode?: (preset?: ChainPresetKind) => void;
+  onEditCustomNode?: (node: CustomNode) => void;
+  onToggleCustomNode?: (id: string, enabled: boolean) => void;
+  onDeleteCustomNode?: (node: CustomNode) => void;
+  onProbeNode?: (nodeName: string) => void;
 }
+
+const CHAIN_GUIDE_STORAGE_KEY = "mio:chain-guide-collapsed";
 
 export function SubscriptionsView({
   subscriptions,
+  customNodes = [],
   providerCounts,
   subscriptionInfos = {},
   useClientRules,
   activeSingleSubId,
+  running = false,
   searchQuery,
   refreshing,
   refreshingSubId,
@@ -54,9 +80,34 @@ export function SubscriptionsView({
   onToggleClientRules,
   onCopyUrl,
   onGoSettings,
+  onOpenAddCustomNode,
+  onEditCustomNode,
+  onToggleCustomNode,
+  onDeleteCustomNode,
+  onProbeNode,
 }: SubscriptionsViewProps) {
+  const [subTab, setSubTab] = useState<"subs" | "chain">("subs");
   const [urlInput, setUrlInput] = useState("");
   const [importing, setImporting] = useState(false);
+  const [guideCollapsed, setGuideCollapsed] = useState<boolean>(() => {
+    try {
+      return window.localStorage.getItem(CHAIN_GUIDE_STORAGE_KEY) === "1";
+    } catch {
+      return false;
+    }
+  });
+
+  const toggleGuide = () => {
+    setGuideCollapsed((prev) => {
+      const next = !prev;
+      try {
+        window.localStorage.setItem(CHAIN_GUIDE_STORAGE_KEY, next ? "1" : "0");
+      } catch {
+        // ignore storage errors
+      }
+      return next;
+    });
+  };
 
   const effectiveSingleId =
     subscriptions.find((s) => s.id === activeSingleSubId)?.id ||
@@ -75,6 +126,14 @@ export function SubscriptionsView({
     );
   });
 
+  const filteredCustomNodes = customNodes.filter((n) => {
+    const q = searchQuery.trim().toLowerCase();
+    if (!q) return true;
+    return `${n.name} ${n.protocol} ${n.server} ${n.dialerProxy || ""} ${n.comment} ${n.targetGroups.join(" ")}`
+      .toLowerCase()
+      .includes(q);
+  });
+
   const handleImport = async () => {
     const trimmed = urlInput.trim();
     if (!trimmed) return;
@@ -89,8 +148,63 @@ export function SubscriptionsView({
 
   return (
     <div className="workspace-inner">
-      {/* Section 1: Import Subscription Bar (Stitch 03_subscriptions exact) */}
-      <section aria-label="导入与更新订阅" className="card sub-import-bar">
+      {/* Top Sub-View Bar: Subscriptions | Custom & Chained Nodes */}
+      <section aria-label="订阅与链式节点切换" className="card proxies-util-bar">
+        <SlidingTabs
+          activeKey={subTab}
+          syncKey={`${subscriptions.length}-${customNodes.length}`}
+          role="tablist"
+          aria-label="订阅分区切换"
+          className="seg-tabs"
+        >
+          <button
+            type="button"
+            role="tab"
+            aria-selected={subTab === "subs"}
+            className={`seg-btn ${subTab === "subs" ? "active-blue" : ""}`}
+            onClick={() => setSubTab("subs")}
+          >
+            <Rss size={14} />
+            <span>订阅管理 ({subscriptions.length})</span>
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={subTab === "chain"}
+            className={`seg-btn ${subTab === "chain" ? "active-blue" : ""}`}
+            onClick={() => setSubTab("chain")}
+          >
+            <GitFork size={14} />
+            <span>自建与链式节点 ({customNodes.length})</span>
+          </button>
+        </SlidingTabs>
+
+        {subTab === "chain" && onOpenAddCustomNode && (
+          <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+            <button
+              type="button"
+              className="btn btn-secondary btn-sm"
+              onClick={toggleGuide}
+            >
+              {guideCollapsed ? <ChevronDown size={13} /> : <ChevronUp size={13} />}
+              <span>{guideCollapsed ? "查看链式代理图解" : "收起图解说明"}</span>
+            </button>
+            <button
+              type="button"
+              className="btn btn-primary btn-sm"
+              onClick={() => onOpenAddCustomNode(null)}
+            >
+              <Plus size={14} />
+              <span>新增链式 / 自建节点</span>
+            </button>
+          </div>
+        )}
+      </section>
+
+      {subTab === "subs" ? (
+        <>
+          {/* Section 1: Import Subscription Bar (Stitch 03_subscriptions exact) */}
+          <section aria-label="导入与更新订阅" className="card sub-import-bar">
         <label
           style={{
             flex: 1,
@@ -588,6 +702,282 @@ export function SubscriptionsView({
             );
           })}
         </section>
+      )}
+        </>
+      ) : (
+        <>
+          {/* Beginner-friendly Chain Proxy Diagram & Guide — ONLY shown here when user opens Chain Proxy */}
+          {!guideCollapsed && (
+            <section aria-label="链式代理使用指南" className="card chain-guide-card">
+              <div className="chain-guide-head">
+                <div>
+                  <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+                    <Sparkles size={15} style={{ color: "var(--primary)" }} />
+                    <h2 className="section-title">30 秒看懂链式代理（前置中转 + 干净落地）</h2>
+                  </div>
+                  <p className="section-sub">
+                    不知道什么时候该用？看下面这张路径图和 3 个常见场景即可，全程无需手写 YAML。
+                  </p>
+                </div>
+              </div>
+
+              {/* Visual 3-Hop Diagram */}
+              <div className="chain-diagram-track" role="img" aria-label="本机到前置中转再到落地节点最终访问目标网站的链式代理路径图">
+                <div className="chain-diagram-node origin">
+                  <div className="chain-diagram-icon">
+                    <Laptop size={16} />
+                  </div>
+                  <div className="chain-diagram-label">你的设备</div>
+                  <div className="chain-diagram-sub">电脑 / 路由器</div>
+                </div>
+
+                <div className="chain-diagram-connector">
+                  <span className="chain-diagram-edge-tag">第 1 跳 · 高速加密</span>
+                  <ArrowRight size={15} />
+                </div>
+
+                <div className="chain-diagram-node relay">
+                  <div className="chain-diagram-icon">
+                    <Zap size={16} />
+                  </div>
+                  <div className="chain-diagram-label">前置中转</div>
+                  <div className="chain-diagram-sub">机场高速线（港/日/新），负责快和稳</div>
+                </div>
+
+                <div className="chain-diagram-connector">
+                  <span className="chain-diagram-edge-tag">第 2 跳 · 借道转发</span>
+                  <ArrowRight size={15} />
+                </div>
+
+                <div className="chain-diagram-node landing">
+                  <div className="chain-diagram-icon">
+                    <Server size={16} />
+                  </div>
+                  <div className="chain-diagram-label">落地节点</div>
+                  <div className="chain-diagram-sub">已有原生节点 / 干净住宅 IP / 自建 VPS</div>
+                </div>
+
+                <div className="chain-diagram-connector">
+                  <span className="chain-diagram-edge-tag">仅见落地 IP</span>
+                  <ArrowRight size={15} />
+                </div>
+
+                <div className="chain-diagram-node dest">
+                  <div className="chain-diagram-icon">
+                    <Globe2 size={16} />
+                  </div>
+                  <div className="chain-diagram-label">目标网站</div>
+                  <div className="chain-diagram-sub">AI / 流媒体不风控</div>
+                </div>
+              </div>
+
+              {/* Plain-Chinese When to use / When NOT to use */}
+              <div className="chain-when-grid">
+                <div className="chain-when-box good">
+                  <div className="chain-when-title">什么时候适合用？</div>
+                  <p>
+                    你手里有干净的美国/日本住宅 IP、自建小鸡，或某个订阅里的原生节点（IP 纯净但直连慢、丢包），用机场高速线路帮它“搭桥中转”，既享受低延迟速度，又让 ChatGPT / Claude / Gemini / Netflix 只看到你的纯净落地 IP。
+                  </p>
+                </div>
+                <div className="chain-when-box neutral">
+                  <div className="chain-when-title">什么时候不需要用？</div>
+                  <p>
+                    如果机场自带的节点已经很快，且 AI 和流媒体都能正常访问，直接用普通订阅即可，没必要多绕一跳；也支持在这里只导入独立自建节点（不套中转，单跳直连）。
+                  </p>
+                </div>
+              </div>
+
+              {/* 3 One-Click Scenario Preset Triggers */}
+              {onOpenAddCustomNode && (
+                <div className="chain-preset-row">
+                  <button
+                    type="button"
+                    className="chain-preset-btn"
+                    onClick={() => onOpenAddCustomNode("ai")}
+                  >
+                    <span className="chain-preset-title">AI 纯净落地配置</span>
+                    <span className="chain-preset-sub">
+                      自动套用前置中转，并置顶加入「AI 服务」分组
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    className="chain-preset-btn"
+                    onClick={() => onOpenAddCustomNode("streaming")}
+                  >
+                    <span className="chain-preset-title">流媒体家宽落地配置</span>
+                    <span className="chain-preset-sub">
+                      自动套用前置中转，并置顶加入「Streaming 流媒体」分组
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    className="chain-preset-btn"
+                    onClick={() => onOpenAddCustomNode("standalone")}
+                  >
+                    <span className="chain-preset-title">导入普通自建单节点</span>
+                    <span className="chain-preset-sub">
+                      直接粘贴 vless/vmess/hy2/ss/socks5 链接，不绕中转
+                    </span>
+                  </button>
+                </div>
+              )}
+            </section>
+          )}
+
+          {/* Custom & Chained Nodes List */}
+          {filteredCustomNodes.length === 0 ? (
+            <section className="card empty-state-box">
+              <span className="empty-state-icon">
+                <GitFork size={22} />
+              </span>
+              <div style={{ fontWeight: 600, fontSize: 15, color: "var(--text)" }}>
+                {customNodes.length === 0
+                  ? "还没有添加自建或链式代理节点"
+                  : "没有匹配搜索关键词的自建/链式节点"}
+              </div>
+              <div style={{ fontSize: 13 }}>
+                可直接从已有订阅中挑选落地节点套用前置中转，或粘贴单个节点链接 / 住宅代理 IP 导入。
+              </div>
+              {onOpenAddCustomNode && (
+                <button
+                  type="button"
+                  className="btn btn-primary"
+                  style={{ marginTop: 4 }}
+                  onClick={() => onOpenAddCustomNode("ai")}
+                >
+                  <Plus size={15} />
+                  <span>新建第一个链式 / 自建节点</span>
+                </button>
+              )}
+            </section>
+          ) : (
+            <section aria-label="自建与链式节点列表" className="chain-list-grid">
+              {filteredCustomNodes.map((node) => {
+                const isChained = Boolean(node.dialerProxy?.trim());
+                const relayLabel = node.dialerProxy
+                  ? splitNodePrefix(node.dialerProxy).label
+                  : "";
+                return (
+                  <article
+                    key={node.id}
+                    className={`card chain-item-card ${node.enabled ? "" : "disabled"}`}
+                  >
+                    <div className="chain-item-top">
+                      <div style={{ minWidth: 0, flex: 1 }}>
+                        <div style={{ display: "flex", alignItems: "center", gap: 7, flexWrap: "wrap" }}>
+                          <h3 className="sub-card-title">{node.name}</h3>
+                          <span className="badge badge-neutral mono">
+                            {node.protocol.toUpperCase()}
+                          </span>
+                          <span
+                            className={`badge ${isChained ? "badge-primary" : "badge-neutral"}`}
+                          >
+                            {isChained ? "链式双跳" : "单跳直连"}
+                          </span>
+                          {node.source === "existing" && (
+                            <span className="badge badge-success">复用订阅节点</span>
+                          )}
+                        </div>
+                        {node.comment && (
+                          <div style={{ fontSize: 12, color: "var(--text-sub)", marginTop: 4 }}>
+                            {node.comment}
+                          </div>
+                        )}
+                      </div>
+
+                      {onToggleCustomNode && (
+                        <button
+                          type="button"
+                          role="switch"
+                          aria-checked={node.enabled}
+                          aria-label={`启用或停用 ${node.name}`}
+                          className="switch sm"
+                          onClick={() => onToggleCustomNode(node.id, !node.enabled)}
+                        >
+                          <span className="switch-thumb" />
+                        </button>
+                      )}
+                    </div>
+
+                    {/* Crisp Visual Path Strip */}
+                    <div className="chain-item-route">
+                      <span className="chain-mini-hop">本机</span>
+                      <ArrowRight size={12} style={{ opacity: 0.5, flexShrink: 0 }} />
+                      {isChained && (
+                        <>
+                          <span className="chain-mini-hop relay" title={`前置中转：${node.dialerProxy}`}>
+                            <Zap size={11} />
+                            <span>{relayLabel}</span>
+                          </span>
+                          <ArrowRight size={12} style={{ opacity: 0.5, flexShrink: 0 }} />
+                        </>
+                      )}
+                      <span className="chain-mini-hop landing" title={`${node.server}:${node.port}`}>
+                        <Server size={11} />
+                        <span>
+                          {node.source === "existing" && node.sourceNodeName
+                            ? splitNodePrefix(node.sourceNodeName).label
+                            : `${node.server}:${node.port}`}
+                        </span>
+                      </span>
+                    </div>
+
+                    {node.targetGroups.length > 0 && (
+                      <div className="chain-item-groups">
+                        <span style={{ fontSize: 11.5, color: "var(--text-muted)" }}>
+                          已加入分组：
+                        </span>
+                        {node.targetGroups.map((g) => (
+                          <span key={g} className="tag-square" style={{ background: "var(--surface-container)", color: "var(--text-sub)" }}>
+                            {g}
+                          </span>
+                        ))}
+                      </div>
+                    )}
+
+                    <footer className="sub-card-foot">
+                      <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
+                        {onProbeNode && node.enabled && (
+                          <button
+                            type="button"
+                            className="btn btn-tint btn-sm"
+                            disabled={!running}
+                            title={running ? "检测真实出口 IP 与 AI/流媒体解锁" : "内核未运行"}
+                            onClick={() => onProbeNode(node.name)}
+                          >
+                            <ShieldCheck size={13} />
+                            <span>检测出口 / AI</span>
+                          </button>
+                        )}
+                        {onEditCustomNode && (
+                          <button
+                            type="button"
+                            className="btn btn-secondary btn-sm"
+                            onClick={() => onEditCustomNode(node)}
+                          >
+                            <Pencil size={13} />
+                            <span>编辑</span>
+                          </button>
+                        )}
+                      </div>
+                      {onDeleteCustomNode && (
+                        <button
+                          type="button"
+                          className="btn btn-outline-danger btn-sm"
+                          onClick={() => onDeleteCustomNode(node)}
+                        >
+                          <Trash2 size={13} />
+                          <span>删除</span>
+                        </button>
+                      )}
+                    </footer>
+                  </article>
+                );
+              })}
+            </section>
+          )}
+        </>
       )}
     </div>
   );

@@ -1,12 +1,18 @@
 import { useEffect, useState } from "react";
 import {
   ArrowRight,
+  BookOpen,
+  Bot,
   Check,
   Code2,
   Copy,
   Download,
+  Eye,
+  EyeOff,
+  FileCode2,
   FolderOpen,
   Globe,
+  KeyRound,
   Loader2,
   Palette,
   Plus,
@@ -15,25 +21,37 @@ import {
   Shield,
   ShieldCheck,
   SlidersHorizontal,
+  Sparkles,
   Terminal,
   X,
 } from "lucide-react";
+import { api } from "../lib/api";
 import { normalizeTheme, THEME_OPTIONS } from "../lib/themes";
 import { formatCoreVersion } from "../lib/format";
 import type {
   AppSettings,
+  AppStateSnapshot,
   AppUpdateInfo,
   CoreStatus,
   CoreUpdateInfo,
+  GlobalOverrideConfig,
+  LocalApiStatus,
   RuntimeMode,
   ThemeMode,
+  WebDavSyncConfig,
 } from "../types";
+import { BackupSyncCard } from "./BackupSyncCard";
+import { GlobalOverrideModal } from "./GlobalOverrideModal";
 import { HelpTip } from "./HelpTip";
+import { MarkdownView } from "./MarkdownView";
+import { Modal } from "./Modal";
 import { SelectMenu } from "./SelectMenu";
 import { SlidingTabs } from "./SlidingTabs";
 
 interface SettingsViewProps {
   settings: AppSettings;
+  webdav?: WebDavSyncConfig;
+  globalOverride?: GlobalOverrideConfig;
   core: CoreStatus;
   runtimeMode?: RuntimeMode;
   busyTun: boolean;
@@ -44,6 +62,8 @@ interface SettingsViewProps {
   checkingCoreUpdate: boolean;
   upgradingCore: boolean;
   onUpdateSettings: (next: AppSettings) => void;
+  onApplySnapshot?: (snap: AppStateSnapshot) => void;
+  onToast?: (msg: string, isError?: boolean) => void;
   onSelectTheme: (theme: ThemeMode) => void;
   onNotifyError: (msg: string) => void;
   onCopyText?: (text: string, label: string) => void;
@@ -82,6 +102,8 @@ const TEST_URL_PRESETS = [
 
 export function SettingsView({
   settings,
+  webdav,
+  globalOverride,
   core,
   runtimeMode = "desktop",
   busyTun,
@@ -92,6 +114,8 @@ export function SettingsView({
   checkingCoreUpdate,
   upgradingCore,
   onUpdateSettings,
+  onApplySnapshot,
+  onToast,
   onSelectTheme,
   onNotifyError,
   onCopyText,
@@ -114,9 +138,30 @@ export function SettingsView({
   const [activeTab, setActiveTab] = useState<SettingsTab>("general");
   const [mixedPort, setMixedPort] = useState(String(settings.mixedPort));
   const [controllerPort, setControllerPort] = useState(String(settings.controllerPort));
+  const [localApiPort, setLocalApiPort] = useState(String(settings.localApiPort ?? 19198));
+  const [localApiStatus, setLocalApiStatus] = useState<LocalApiStatus | null>(null);
+  const [showApiToken, setShowApiToken] = useState(false);
+  const [showCoreSecret, setShowCoreSecret] = useState(false);
+  const [rotatingToken, setRotatingToken] = useState(false);
+  const [togglingOverride, setTogglingOverride] = useState(false);
+  const [overrideModalOpen, setOverrideModalOpen] = useState(false);
+  const [aiGuideModalOpen, setAiGuideModalOpen] = useState(false);
+  const [aiGuideMd, setAiGuideMd] = useState("");
+  const [loadingAiGuide, setLoadingAiGuide] = useState(false);
   const [testUrlDraft, setTestUrlDraft] = useState(settings.testUrl);
   const [bypassInput, setBypassInput] = useState("");
   const [fakeIpInput, setFakeIpInput] = useState("");
+
+  const effectiveOverride: GlobalOverrideConfig = globalOverride ?? {
+    enabled: false,
+    yaml: "",
+  };
+  const overrideLineCount = effectiveOverride.yaml
+    .split("\n")
+    .filter((l) => l.trim().length > 0).length;
+  const localApiEnabled = Boolean(settings.localApiEnabled);
+  const localApiAllowLan = Boolean(settings.localApiAllowLan);
+  const localApiToken = settings.localApiToken || "";
 
   useEffect(() => {
     setMixedPort(String(settings.mixedPort));
@@ -127,6 +172,30 @@ export function SettingsView({
   }, [settings.controllerPort]);
 
   useEffect(() => {
+    setLocalApiPort(String(settings.localApiPort ?? 19198));
+  }, [settings.localApiPort]);
+
+  useEffect(() => {
+    if (isOpenWrt || activeTab !== "advanced") return;
+    let cancelled = false;
+    api
+      .getLocalApiStatus()
+      .then((st) => {
+        if (!cancelled) setLocalApiStatus(st);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    isOpenWrt,
+    activeTab,
+    settings.localApiEnabled,
+    settings.localApiPort,
+    settings.localApiAllowLan,
+  ]);
+
+  useEffect(() => {
     setTestUrlDraft(settings.testUrl);
   }, [settings.testUrl]);
 
@@ -135,6 +204,11 @@ export function SettingsView({
     if (Number.isInteger(num) && num >= 1024 && num <= 65535) {
       if (num === settings.controllerPort) {
         onNotifyError("混合代理端口不能与外部控制端口冲突");
+        setMixedPort(String(settings.mixedPort));
+        return;
+      }
+      if (!isOpenWrt && num === (settings.localApiPort ?? 19198)) {
+        onNotifyError("混合代理端口不能与本地控制 API 端口冲突");
         setMixedPort(String(settings.mixedPort));
         return;
       }
@@ -155,6 +229,11 @@ export function SettingsView({
         setControllerPort(String(settings.controllerPort));
         return;
       }
+      if (!isOpenWrt && num === (settings.localApiPort ?? 19198)) {
+        onNotifyError("外部控制端口不能与本地控制 API 端口冲突");
+        setControllerPort(String(settings.controllerPort));
+        return;
+      }
       if (num !== settings.controllerPort) {
         onUpdateSettings({ ...settings, controllerPort: num });
       }
@@ -162,6 +241,122 @@ export function SettingsView({
       onNotifyError("外部控制端口需为 1024 ~ 65535 之间的整数");
       setControllerPort(String(settings.controllerPort));
     }
+  };
+
+  const commitLocalApiPort = () => {
+    const num = Number(localApiPort);
+    const current = settings.localApiPort ?? 19198;
+    if (Number.isInteger(num) && num >= 1024 && num <= 65535) {
+      if (num === settings.mixedPort || num === settings.controllerPort) {
+        onNotifyError("本地控制 API 端口不能与混合代理端口或 Mihomo 控制端口重复");
+        setLocalApiPort(String(current));
+        return;
+      }
+      if (num !== current) {
+        onUpdateSettings({ ...settings, localApiPort: num });
+      }
+    } else {
+      onNotifyError("本地控制 API 端口需为 1024 ~ 65535 之间的整数");
+      setLocalApiPort(String(current));
+    }
+  };
+
+  const handleToggleOverrideQuick = async () => {
+    const nextEnabled = !effectiveOverride.enabled;
+    if (nextEnabled && !effectiveOverride.yaml.trim()) {
+      setOverrideModalOpen(true);
+      return;
+    }
+    setTogglingOverride(true);
+    try {
+      const resp = await api.saveGlobalOverride(effectiveOverride.yaml, nextEnabled);
+      onApplySnapshot?.(resp.state);
+      onToast?.(nextEnabled ? "已开启 YAML 全局覆写并热重载" : "已临时关闭 YAML 全局覆写");
+    } catch (err) {
+      onNotifyError(String(err));
+    } finally {
+      setTogglingOverride(false);
+    }
+  };
+
+  const handleRotateApiToken = async () => {
+    setRotatingToken(true);
+    try {
+      const next = await api.regenerateLocalApiToken();
+      onApplySnapshot?.(next);
+      onToast?.("已重新生成本地控制 API Token（旧令牌立即失效）");
+    } catch (err) {
+      onNotifyError(String(err));
+    } finally {
+      setRotatingToken(false);
+    }
+  };
+
+  const openAiGuideModal = async () => {
+    setAiGuideModalOpen(true);
+    setLoadingAiGuide(true);
+    try {
+      const md = await api.getAiGuide();
+      setAiGuideMd(md);
+    } catch (err) {
+      setAiGuideMd(`加载 AI 文档失败：${String(err)}`);
+    } finally {
+      setLoadingAiGuide(false);
+    }
+  };
+
+  const buildAiAccessPrompt = () => {
+    const apiPort = settings.localApiPort ?? 19198;
+    const openwrtOrigin =
+      typeof window !== "undefined" ? window.location.origin : "http://<router-ip>:9098";
+    const apiBase = isOpenWrt ? `${openwrtOrigin}/api` : `http://127.0.0.1:${apiPort}/api`;
+    const intro = isOpenWrt
+      ? `你正在协助管理 OpenWrt 路由器上运行中的 Mio（Mihomo Meta）代理服务。请严格遵循以下接口与 YAML 规范（仅限在可信的本地 AI 工具中使用）：`
+      : `你正在协助管理本机运行中的 Mio（Mihomo Meta）代理客户端。请严格遵循以下接口与 YAML 规范（含本机控制凭证，仅限在可信的本地 AI 工具中使用）：`;
+    const authBlock = isOpenWrt
+      ? [
+          `- 鉴权方式：若路由器设置了面板密码，先调用 \`POST ${apiBase}/auth/login\`（JSON \`{"password":"<路由器面板密码>"}\`）获取 \`token\`，后续请求携带 \`Authorization: Bearer <token>\`；`,
+          `- 无密码提醒：若未设置密码，调用无请求体的变更接口（如 \`POST /core/restart\`、\`DELETE /connections\`）时请附带 \`-H "X-Mio-Client: 1"\`。`,
+        ].join("\n")
+      : `- 鉴权请求头：\`Authorization: Bearer ${localApiToken}\``;
+    const coreBlock = isOpenWrt
+      ? [
+          `2. **Mihomo 原生外部控制端口（仅路由器本机回环可访问）**：\`127.0.0.1:${settings.controllerPort}\``,
+          `- 注意：该端口仅监听在 OpenWrt 路由器本机回环，局域网电脑无法直连（不要在电脑上请求 127.0.0.1:${settings.controllerPort}）；请统一使用上方 Mio 控制 API 管理与排障。`,
+        ].join("\n")
+      : [
+          `2. **Mihomo 原生外部控制端口（仅用于只读实时观测/流式监控）**：\`http://127.0.0.1:${settings.controllerPort}\``,
+          `- 鉴权请求头：\`Authorization: Bearer ${settings.controllerSecret}\``,
+          `- 适用：\`GET /dns/query?name=...&type=A\`、\`GET /rules\`、\`GET /proxies\`、\`GET /connections\`、\`GET /logs\`。`,
+          `- 重要约束：直接修改 Mihomo 端口的变更只存内存，Mio 重载会被覆盖；任何持久化改动一律走 Mio 控制 API，且不要手改 \`runtime/config.yaml\`。`,
+        ].join("\n");
+    const platformRoutes = isOpenWrt
+      ? `- 路由器专属：\`POST /tun\` \`{"enabled":true}\`、\`GET /lan-devices\`（查局域网设备）、\`POST /device-policies\`（设备级最高优先级分流）、\`GET /router-logs\``
+      : `- 桌面专属：\`POST /system-proxy\` \`{"enabled":true}\`、\`POST /tun\` \`{"enabled":true}\`、\`GET /rule-providers/search?q=域名\``;
+
+    return [
+      intro,
+      ``,
+      `## 一、接入地址与双端口分工`,
+      `1. **Mio 控制 API（持久化配置与诊断，推荐首选）**：\`${apiBase}\``,
+      authBlock,
+      `- 实时完整 Markdown 手册：**优先先调用 \`GET ${apiBase}/ai-guide\`**（加 \`?section=yaml\` 仅拉取 YAML 全局覆写教程），可拿到当前真实策略组名、端口与完整接口文档。`,
+      coreBlock,
+      ``,
+      `## 二、Mio 控制 API 核心接口速查`,
+      `- 状态与诊断：\`GET /state\`、\`GET /proxies\`、\`GET /connections\`、\`GET /logs\`、\`GET /generated-yaml\`（返回 \`{"yaml":"..."}\`）`,
+      `- 路由模拟：\`POST /diagnostics/route-test\` \`{"target":"chatgpt.com","processName":"","sourceIp":""}\``,
+      `- 节点出口与 AI 解锁检测：\`POST /diagnostics/probe-node\` \`{"nodeName":"节点名"}\``,
+      `- 策略与规则：\`POST /mode\` \`{"mode":"rule"}\`（支持 rule/global/direct）、\`POST /proxies/select\` \`{"group":"组名","proxy":"节点名"}\`、\`POST /rules/save\`、\`POST /custom-nodes\``,
+      platformRoutes,
+      `- YAML 全局覆写：\`GET /override\` → \`POST /override/validate\`（真实 \`mihomo -t\` 预检）→ \`PUT /override\``,
+      ``,
+      `## 三、YAML 全局覆写编写规范`,
+      `- 根节点必须为 YAML Mapping（键值对）；嵌套对象（\`dns\`、\`tun\`、\`sniffer\`、\`hosts\`、\`experimental\`）自动与 Mio 默认配置**深度合并**，显式设 \`null\` 可删除键。`,
+      `- 专用列表操作符（合并后自动移除）：\`prepend-rules\`、\`append-rules\`（自动插在末尾 \`MATCH,...\` 之前）、\`prepend-proxies\` / \`append-proxies\`、\`prepend-proxy-groups\` / \`append-proxy-groups\`、\`append-fake-ip-filter\`。`,
+      `- 受保护字段：\`external-controller*\`、\`secret\`、\`__mio_probe_in\`、\`__MioProbe\`、\`__MioRelay_*\` 由 Mio 托管，不可覆写。`,
+      `- 安全流程：修改覆写前必须先 \`GET /override\` 保留已有内容，再 \`POST /override/validate\` 确认 \`valid: true\` 后再 \`PUT /override\`。`,
+    ].join("\n");
   };
 
   const commitTestUrl = () => {
@@ -240,7 +435,7 @@ export function SettingsView({
     { id: "advanced", label: "高级与调试", icon: SlidersHorizontal },
     {
       id: "updates",
-      label: "更新与维护",
+      label: "备份与更新",
       icon: RefreshCw,
       dot: hasAnyUpdate ? "primary" : undefined,
     },
@@ -1037,9 +1232,354 @@ export function SettingsView({
 
           <div className="settings-group">
             <div className="settings-group-head">
-              <h2 className="settings-group-title">日志与外部控制接口</h2>
+              <h2 className="settings-group-title">YAML 全局覆写</h2>
             </div>
-            <section aria-label="日志与外部控制接口" className="card setting-section">
+            <section aria-label="YAML 全局覆写" className="card setting-section">
+              <div className="setting-row">
+                <div className="setting-info">
+                  <div className="setting-title">
+                    <span>YAML 全局覆写</span>
+                    <span
+                      className={`badge ${
+                        effectiveOverride.enabled && overrideLineCount > 0
+                          ? "badge-success"
+                          : overrideLineCount > 0
+                            ? "badge-primary"
+                            : "badge-neutral"
+                      }`}
+                    >
+                      {effectiveOverride.enabled && overrideLineCount > 0
+                        ? `已启用 · ${overrideLineCount} 行`
+                        : overrideLineCount > 0
+                          ? `已编写 · ${overrideLineCount} 行`
+                          : "未配置"}
+                    </span>
+                    <HelpTip
+                      title="YAML 全局覆写"
+                      summary="在 Mio 每次生成 Mihomo 配置的最后阶段自动深度合并自定义 YAML，支持 dns / tun / sniffer / hosts 深度合并以及 prepend-rules / append-rules / append-fake-ip-filter 等专用操作符。"
+                      scenario="需要自定义 DoH DNS、静态 Hosts、屏蔽 QUIC UDP 443 或追加高级 Mihomo 字段，又不想每次重载被覆盖时使用。"
+                      recommend="保存前自动运行 mihomo -t 真内核校验；异常时可一键关闭总开关绕过而不丢内容"
+                    />
+                  </div>
+                  <div className="setting-desc">
+                    支持多合一与单订阅双模式，自动保护 external-controller / secret 与内部探针
+                  </div>
+                </div>
+                <div className="setting-inline-actions">
+                  <button
+                    type="button"
+                    className="btn btn-secondary btn-sm"
+                    onClick={() => setOverrideModalOpen(true)}
+                  >
+                    <FileCode2 size={13} />
+                    <span>编辑覆写 YAML</span>
+                  </button>
+                  <button
+                    type="button"
+                    role="switch"
+                    disabled={togglingOverride}
+                    aria-checked={effectiveOverride.enabled}
+                    aria-label="启用 YAML 全局覆写"
+                    className="switch"
+                    onClick={() => void handleToggleOverrideQuick()}
+                  >
+                    <span className="switch-thumb" />
+                  </button>
+                </div>
+              </div>
+            </section>
+          </div>
+
+          <div className="settings-group">
+            <div className="settings-group-head">
+              <h2 className="settings-group-title">本地控制 API 与 AI 接入</h2>
+            </div>
+            <section aria-label="本地控制 API 与 AI 接入" className="card setting-section">
+              {!isOpenWrt ? (
+                <>
+                  <div
+                    className="setting-row clickable-row"
+                    onClick={() =>
+                      onUpdateSettings({
+                        ...settings,
+                        localApiEnabled: !localApiEnabled,
+                      })
+                    }
+                  >
+                    <div className="setting-info">
+                      <div className="setting-title">
+                        <span>桌面端本地控制 API</span>
+                        <span
+                          className={`badge ${
+                            localApiEnabled
+                              ? localApiStatus && !localApiStatus.running
+                                ? "badge-error"
+                                : "badge-success"
+                              : "badge-neutral"
+                          }`}
+                        >
+                          {localApiEnabled
+                            ? localApiStatus && !localApiStatus.running
+                              ? "启动失败"
+                              : `运行中 · ${localApiStatus?.bindAddr ?? `127.0.0.1:${settings.localApiPort ?? 19198}`}`
+                            : "已关闭"}
+                        </span>
+                        <HelpTip
+                          title="Mio 本地控制 API vs Mihomo 外部控制接口"
+                          summary="开启后 Mio 会在本机启动受 Bearer Token 保护的 HTTP API（与 OpenWrt 共用 /api/* 契约），供 AI Agent 或本机脚本持久化改规则、做路由模拟、测 AI 解锁与校验 YAML 覆写。"
+                          scenario="想让 Claude / Codex / Cursor / Antigravity 等本地 AI 帮你排查分流问题、调整规则或编写 YAML 覆写时开启；不需要时保持关闭零暴露。"
+                          recommend="默认关闭；开启后仅监听 127.0.0.1 并开启 CSRF / DNS Rebinding 防护"
+                        />
+                      </div>
+                      <div className="setting-desc">
+                        提供与 OpenWrt 一致的 REST API 及实时 Markdown 文档接口（GET /api/ai-guide）
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      role="switch"
+                      aria-checked={localApiEnabled}
+                      aria-label="开启桌面端本地控制 API"
+                      className="switch"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onUpdateSettings({
+                          ...settings,
+                          localApiEnabled: !localApiEnabled,
+                        });
+                      }}
+                    >
+                      <span className="switch-thumb" />
+                    </button>
+                  </div>
+
+                  {localApiEnabled && (
+                    <div className="setting-children">
+                      {localApiStatus && !localApiStatus.running && localApiStatus.lastError && (
+                        <div className="form-error-banner" style={{ margin: "4px 0 8px" }}>
+                          {localApiStatus.lastError}
+                        </div>
+                      )}
+                      <div className="setting-row">
+                        <div className="setting-info">
+                          <div className="setting-title">
+                            <span>API 监听端口</span>
+                          </div>
+                          <div className="setting-desc mono" style={{ fontSize: 12 }}>
+                            http://{localApiAllowLan ? "0.0.0.0" : "127.0.0.1"}:
+                            {settings.localApiPort ?? 19198}/api
+                          </div>
+                        </div>
+                        <div className="setting-inline-actions">
+                          {onCopyText && (
+                            <button
+                              type="button"
+                              className="btn btn-ghost btn-sm"
+                              onClick={() =>
+                                onCopyText(
+                                  `http://127.0.0.1:${settings.localApiPort ?? 19198}/api`,
+                                  "已复制 Mio 本地 API 根地址"
+                                )
+                              }
+                            >
+                              <Copy size={13} />
+                              <span>复制地址</span>
+                            </button>
+                          )}
+                          <input
+                            type="number"
+                            aria-label="本地控制 API 端口"
+                            min={1024}
+                            max={65535}
+                            className="input mono"
+                            style={{ width: 108, textAlign: "right" }}
+                            value={localApiPort}
+                            onChange={(e) => setLocalApiPort(e.target.value)}
+                            onBlur={commitLocalApiPort}
+                            onKeyDown={(e) => {
+                              if (e.key === "Enter") e.currentTarget.blur();
+                            }}
+                          />
+                        </div>
+                      </div>
+
+                      <div className="setting-row">
+                        <div className="setting-info">
+                          <div className="setting-title">
+                            <span>Bearer 访问令牌 (Token)</span>
+                          </div>
+                          <div className="setting-desc mono" style={{ fontSize: 12 }}>
+                            {showApiToken
+                              ? localApiToken || "未生成"
+                              : localApiToken
+                                ? `${localApiToken.slice(0, 8)}••••••••••••`
+                                : "未生成"}
+                          </div>
+                        </div>
+                        <div className="setting-inline-actions">
+                          <button
+                            type="button"
+                            className="btn btn-ghost btn-sm"
+                            title={showApiToken ? "隐藏令牌" : "显示令牌"}
+                            onClick={() => setShowApiToken((v) => !v)}
+                          >
+                            {showApiToken ? <EyeOff size={13} /> : <Eye size={13} />}
+                          </button>
+                          {onCopyText && localApiToken && (
+                            <button
+                              type="button"
+                              className="btn btn-secondary btn-sm"
+                              onClick={() => onCopyText(localApiToken, "已复制本地 API Token")}
+                            >
+                              <Copy size={13} />
+                              <span>复制</span>
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            className="btn btn-secondary btn-sm"
+                            disabled={rotatingToken}
+                            onClick={() => void handleRotateApiToken()}
+                          >
+                            {rotatingToken ? (
+                              <Loader2 size={13} className="is-spinning" />
+                            ) : (
+                              <KeyRound size={13} />
+                            )}
+                            <span>重置</span>
+                          </button>
+                        </div>
+                      </div>
+
+                      <div
+                        className="setting-row clickable-row"
+                        onClick={() =>
+                          onUpdateSettings({
+                            ...settings,
+                            localApiAllowLan: !localApiAllowLan,
+                          })
+                        }
+                      >
+                        <div className="setting-info">
+                          <div className="setting-title">
+                            <span>允许局域网设备调用 API</span>
+                            <HelpTip
+                              title="允许局域网调用 API"
+                              summary="默认仅监听 127.0.0.1（仅本机可访问）。开启后绑定 0.0.0.0，同局域网的其他机器或手机可通过 Bearer Token 调用。"
+                              scenario="仅在可信家庭局域网中需要跨设备脚本/AI 联动时开启；公共 Wi-Fi 下务必关闭。"
+                              recommend="保持关闭（默认仅本机回环）"
+                            />
+                          </div>
+                          <div className="setting-desc">
+                            关闭时强校验本机回环 Host，防御 DNS Rebinding 攻击
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          role="switch"
+                          aria-checked={localApiAllowLan}
+                          aria-label="允许局域网设备调用 API"
+                          className="switch"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onUpdateSettings({
+                              ...settings,
+                              localApiAllowLan: !localApiAllowLan,
+                            });
+                          }}
+                        >
+                          <span className="switch-thumb" />
+                        </button>
+                      </div>
+
+                      <div className="setting-row vertical ai-connect-row">
+                        <div className="setting-info">
+                          <div className="setting-title">
+                            <Bot size={14} />
+                            <span>一键接入 AI 工具</span>
+                            <span className="badge badge-primary">含接口 + YAML 教程</span>
+                          </div>
+                          <div className="setting-desc">
+                            复制包含本地 API 地址、Token、核心接口、YAML 覆写规范与 /api/ai-guide 文档地址的提示词（仅粘贴给可信的本地 AI 工具）
+                          </div>
+                        </div>
+                        <div className="setting-dev-actions">
+                          {onCopyText && (
+                            <button
+                              type="button"
+                              className="btn btn-primary btn-sm"
+                              onClick={() =>
+                                onCopyText(
+                                  buildAiAccessPrompt(),
+                                  "已复制 AI 接入提示词（含接口、凭证与 YAML 规范）"
+                                )
+                              }
+                            >
+                              <Sparkles size={13} />
+                              <span>复制 AI 接入提示词</span>
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            className="btn btn-secondary btn-sm"
+                            onClick={() => void openAiGuideModal()}
+                          >
+                            <BookOpen size={13} />
+                            <span>查看实时 AI 文档 (MD)</span>
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+                  )}
+                </>
+              ) : (
+                <div className="setting-row vertical ai-connect-row">
+                  <div className="setting-info">
+                    <div className="setting-title">
+                      <Bot size={14} />
+                      <span>OpenWrt 控制 API 与 AI 接入</span>
+                      <span className="badge badge-success">已就绪</span>
+                    </div>
+                    <div className="setting-desc mono" style={{ fontSize: 12 }}>
+                      {typeof window !== "undefined" ? `${window.location.origin}/api` : "/api"} · 支持
+                      GET /api/ai-guide 输出实时 Markdown 手册与 YAML 覆写教程
+                    </div>
+                  </div>
+                  <div className="setting-dev-actions">
+                    {onCopyText && (
+                      <button
+                        type="button"
+                        className="btn btn-primary btn-sm"
+                        onClick={() =>
+                          onCopyText(
+                            buildAiAccessPrompt(),
+                            "已复制 OpenWrt AI 接入提示词（含接口与 YAML 规范）"
+                          )
+                        }
+                      >
+                        <Sparkles size={13} />
+                        <span>复制 AI 接入提示词</span>
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      className="btn btn-secondary btn-sm"
+                      onClick={() => void openAiGuideModal()}
+                    >
+                      <BookOpen size={13} />
+                      <span>查看实时 AI 文档 (MD)</span>
+                    </button>
+                  </div>
+                </div>
+              )}
+            </section>
+          </div>
+
+          <div className="settings-group">
+            <div className="settings-group-head">
+              <h2 className="settings-group-title">日志与 Mihomo 外部控制接口</h2>
+            </div>
+            <section aria-label="日志与 Mihomo 外部控制接口" className="card setting-section">
               <div className="setting-row">
                 <div className="setting-info">
                   <div className="setting-title">
@@ -1077,32 +1617,48 @@ export function SettingsView({
               <div className="setting-row">
                 <div className="setting-info">
                   <div className="setting-title">
-                    <span>外部控制端口 (External Controller)</span>
+                    <span>Mihomo 外部控制端口 (External Controller)</span>
                     <HelpTip
-                      title="外部控制接口 (External Controller)"
-                      summary="Mihomo 暴露在本地回环 127.0.0.1 的 REST API 端口与访问密钥，供 Mio 界面或第三方面板（如 MetaCubeXD / Yacd）查询连接与切换节点。"
-                      scenario="端口冲突时可修改端口号；需要用外部面板调试时可一键复制接口地址和密钥。"
+                      title="Mihomo 外部控制接口 (External Controller)"
+                      summary="Mihomo 内核原生暴露在 127.0.0.1 的 REST/WebSocket 接口，适合第三方面板（MetaCubeXD / Yacd）或 AI 只读观测实时流量、DNS 解析、内核规则与日志流。"
+                      scenario="注意：直接改此端口只影响内核内存态，Mio 下次重载会覆盖；需要持久修改配置请使用上方的 Mio 本地控制 API。"
                       recommend="默认 19097（仅监听本机回环）"
                     />
                   </div>
                   <div className="setting-desc mono" style={{ fontSize: 12 }}>
-                    http://127.0.0.1:{settings.controllerPort} · 数据目录 {core.dataDir}
+                    http://127.0.0.1:{settings.controllerPort} · Secret{" "}
+                    {showCoreSecret
+                      ? settings.controllerSecret
+                      : settings.controllerSecret
+                        ? `${settings.controllerSecret.slice(0, 6)}••••••`
+                        : "未设置"}{" "}
+                    · 数据目录 {core.dataDir}
                   </div>
                 </div>
-                <input
-                  type="number"
-                  aria-label="外部控制端口"
-                  min={1024}
-                  max={65535}
-                  className="input mono"
-                  style={{ width: 112, textAlign: "right" }}
-                  value={controllerPort}
-                  onChange={(e) => setControllerPort(e.target.value)}
-                  onBlur={commitControllerPort}
-                  onKeyDown={(e) => {
-                    if (e.key === "Enter") e.currentTarget.blur();
-                  }}
-                />
+                <div className="setting-inline-actions">
+                  <button
+                    type="button"
+                    className="btn btn-ghost btn-sm"
+                    title={showCoreSecret ? "隐藏密钥" : "显示密钥"}
+                    onClick={() => setShowCoreSecret((v) => !v)}
+                  >
+                    {showCoreSecret ? <EyeOff size={13} /> : <Eye size={13} />}
+                  </button>
+                  <input
+                    type="number"
+                    aria-label="外部控制端口"
+                    min={1024}
+                    max={65535}
+                    className="input mono"
+                    style={{ width: 108, textAlign: "right" }}
+                    value={controllerPort}
+                    onChange={(e) => setControllerPort(e.target.value)}
+                    onBlur={commitControllerPort}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter") e.currentTarget.blur();
+                    }}
+                  />
+                </div>
               </div>
 
               <div className="setting-row vertical">
@@ -1367,6 +1923,14 @@ export function SettingsView({
             </section>
           </div>
 
+          {onApplySnapshot && onToast && (
+            <BackupSyncCard
+              webdav={webdav}
+              onApplySnapshot={onApplySnapshot}
+              onToast={onToast}
+            />
+          )}
+
           <div className="settings-group">
             <div className="settings-group-head">
               <h2 className="settings-group-title">故障维护</h2>
@@ -1408,6 +1972,67 @@ export function SettingsView({
           </div>
         </div>
       )}
+
+      <GlobalOverrideModal
+        open={overrideModalOpen}
+        initialConfig={effectiveOverride}
+        onClose={() => setOverrideModalOpen(false)}
+        onSaved={(resp) => {
+          onApplySnapshot?.(resp.state);
+          const warnNote =
+            resp.validation.warnings.length > 0
+              ? `（提示：${resp.validation.warnings[0]}）`
+              : "";
+          onToast?.(
+            resp.state.config.globalOverride?.enabled
+              ? `YAML 全局覆写已保存并热重载${warnNote}`
+              : "YAML 全局覆写已保存（当前未启用）"
+          );
+        }}
+        onInspectGeneratedYaml={onInspectGeneratedYaml}
+        onCopyText={onCopyText}
+      />
+
+      <Modal
+        open={aiGuideModalOpen}
+        title="Mio AI 接入与 YAML 全局覆写文档"
+        subtitle="由当前运行实例实时生成（对应接口 GET /api/ai-guide，加 ?section=yaml 仅输出 YAML 教程）"
+        icon={<BookOpen size={17} />}
+        size="wide"
+        onClose={() => setAiGuideModalOpen(false)}
+        footer={
+          <>
+            {onCopyText && aiGuideMd && (
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm"
+                onClick={() => onCopyText(aiGuideMd, "已复制完整 AI 接入文档 Markdown")}
+              >
+                <Copy size={13} />
+                <span>复制完整 Markdown</span>
+              </button>
+            )}
+            <button
+              type="button"
+              className="btn btn-primary btn-sm"
+              onClick={() => setAiGuideModalOpen(false)}
+            >
+              关闭
+            </button>
+          </>
+        }
+      >
+        <div className="override-guide-scroll">
+          {loadingAiGuide ? (
+            <div className="override-guide-loading">
+              <Loader2 size={16} className="is-spinning" />
+              <span>正在生成实时 AI 接入文档…</span>
+            </div>
+          ) : (
+            <MarkdownView content={aiGuideMd} />
+          )}
+        </div>
+      </Modal>
     </div>
   );
 }

@@ -280,6 +280,11 @@ jobs:
             ./scripts/build-openwrt-ipk.sh "$BIN" "aarch64_cortex-a53" "$VER" "dist-openwrt" --no-tarball
             ./scripts/build-openwrt-ipk.sh "$BIN" "aarch64_cortex-a72" "$VER" "dist-openwrt" --no-tarball
           fi
+          (
+            cd dist-openwrt
+            sha256sum mio-openwrt_* > "SHA256SUMS-${{ matrix.openwrt_arch }}.txt"
+            cat "SHA256SUMS-${{ matrix.openwrt_arch }}.txt"
+          )
 
       - name: Upload OpenWrt packages to draft Release
         uses: actions/github-script@v7

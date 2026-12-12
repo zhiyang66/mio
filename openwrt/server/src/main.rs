@@ -1,5 +1,6 @@
 mod devices;
 mod transparent;
+mod upgrade;
 
 use axum::extract::{Path as AxumPath, Query, Request, State};
 use axum::http::{header, Method, StatusCode};
@@ -9,10 +10,13 @@ use axum::routing::{delete, get, post, put};
 use axum::{Json, Router};
 use kaze_core::mihomo::MihomoManager;
 use kaze_core::models::{
-    AppConfig, AppSettings, AppStateSnapshot, AppUpdateInfo, ConnectionsSnapshot, CoreUpdateInfo,
-    CoreUpgradeResult, CustomProxyGroup, CustomRule, DevicePolicy, LanDeviceItem, LogEntry,
-    ProxiesOverview, RuleProviderItem, Subscription, SubscriptionInspection,
-    SubscriptionYamlPayload, TrafficSnapshot, TunPermissionInfo,
+    AppConfig, AppSettings, AppStateSnapshot, AppUpdateInfo, BackupExportResult,
+    BackupInspectResult, BackupScopes, ConnectionsSnapshot, CoreUpdateInfo, CoreUpgradeResult,
+    CustomNode, CustomProxyGroup, CustomRule, DevicePolicy, GlobalOverrideConfig,
+    GlobalOverrideValidationResult, LanDeviceItem, LogEntry, NodeExitProbeResult,
+    OpenWrtUpgradeResult, ParsedNodePreview, ProxiesOverview, RouteTestRequest, RouteTestResult,
+    RuleProviderItem, Subscription, SubscriptionInspection, SubscriptionYamlPayload,
+    TrafficSnapshot, TunPermissionInfo, WebDavSyncConfig, WebDavSyncResult, WebDavTestResult,
 };
 use kaze_core::service::{AppService, ServiceError};
 use kaze_core::{config_gen, store, updater};
@@ -254,7 +258,9 @@ async fn auth_middleware(
 async fn snapshot(state: &ServerState) -> AppStateSnapshot {
     let bin = MihomoManager::find_binary();
     let tun_perm = check_openwrt_tun_permission(bin.as_deref());
-    state.service.snapshot(tun_perm).await
+    let mut snap = state.service.snapshot(tun_perm).await;
+    snap.config = snap.config.redacted_for_external_api();
+    snap
 }
 
 // ---------- Public Auth & Runtime Endpoints ----------
@@ -456,6 +462,7 @@ async fn set_mode(
 
 #[derive(Deserialize)]
 struct EnableReq {
+    #[serde(alias = "enabled")]
     enable: bool,
 }
 
@@ -700,6 +707,7 @@ async fn delete_subscription(
 
 #[derive(Deserialize)]
 struct ToggleReq {
+    #[serde(alias = "enable")]
     enabled: bool,
 }
 
@@ -904,6 +912,7 @@ async fn get_proxies(State(state): State<ServerState>) -> ApiResult<ProxiesOverv
 #[derive(Deserialize)]
 struct SelectProxyReq {
     group: String,
+    #[serde(alias = "proxy")]
     name: String,
 }
 
@@ -938,6 +947,7 @@ async fn test_group_delay(
 
 #[derive(Deserialize)]
 struct NameReq {
+    #[serde(alias = "proxy")]
     name: String,
 }
 
@@ -987,6 +997,343 @@ async fn close_all_connections(
 
 async fn get_logs(State(state): State<ServerState>) -> Json<Vec<LogEntry>> {
     Json(state.service.get_logs().await)
+}
+
+// ---------- Custom / Chained Nodes, Diagnostics, Backup & WebDAV Sync, Self-Upgrade ----------
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ParseUrisReq {
+    #[serde(alias = "input")]
+    raw_input: String,
+}
+
+async fn parse_node_uris_api(
+    State(state): State<ServerState>,
+    Json(req): Json<ParseUrisReq>,
+) -> Json<Vec<ParsedNodePreview>> {
+    Json(state.service.parse_node_uris(&req.raw_input))
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum SaveCustomNodeReq {
+    Wrapped {
+        node: CustomNode,
+        #[serde(default, rename = "selectAfterSave")]
+        select_after_save: bool,
+    },
+    Direct(CustomNode),
+}
+
+async fn save_custom_node_api(
+    State(state): State<ServerState>,
+    Json(req): Json<SaveCustomNodeReq>,
+) -> ApiResult<AppStateSnapshot> {
+    let (node, select_after_save) = match req {
+        SaveCustomNodeReq::Wrapped {
+            node,
+            select_after_save,
+        } => (node, select_after_save),
+        SaveCustomNodeReq::Direct(node) => (node, false),
+    };
+    state
+        .service
+        .save_custom_node(node, select_after_save)
+        .await
+        .map_err(svc_err)?;
+    Ok(Json(snapshot(&state).await))
+}
+
+async fn toggle_custom_node_api(
+    State(state): State<ServerState>,
+    AxumPath(id): AxumPath<String>,
+    Json(req): Json<ToggleReq>,
+) -> ApiResult<AppStateSnapshot> {
+    state
+        .service
+        .toggle_custom_node(&id, req.enabled)
+        .await
+        .map_err(svc_err)?;
+    Ok(Json(snapshot(&state).await))
+}
+
+async fn delete_custom_node_api(
+    State(state): State<ServerState>,
+    AxumPath(id): AxumPath<String>,
+) -> ApiResult<AppStateSnapshot> {
+    state
+        .service
+        .delete_custom_node(&id)
+        .await
+        .map_err(svc_err)?;
+    Ok(Json(snapshot(&state).await))
+}
+
+async fn test_route_api(
+    State(state): State<ServerState>,
+    Json(req): Json<RouteTestRequest>,
+) -> ApiResult<RouteTestResult> {
+    state
+        .service
+        .test_route(req)
+        .await
+        .map(Json)
+        .map_err(svc_err)
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ProbeNodeReq {
+    node_name: String,
+}
+
+async fn probe_node_exit_api(
+    State(state): State<ServerState>,
+    Json(req): Json<ProbeNodeReq>,
+) -> ApiResult<NodeExitProbeResult> {
+    state
+        .service
+        .probe_node_exit(&req.node_name)
+        .await
+        .map(Json)
+        .map_err(svc_err)
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ExportBackupReq {
+    #[serde(default)]
+    scopes: BackupScopes,
+    #[serde(default)]
+    passphrase: Option<String>,
+}
+
+async fn export_backup_api(
+    State(state): State<ServerState>,
+    Json(req): Json<ExportBackupReq>,
+) -> ApiResult<BackupExportResult> {
+    state
+        .service
+        .export_backup(req.scopes, req.passphrase)
+        .await
+        .map(Json)
+        .map_err(svc_err)
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct InspectBackupReq {
+    raw_json: String,
+    #[serde(default)]
+    passphrase: Option<String>,
+}
+
+async fn inspect_backup_api(
+    State(state): State<ServerState>,
+    Json(req): Json<InspectBackupReq>,
+) -> ApiResult<BackupInspectResult> {
+    state
+        .service
+        .inspect_backup(&req.raw_json, req.passphrase)
+        .await
+        .map(Json)
+        .map_err(svc_err)
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ImportBackupReq {
+    raw_json: String,
+    #[serde(default)]
+    passphrase: Option<String>,
+    #[serde(default = "default_merge_mode")]
+    mode: String,
+    #[serde(default)]
+    scopes: BackupScopes,
+}
+
+fn default_merge_mode() -> String {
+    "merge".to_string()
+}
+
+async fn import_backup_api(
+    State(state): State<ServerState>,
+    Json(req): Json<ImportBackupReq>,
+) -> ApiResult<AppStateSnapshot> {
+    state
+        .service
+        .import_backup(&req.raw_json, req.passphrase, &req.mode, req.scopes)
+        .await
+        .map_err(svc_err)?;
+    Ok(Json(snapshot(&state).await))
+}
+
+async fn save_webdav_config_api(
+    State(state): State<ServerState>,
+    Json(webdav): Json<WebDavSyncConfig>,
+) -> ApiResult<AppStateSnapshot> {
+    state
+        .service
+        .save_webdav_config(webdav)
+        .await
+        .map_err(svc_err)?;
+    Ok(Json(snapshot(&state).await))
+}
+
+async fn test_webdav_api(
+    State(state): State<ServerState>,
+    Json(webdav): Json<WebDavSyncConfig>,
+) -> ApiResult<WebDavTestResult> {
+    state
+        .service
+        .test_webdav(webdav)
+        .await
+        .map(Json)
+        .map_err(svc_err)
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PushWebDavReq {
+    webdav: WebDavSyncConfig,
+    #[serde(default)]
+    scopes: BackupScopes,
+    #[serde(default)]
+    passphrase: Option<String>,
+}
+
+async fn push_webdav_api(
+    State(state): State<ServerState>,
+    Json(req): Json<PushWebDavReq>,
+) -> ApiResult<WebDavSyncResult> {
+    state
+        .service
+        .push_webdav(req.webdav, req.scopes, req.passphrase)
+        .await
+        .map(Json)
+        .map_err(svc_err)
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PullWebDavReq {
+    webdav: WebDavSyncConfig,
+    #[serde(default)]
+    passphrase: Option<String>,
+}
+
+async fn pull_webdav_inspect_api(
+    State(state): State<ServerState>,
+    Json(req): Json<PullWebDavReq>,
+) -> ApiResult<WebDavSyncResult> {
+    state
+        .service
+        .pull_webdav_inspect(req.webdav, req.passphrase)
+        .await
+        .map(Json)
+        .map_err(svc_err)
+}
+
+// ---------- Global YAML Override & Dynamic AI Guide ----------
+
+async fn get_override_api(State(state): State<ServerState>) -> ApiResult<GlobalOverrideConfig> {
+    Ok(Json(state.service.get_global_override().await))
+}
+
+async fn validate_override_api(
+    State(state): State<ServerState>,
+    Json(req): Json<GlobalOverrideConfig>,
+) -> ApiResult<GlobalOverrideValidationResult> {
+    Ok(Json(
+        state
+            .service
+            .validate_global_override(req.yaml, req.enabled)
+            .await,
+    ))
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SaveOverrideResp {
+    validation: GlobalOverrideValidationResult,
+    state: AppStateSnapshot,
+}
+
+async fn save_override_api(
+    State(state): State<ServerState>,
+    Json(req): Json<GlobalOverrideConfig>,
+) -> ApiResult<SaveOverrideResp> {
+    let validation = state
+        .service
+        .save_global_override(req.yaml, req.enabled)
+        .await
+        .map_err(svc_err)?;
+    Ok(Json(SaveOverrideResp {
+        validation,
+        state: snapshot(&state).await,
+    }))
+}
+
+#[derive(Deserialize)]
+struct AiGuideQuery {
+    #[serde(default)]
+    section: Option<String>,
+}
+
+async fn get_ai_guide_api(
+    State(state): State<ServerState>,
+    Query(q): Query<AiGuideQuery>,
+    headers: axum::http::HeaderMap,
+) -> impl IntoResponse {
+    let host = headers
+        .get(header::HOST)
+        .and_then(|v| v.to_str().ok())
+        .map(|s| s.trim())
+        .filter(|s| {
+            !s.is_empty()
+                && s.len() <= 128
+                && s.chars()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | ':' | '-' | '[' | ']'))
+        })
+        .unwrap_or("<router-ip>:9098");
+    let api_base = format!("http://{}/api", host);
+    let md = state
+        .service
+        .render_ai_guide(api_base, true, q.section.as_deref())
+        .await;
+    (
+        [
+            (header::CONTENT_TYPE, "text/markdown; charset=utf-8"),
+            (header::CACHE_CONTROL, "no-store"),
+        ],
+        md,
+    )
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct OpenWrtUpgradeReq {
+    target_version: String,
+    #[serde(default)]
+    download_url: Option<String>,
+}
+
+async fn install_openwrt_app_update(
+    State(state): State<ServerState>,
+    Json(req): Json<OpenWrtUpgradeReq>,
+) -> ApiResult<OpenWrtUpgradeResult> {
+    let cfg = state.service.config_clone().await;
+    let (running, _) = state.service.core.is_running().await;
+    upgrade::perform_openwrt_self_upgrade(
+        &cfg,
+        running,
+        &req.target_version,
+        req.download_url.as_deref(),
+    )
+    .await
+    .map(Json)
+    .map_err(|e| err_resp(StatusCode::BAD_GATEWAY, e.to_string()))
 }
 
 async fn clear_logs(State(state): State<ServerState>) -> Json<serde_json::Value> {
@@ -1366,8 +1713,26 @@ fn build_router(state: ServerState) -> Router {
         .route("/router-logs", get(get_router_logs))
         .route("/generated-yaml", get(get_generated_yaml))
         .route("/updates/app", get(check_app_update))
+        .route("/updates/app/install", post(install_openwrt_app_update))
         .route("/updates/core", get(check_core_update))
         .route("/updates/core/upgrade", post(upgrade_mihomo_core))
+        .route("/custom-nodes/parse", post(parse_node_uris_api))
+        .route("/custom-nodes", post(save_custom_node_api))
+        .route("/custom-nodes/{id}/toggle", post(toggle_custom_node_api))
+        .route("/custom-nodes/{id}", delete(delete_custom_node_api))
+        .route("/diagnostics/route-test", post(test_route_api))
+        .route("/diagnostics/probe-node", post(probe_node_exit_api))
+        .route("/sync/export", post(export_backup_api))
+        .route("/sync/inspect", post(inspect_backup_api))
+        .route("/sync/import", post(import_backup_api))
+        .route("/sync/webdav", put(save_webdav_config_api))
+        .route("/sync/webdav/test", post(test_webdav_api))
+        .route("/sync/webdav/push", post(push_webdav_api))
+        .route("/sync/webdav/pull", post(pull_webdav_inspect_api))
+        .route("/override", get(get_override_api))
+        .route("/override/validate", post(validate_override_api))
+        .route("/override", put(save_override_api))
+        .route("/ai-guide", get(get_ai_guide_api))
         .route_layer(middleware::from_fn_with_state(
             state.clone(),
             auth_middleware,
@@ -1723,6 +2088,24 @@ Fri Dec 11 13:31:33 2026 kern.err kernel: Out of memory: Killed process 9566 (cl
             .await
             .unwrap();
         assert_eq!(state_res.status(), reqwest::StatusCode::OK);
+
+        let guide_res = client
+            .get(format!("{}/api/ai-guide", base))
+            .header("Authorization", format!("Bearer {}", token))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(guide_res.status(), reqwest::StatusCode::OK);
+        assert!(guide_res
+            .headers()
+            .get("content-type")
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .contains("text/markdown"));
+        let guide_md = guide_res.text().await.unwrap();
+        assert!(guide_md.contains("/api/lan-devices"));
+        assert!(guide_md.contains("Mio YAML 全局覆写编写教程"));
 
         let root_res = client.get(format!("{}/", base)).send().await.unwrap();
         assert_eq!(root_res.status(), reqwest::StatusCode::OK);

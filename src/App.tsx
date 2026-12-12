@@ -41,6 +41,8 @@ import { RuleSetViewerModal } from "./components/RuleSetViewerModal";
 import { YamlEditorModal } from "./components/YamlEditorModal";
 import { ImportLocalModal } from "./components/ImportLocalModal";
 import { UpdateModal } from "./components/UpdateModal";
+import { CustomNodeModal, type ChainPresetKind } from "./components/CustomNodeModal";
+import { NodeProbeModal } from "./components/NodeProbeModal";
 import { LogsModal } from "./components/LogsModal";
 import { GenYamlModal } from "./components/GenYamlModal";
 import {
@@ -52,6 +54,7 @@ import type {
   AppStateSnapshot,
   AppUpdateInfo,
   CoreUpdateInfo,
+  CustomNode,
   CustomProxyGroup,
   CustomRule,
   DevicePolicy,
@@ -127,6 +130,12 @@ export function App() {
   const [importLocalOpen, setImportLocalOpen] = useState(false);
   const [logsModalOpen, setLogsModalOpen] = useState(false);
   const [genYamlPreview, setGenYamlPreview] = useState<string | null>(null);
+  const [customNodeModal, setCustomNodeModal] = useState<{
+    editing: CustomNode | null;
+    preset: ChainPresetKind;
+  } | null>(null);
+  const [probeNodeName, setProbeNodeName] = useState<string | null>(null);
+  const [openWrtUpgradeMsg, setOpenWrtUpgradeMsg] = useState<string | null>(null);
 
   // App & Core Updater states
   const [appUpdate, setAppUpdate] = useState<AppUpdateInfo | null>(null);
@@ -212,6 +221,7 @@ export function App() {
   }, []);
 
   const loadAllRef = useRef<() => Promise<void>>(async () => {});
+  const upgradePollRef = useRef<number | null>(null);
 
   const {
     traffic,
@@ -283,6 +293,7 @@ export function App() {
         setAuthRequired(true);
         setAuthenticated(false);
         setState(null);
+        resetSessionUiStateRef.current();
         return;
       }
       const msg = err instanceof Error ? err.message : String(err);
@@ -293,21 +304,53 @@ export function App() {
 
   loadAllRef.current = loadAll;
 
+  const resetSessionUiStateRef = useRef<() => void>(() => {});
+
   const resetSessionUiState = useCallback(() => {
+    if (upgradePollRef.current !== null) {
+      window.clearInterval(upgradePollRef.current);
+      upgradePollRef.current = null;
+    }
     setLogsModalOpen(false);
     setGroupModalOpen(false);
+    setEditingGroup(null);
     setRuleModalOpen(false);
+    setEditingRule(null);
     setViewingRuleset(null);
     setDeviceModalOpen(false);
     setEditingDevice(null);
     setYamlModalOpen(false);
+    setYamlPayload(null);
     setImportLocalOpen(false);
     setUpdateModalOpen(false);
+    setCheckingAppUpdate(false);
+    setDownloadingAppUpdate(false);
+    setInstallingAppUpdate(false);
+    setInstallAppError(null);
+    setAppUpdateError(null);
     setGenYamlPreview(null);
+    setCustomNodeModal(null);
+    setProbeNodeName(null);
+    setOpenWrtUpgradeMsg(null);
     setDeleteDialog(null);
     setDangerDialog(null);
+    setProxies(EMPTY_PROXIES);
+    setRuleProviders([]);
+    setLogs([]);
+    resetConnections();
     cancelAllTests();
-  }, [cancelAllTests]);
+  }, [cancelAllTests, resetConnections, setRuleProviders]);
+
+  resetSessionUiStateRef.current = resetSessionUiState;
+
+  useEffect(() => {
+    return () => {
+      if (upgradePollRef.current !== null) {
+        window.clearInterval(upgradePollRef.current);
+        upgradePollRef.current = null;
+      }
+    };
+  }, []);
 
   useEffect(() => {
     setUnauthorizedListener(() => {
@@ -1319,16 +1362,19 @@ export function App() {
                 void handleReorderSingleGroups(sid, names)
               }
               onGoSubscriptions={() => navigateTab("subscriptions")}
+              onProbeNode={(n) => setProbeNodeName(n)}
             />
           )}
 
           {tab === "subscriptions" && (
             <SubscriptionsView
               subscriptions={subscriptions}
+              customNodes={state.config.customNodes ?? []}
               providerCounts={proxies.providers}
               subscriptionInfos={proxies.subscriptionInfos}
               useClientRules={settings.useClientRules}
               activeSingleSubId={settings.activeSingleSubId}
+              running={state.core.running}
               searchQuery={searchQuery}
               refreshing={refreshingSubs}
               refreshingSubId={refreshingSubId}
@@ -1375,6 +1421,35 @@ export function App() {
                 void handleCopyText(u, `已复制「${name}」订阅链接`);
               }}
               onGoSettings={() => navigateTab("settings")}
+              onOpenAddCustomNode={(preset) =>
+                setCustomNodeModal({ editing: null, preset: preset ?? null })
+              }
+              onEditCustomNode={(node) =>
+                setCustomNodeModal({ editing: node, preset: null })
+              }
+              onToggleCustomNode={(id, en) =>
+                void api
+                  .toggleCustomNode(id, en)
+                  .then(async (next) => {
+                    setState(next);
+                    if (next.core.running) setProxies(await api.getProxies());
+                    notify(en ? "已启用节点并重载内核" : "已停用节点");
+                  })
+                  .catch((err) => notify(String(err), true))
+              }
+              onDeleteCustomNode={(node) =>
+                setDeleteDialog({
+                  name: node.name,
+                  impact: "删除后该自建 / 链式节点将从策略分组中移除，不可恢复。",
+                  onConfirm: async () => {
+                    const next = await api.deleteCustomNode(node.id);
+                    setState(next);
+                    if (next.core.running) setProxies(await api.getProxies());
+                    notify(`已删除节点 ${node.name}`);
+                  },
+                })
+              }
+              onProbeNode={(n) => setProbeNodeName(n)}
             />
           )}
 
@@ -1575,6 +1650,8 @@ export function App() {
           {tab === "settings" && (
             <SettingsView
               settings={settings}
+              webdav={state.config.webdav}
+              globalOverride={state.config.globalOverride}
               core={state.core}
               runtimeMode={runtimeMode}
               busyTun={busyTun}
@@ -1585,6 +1662,13 @@ export function App() {
               checkingCoreUpdate={checkingCoreUpdate}
               upgradingCore={upgradingCore}
               onUpdateSettings={(next) => void handleUpdateSettings(next)}
+              onApplySnapshot={(next) => {
+                setState(next);
+                if (next.core.running) {
+                  void api.getProxies().then(setProxies).catch(() => {});
+                }
+              }}
+              onToast={(msg, isErr) => notify(msg, Boolean(isErr))}
               onSelectTheme={handleSelectTheme}
               onNotifyError={(msg) => notify(msg, true)}
               onCopyText={(text, label) => void handleCopyText(text, label)}
@@ -1648,6 +1732,71 @@ export function App() {
         onRecheck={() => void handleCheckAppUpdate(true)}
         onDownloadAndInstall={(u, n) => void handleDownloadAndInstallUpdate(u, n)}
         onInstallDownloaded={(fp) => void handleInstallDownloadedUpdate(fp)}
+        onOpenWrtUpgrade={
+          runtimeMode === "openwrt"
+            ? (targetVersion, downloadUrl) => {
+                setInstallingAppUpdate(true);
+                setInstallAppError(null);
+                setOpenWrtUpgradeMsg(null);
+                void api
+                  .installOpenWrtAppUpdate(targetVersion, downloadUrl)
+                  .then((res) => {
+                    setOpenWrtUpgradeMsg(res.message);
+                    notify(res.message);
+                    if (upgradePollRef.current !== null) {
+                      window.clearInterval(upgradePollRef.current);
+                      upgradePollRef.current = null;
+                    }
+                    const cleanTarget = targetVersion.trim().replace(/^v/i, "");
+                    let tries = 0;
+                    let sawDisconnect = false;
+                    upgradePollRef.current = window.setInterval(() => {
+                      tries += 1;
+                      if (tries > 20) {
+                        if (upgradePollRef.current !== null) {
+                          window.clearInterval(upgradePollRef.current);
+                          upgradePollRef.current = null;
+                        }
+                        setInstallingAppUpdate(false);
+                        setOpenWrtUpgradeMsg(
+                          "路由器重启耗时较长，请稍后手动刷新页面确认新版本是否已上线。"
+                        );
+                        return;
+                      }
+                      void fetch("/api/runtime")
+                        .then((r) => (r.ok ? r.json() : null))
+                        .then((rt) => {
+                          if (!rt || rt.runtime !== "openwrt") {
+                            sawDisconnect = true;
+                            return;
+                          }
+                          const liveVer = String(rt.version || "").replace(/^v/i, "");
+                          if (
+                            (cleanTarget && liveVer === cleanTarget) ||
+                            (sawDisconnect && tries >= 2) ||
+                            tries >= 6
+                          ) {
+                            if (upgradePollRef.current !== null) {
+                              window.clearInterval(upgradePollRef.current);
+                              upgradePollRef.current = null;
+                            }
+                            window.location.reload();
+                          }
+                        })
+                        .catch(() => {
+                          sawDisconnect = true;
+                        });
+                    }, 1800);
+                  })
+                  .catch((err) => {
+                    setInstallAppError(String(err));
+                    setInstallingAppUpdate(false);
+                    notify(`路由器升级失败：${err}`, true);
+                  });
+              }
+            : undefined
+        }
+        openWrtUpgradeMessage={openWrtUpgradeMsg}
         onOpenExternal={(target) =>
           void api
             .openExternalUrl(target)
@@ -1758,6 +1907,35 @@ export function App() {
           }
         />
       )}
+
+      <CustomNodeModal
+        open={Boolean(customNodeModal)}
+        editing={customNodeModal?.editing ?? null}
+        preset={customNodeModal?.preset ?? null}
+        proxies={proxies}
+        subscriptions={subscriptions}
+        groupNames={deviceGroupNames}
+        existingCustomNodes={state.config.customNodes ?? []}
+        onClose={() => setCustomNodeModal(null)}
+        onSave={async (node, selectAfterSave) => {
+          const next = await api.saveCustomNode(node, selectAfterSave);
+          setState(next);
+          if (next.core.running) {
+            setProxies(await api.getProxies());
+          }
+          notify(
+            node.dialerProxy
+              ? `链式节点「${node.name}」已保存并生效`
+              : `自建节点「${node.name}」已保存并生效`
+          );
+        }}
+      />
+
+      <NodeProbeModal
+        open={Boolean(probeNodeName)}
+        nodeName={probeNodeName}
+        onClose={() => setProbeNodeName(null)}
+      />
 
       <YamlEditorModal
         open={yamlModalOpen}

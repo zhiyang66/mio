@@ -997,36 +997,51 @@ pub async fn check_app_update_for_target(
     })
 }
 
+pub fn validate_official_release_url(download_url: &str) -> Result<()> {
+    let trimmed = download_url.trim();
+    let parsed = reqwest::Url::parse(trimmed).map_err(|_| anyhow!("无效的下载地址"))?;
+    let allowed_repos = [APP_REPO, "zhiyang66/mihomo-desktop"];
+    let host_ok = parsed.scheme() == "https" && parsed.host_str() == Some("github.com");
+    let path_ok = allowed_repos
+        .iter()
+        .any(|repo| parsed.path().starts_with(&format!("/{}/releases/", repo)))
+        && !parsed
+            .path_segments()
+            .map(|mut segs| segs.any(|s| s == ".."))
+            .unwrap_or(true);
+    if !host_ok || !path_ok {
+        return Err(anyhow!("仅允许从官方 GitHub Releases 仓库下载安装包"));
+    }
+    Ok(())
+}
+
+pub async fn download_official_release_bytes(
+    cfg: &AppConfig,
+    core_running: bool,
+    download_url: &str,
+) -> Result<Vec<u8>> {
+    validate_official_release_url(download_url)?;
+    let trimmed = download_url.trim();
+    let (status, bytes) =
+        get_bytes_with_fallback(cfg, core_running, trimmed, 180, "application/octet-stream")
+            .await
+            .context("下载官方发布文件失败，请检查网络连接")?;
+    if !status.is_success() || bytes.is_empty() {
+        return Err(anyhow!("下载失败，服务端返回状态 {}", status));
+    }
+    if bytes.len() > 256 * 1024 * 1024 {
+        return Err(anyhow!("文件体积超出安全限制 (256 MB)"));
+    }
+    Ok(bytes)
+}
+
 pub async fn download_app_update(
     cfg: &AppConfig,
     core_running: bool,
     download_url: &str,
     asset_name: &str,
 ) -> Result<DownloadedUpdateResult> {
-    let trimmed = download_url.trim();
-    let parsed = reqwest::Url::parse(trimmed)
-        .map_err(|_| anyhow!("无效的下载地址"))?;
-    let allowed_repos = [APP_REPO, "zhiyang66/mihomo-desktop"];
-    let host_ok = parsed.scheme() == "https" && parsed.host_str() == Some("github.com");
-    let path_ok = allowed_repos
-        .iter()
-        .any(|repo| parsed.path().starts_with(&format!("/{}/releases/", repo)))
-        && !parsed.path_segments().map(|mut segs| segs.any(|s| s == "..")).unwrap_or(true);
-    if !host_ok || !path_ok {
-        return Err(anyhow!("仅允许从官方 GitHub Releases 仓库下载安装包"));
-    }
-
-    let (status, bytes) =
-        get_bytes_with_fallback(cfg, core_running, trimmed, 180, "application/octet-stream")
-            .await
-            .context("下载安装包失败，请检查网络连接")?;
-
-    if !status.is_success() || bytes.is_empty() {
-        return Err(anyhow!("下载安装包失败，服务端返回状态 {}", status));
-    }
-    if bytes.len() > 256 * 1024 * 1024 {
-        return Err(anyhow!("安装包体积超出安全限制 (256 MB)"));
-    }
+    let bytes = download_official_release_bytes(cfg, core_running, download_url).await?;
 
     let dir = dirs::download_dir().unwrap_or_else(|| store::app_data_dir().join("updates"));
     fs::create_dir_all(&dir).with_context(|| format!("创建下载目录失败: {}", dir.display()))?;

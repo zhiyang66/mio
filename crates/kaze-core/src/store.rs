@@ -270,6 +270,9 @@ mod tests {
                 },
             ],
             device_policies: Vec::new(),
+            custom_nodes: Vec::new(),
+            webdav: Default::default(),
+            global_override: Default::default(),
         };
 
         assert!(migrate_config_in_place(&mut cfg));

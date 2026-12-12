@@ -1,16 +1,22 @@
 mod autostart;
 mod desktop_updater;
+mod local_api;
 mod sysproxy;
 
 use kaze_core::mihomo::MihomoManager;
 use kaze_core::models::{
-    AppConfig, AppSettings, AppStateSnapshot, AppUpdateInfo, ConnectionsSnapshot, CoreUpdateInfo,
-    CoreUpgradeResult, CustomProxyGroup, CustomRule, DownloadedUpdateResult, LogEntry,
-    ProxiesOverview, RuleProviderItem, RuleSetEntriesPage, RuleSetGlobalMatch, Subscription,
-    SubscriptionInspection, SubscriptionYamlPayload, SystemAppProcess, TrafficSnapshot,
+    AppConfig, AppSettings, AppStateSnapshot, AppUpdateInfo, BackupExportResult,
+    BackupInspectResult, BackupScopes, ConnectionsSnapshot, CoreUpdateInfo, CoreUpgradeResult,
+    CustomNode, CustomProxyGroup, CustomRule, DownloadedUpdateResult, GlobalOverrideConfig,
+    GlobalOverrideValidationResult, LocalApiStatus, LogEntry, NodeExitProbeResult,
+    ParsedNodePreview, ProxiesOverview, RouteTestRequest, RouteTestResult, RuleProviderItem,
+    RuleSetEntriesPage, RuleSetGlobalMatch, Subscription, SubscriptionInspection,
+    SubscriptionYamlPayload, SystemAppProcess, TrafficSnapshot, WebDavSyncConfig,
+    WebDavSyncResult, WebDavTestResult,
 };
 use kaze_core::service::AppService;
 use kaze_core::{config_gen, store};
+use local_api::LocalApiManager;
 use std::collections::HashMap;
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -31,6 +37,7 @@ pub struct TrayControls {
 
 pub struct AppState {
     pub service: AppService,
+    pub local_api: LocalApiManager,
     pub tray: Arc<Mutex<Option<TrayControls>>>,
     pub skip_exit_cleanup: Arc<AtomicBool>,
 }
@@ -362,6 +369,38 @@ async fn update_settings(
         );
     } else if outcome.old.system_proxy && !outcome.new_cfg.settings.system_proxy {
         let _ = sysproxy::apply_system_proxy(false, outcome.old.mixed_port, &[]);
+    }
+
+    let api_changed = outcome.old.local_api_enabled != outcome.new_cfg.settings.local_api_enabled
+        || outcome.old.local_api_port != outcome.new_cfg.settings.local_api_port
+        || outcome.old.local_api_allow_lan != outcome.new_cfg.settings.local_api_allow_lan;
+    if api_changed {
+        if let Err(err) = state
+            .local_api
+            .apply_settings(state.service.clone(), &outcome.new_cfg)
+            .await
+        {
+            state.service.rollback_config(outcome.prev_cfg.clone()).await;
+            if proxy_changed {
+                let _ = sysproxy::apply_system_proxy(
+                    outcome.old.system_proxy,
+                    outcome.old.mixed_port,
+                    &outcome.old.bypass_domains,
+                );
+            }
+            if outcome.core_config_changed && outcome.running {
+                if outcome.needs_restart {
+                    let _ = state.service.core.restart(&outcome.prev_cfg).await;
+                } else {
+                    let _ = state.service.core.reload_config(&outcome.prev_cfg).await;
+                }
+            }
+            let _ = state
+                .local_api
+                .apply_settings(state.service.clone(), &outcome.prev_cfg)
+                .await;
+            return Err(err);
+        }
     }
 
     Ok(snapshot(&state).await)
@@ -883,6 +922,244 @@ async fn open_downloaded_folder(file_path: String) -> Result<(), String> {
     desktop_updater::open_file_folder(&file_path).map_err(|e| e.to_string())
 }
 
+// ---------- Custom / Chained Nodes, Diagnostics, Backup/WebDAV, Global Override & Local API ----------
+
+#[tauri::command]
+async fn parse_node_uris(
+    state: State<'_, AppState>,
+    input: String,
+) -> Result<Vec<ParsedNodePreview>, String> {
+    Ok(state.service.parse_node_uris(&input))
+}
+
+#[tauri::command]
+async fn save_custom_node(
+    state: State<'_, AppState>,
+    node: CustomNode,
+    select_after_save: Option<bool>,
+) -> Result<AppStateSnapshot, String> {
+    state
+        .service
+        .save_custom_node(node, select_after_save.unwrap_or(false))
+        .await
+        .map_err(|e| e.to_string())?;
+    Ok(snapshot(&state).await)
+}
+
+#[tauri::command]
+async fn toggle_custom_node(
+    state: State<'_, AppState>,
+    id: String,
+    enabled: bool,
+) -> Result<AppStateSnapshot, String> {
+    state
+        .service
+        .toggle_custom_node(&id, enabled)
+        .await
+        .map_err(|e| e.to_string())?;
+    Ok(snapshot(&state).await)
+}
+
+#[tauri::command]
+async fn delete_custom_node(
+    state: State<'_, AppState>,
+    id: String,
+) -> Result<AppStateSnapshot, String> {
+    state
+        .service
+        .delete_custom_node(&id)
+        .await
+        .map_err(|e| e.to_string())?;
+    Ok(snapshot(&state).await)
+}
+
+#[tauri::command]
+async fn test_route(
+    state: State<'_, AppState>,
+    req: RouteTestRequest,
+) -> Result<RouteTestResult, String> {
+    state
+        .service
+        .test_route(req)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn probe_node_exit(
+    state: State<'_, AppState>,
+    node_name: String,
+) -> Result<NodeExitProbeResult, String> {
+    state
+        .service
+        .probe_node_exit(&node_name)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn export_backup(
+    state: State<'_, AppState>,
+    scopes: BackupScopes,
+    passphrase: Option<String>,
+) -> Result<BackupExportResult, String> {
+    state
+        .service
+        .export_backup(scopes, passphrase)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn inspect_backup(
+    state: State<'_, AppState>,
+    raw_json: String,
+    passphrase: Option<String>,
+) -> Result<BackupInspectResult, String> {
+    state
+        .service
+        .inspect_backup(&raw_json, passphrase)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn import_backup(
+    state: State<'_, AppState>,
+    raw_json: String,
+    passphrase: Option<String>,
+    mode: String,
+    scopes: BackupScopes,
+) -> Result<AppStateSnapshot, String> {
+    state
+        .service
+        .import_backup(&raw_json, passphrase, &mode, scopes)
+        .await
+        .map_err(|e| e.to_string())?;
+    Ok(snapshot(&state).await)
+}
+
+#[tauri::command]
+async fn save_webdav_config(
+    state: State<'_, AppState>,
+    webdav: WebDavSyncConfig,
+) -> Result<AppStateSnapshot, String> {
+    state
+        .service
+        .save_webdav_config(webdav)
+        .await
+        .map_err(|e| e.to_string())?;
+    Ok(snapshot(&state).await)
+}
+
+#[tauri::command]
+async fn test_webdav(
+    state: State<'_, AppState>,
+    webdav: WebDavSyncConfig,
+) -> Result<WebDavTestResult, String> {
+    state
+        .service
+        .test_webdav(webdav)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn push_webdav(
+    state: State<'_, AppState>,
+    webdav: WebDavSyncConfig,
+    scopes: BackupScopes,
+    passphrase: Option<String>,
+) -> Result<WebDavSyncResult, String> {
+    state
+        .service
+        .push_webdav(webdav, scopes, passphrase)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn pull_webdav_inspect(
+    state: State<'_, AppState>,
+    webdav: WebDavSyncConfig,
+    passphrase: Option<String>,
+) -> Result<WebDavSyncResult, String> {
+    state
+        .service
+        .pull_webdav_inspect(webdav, passphrase)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn get_global_override(state: State<'_, AppState>) -> Result<GlobalOverrideConfig, String> {
+    Ok(state.service.get_global_override().await)
+}
+
+#[tauri::command]
+async fn validate_global_override(
+    state: State<'_, AppState>,
+    yaml: String,
+    enabled: bool,
+) -> Result<GlobalOverrideValidationResult, String> {
+    Ok(state.service.validate_global_override(yaml, enabled).await)
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SaveGlobalOverrideResponse {
+    validation: GlobalOverrideValidationResult,
+    state: AppStateSnapshot,
+}
+
+#[tauri::command]
+async fn save_global_override(
+    state: State<'_, AppState>,
+    yaml: String,
+    enabled: bool,
+) -> Result<SaveGlobalOverrideResponse, String> {
+    let validation = state
+        .service
+        .save_global_override(yaml, enabled)
+        .await
+        .map_err(|e| e.to_string())?;
+    Ok(SaveGlobalOverrideResponse {
+        validation,
+        state: snapshot(&state).await,
+    })
+}
+
+#[tauri::command]
+async fn get_local_api_status(state: State<'_, AppState>) -> Result<LocalApiStatus, String> {
+    let cfg = state.service.config_clone().await;
+    Ok(state.local_api.status(&cfg).await)
+}
+
+#[tauri::command]
+async fn regenerate_local_api_token(
+    state: State<'_, AppState>,
+) -> Result<AppStateSnapshot, String> {
+    state
+        .service
+        .regenerate_local_api_token()
+        .await
+        .map_err(|e| e.to_string())?;
+    Ok(snapshot(&state).await)
+}
+
+#[tauri::command]
+async fn get_ai_guide(
+    state: State<'_, AppState>,
+    section: Option<String>,
+) -> Result<String, String> {
+    let cfg = state.service.config_clone().await;
+    let base = format!("http://127.0.0.1:{}/api", cfg.settings.local_api_port);
+    Ok(state
+        .service
+        .render_ai_guide(base, false, section.as_deref())
+        .await)
+}
+
 #[cfg(target_os = "linux")]
 fn ensure_linux_desktop_icon() {
     use std::fs;
@@ -964,11 +1241,13 @@ pub fn run() {
     let config_arc = Arc::new(Mutex::new(initial_cfg.clone()));
     let core_arc = Arc::new(MihomoManager::new());
     let service = AppService::new(config_arc.clone(), core_arc.clone());
+    let local_api = LocalApiManager::new();
     let tray_arc = Arc::new(Mutex::new(None));
     let skip_exit_arc = Arc::new(AtomicBool::new(false));
 
     let app_state = AppState {
         service,
+        local_api: local_api.clone(),
         tray: tray_arc.clone(),
         skip_exit_cleanup: skip_exit_arc.clone(),
     };
@@ -1212,6 +1491,7 @@ pub fn run() {
                                     &[],
                                 );
                             }
+                            st.local_api.stop().await;
                             let _ = st.service.core.stop().await;
                             handle.exit(0);
                         });
@@ -1281,6 +1561,16 @@ pub fn run() {
                         boot_cfg.settings.mixed_port,
                         &boot_cfg.settings.bypass_domains,
                     );
+                }
+                if boot_cfg.settings.local_api_enabled {
+                    let st = app_handle_boot.state::<AppState>();
+                    if let Err(e) = st
+                        .local_api
+                        .apply_settings(st.service.clone(), &boot_cfg)
+                        .await
+                    {
+                        core_boot.push_log("error", e).await;
+                    }
                 }
                 let _ = app_handle_boot.emit("tray-state-updated", ());
             });
@@ -1381,11 +1671,31 @@ pub fn run() {
             upgrade_mihomo_core,
             open_external_url,
             open_downloaded_folder,
+            parse_node_uris,
+            save_custom_node,
+            toggle_custom_node,
+            delete_custom_node,
+            test_route,
+            probe_node_exit,
+            export_backup,
+            inspect_backup,
+            import_backup,
+            save_webdav_config,
+            test_webdav,
+            push_webdav,
+            pull_webdav_inspect,
+            get_global_override,
+            validate_global_override,
+            save_global_override,
+            get_local_api_status,
+            regenerate_local_api_token,
+            get_ai_guide,
         ])
         .build(tauri::generate_context!())
         .expect("error while building Mihomo Desktop application");
 
     let cleanup_core = app.state::<AppState>().service.core.clone();
+    let cleanup_local_api = app.state::<AppState>().local_api.clone();
     let cleanup_cfg = app.state::<AppState>().service.config.clone();
     let cleanup_skip = app.state::<AppState>().skip_exit_cleanup.clone();
 
@@ -1405,6 +1715,7 @@ pub fn run() {
                 return;
             }
             tauri::async_runtime::block_on(async {
+                cleanup_local_api.stop().await;
                 let cfg = cleanup_cfg.lock().await.clone();
                 if cfg.settings.system_proxy {
                     let _ = sysproxy::apply_system_proxy(false, cfg.settings.mixed_port, &[]);

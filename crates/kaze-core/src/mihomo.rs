@@ -23,6 +23,7 @@ pub struct MihomoManager {
     child: Arc<Mutex<Option<Child>>>,
     lifecycle_lock: Arc<Mutex<()>>,
     updater_failover_lock: Arc<Mutex<()>>,
+    probe_lock: Arc<Mutex<()>>,
     logs: Arc<Mutex<VecDeque<LogEntry>>>,
     last_error: Arc<Mutex<Option<String>>>,
     version: Arc<Mutex<Option<String>>>,
@@ -42,6 +43,7 @@ impl MihomoManager {
             child: Arc::new(Mutex::new(None)),
             lifecycle_lock: Arc::new(Mutex::new(())),
             updater_failover_lock: Arc::new(Mutex::new(())),
+            probe_lock: Arc::new(Mutex::new(())),
             logs: Arc::new(Mutex::new(VecDeque::with_capacity(MAX_LOGS))),
             last_error: Arc::new(Mutex::new(None)),
             version: Arc::new(Mutex::new(None)),
@@ -552,11 +554,16 @@ impl MihomoManager {
 
     pub async fn get_proxies(&self, cfg: &AppConfig) -> Result<ProxiesOverview> {
         let (running, _) = self.is_running().await;
-        let has_active_sub = if cfg.settings.use_client_rules {
-            cfg.subscriptions.iter().any(|s| s.enabled)
-        } else {
-            !cfg.subscriptions.is_empty()
-        };
+        let has_enabled_custom = cfg
+            .custom_nodes
+            .iter()
+            .any(|n| n.enabled && !n.name.trim().is_empty());
+        let has_active_sub = has_enabled_custom
+            || if cfg.settings.use_client_rules {
+                cfg.subscriptions.iter().any(|s| s.enabled)
+            } else {
+                !cfg.subscriptions.is_empty()
+            };
 
         let fill_cached_sub_metadata =
             |counts: &mut HashMap<String, usize>,
@@ -844,7 +851,11 @@ impl MihomoManager {
         }
 
         for (k, v) in &proxies_map {
-            if k == "GLOBAL" || group_names.contains(k) {
+            if k == "GLOBAL"
+                || k == config_gen::PROBE_GROUP_NAME
+                || k.starts_with("__MioRelay_")
+                || group_names.contains(k)
+            {
                 continue;
             }
             if v.get("hidden").and_then(|h| h.as_bool()).unwrap_or(false) {
@@ -1072,6 +1083,43 @@ impl MihomoManager {
                 }
             }
         }
+        drop(push_physical_node);
+
+        // Prepend enabled custom / chained nodes in all_nodes for group picker & radar
+        let mut custom_all_nodes = Vec::new();
+        for cn in &cfg.custom_nodes {
+            let nm = cn.name.trim();
+            if cn.enabled && !nm.is_empty() && proxies_map.contains_key(nm) {
+                if seen_all_nodes.insert(nm.to_string()) {
+                    let nobj = proxies_map.get(nm);
+                    let node_type = nobj
+                        .and_then(|o| o.get("type"))
+                        .and_then(|v| v.as_str())
+                        .unwrap_or(&cn.protocol)
+                        .to_string();
+                    let (delay, alive) = extract_delay_and_alive(nobj);
+                    custom_all_nodes.push(ProxyNodeItem {
+                        name: nm.to_string(),
+                        node_type,
+                        delay,
+                        alive,
+                        subscription_id: Some("__custom__".to_string()),
+                        subscription_name: Some(
+                            if cn.dialer_proxy.as_deref().unwrap_or("").trim().is_empty() {
+                                "自建节点".to_string()
+                            } else {
+                                "链式代理".to_string()
+                            },
+                        ),
+                        resolved_node: None,
+                    });
+                }
+            }
+        }
+        if !custom_all_nodes.is_empty() {
+            custom_all_nodes.extend(all_nodes);
+            all_nodes = custom_all_nodes;
+        }
 
         let total_nodes = proxies_map
             .values()
@@ -1111,6 +1159,40 @@ impl MihomoManager {
             return Err(anyhow!("切换节点失败: {}", txt));
         }
         Ok(())
+    }
+
+    pub async fn acquire_probe_lock(&self) -> tokio::sync::OwnedMutexGuard<()> {
+        self.probe_lock.clone().lock_owned().await
+    }
+
+    pub async fn select_probe_node(&self, cfg: &AppConfig, node_name: &str) -> Result<()> {
+        self.select_proxy(cfg, config_gen::PROBE_GROUP_NAME, node_name)
+            .await
+    }
+
+    pub async fn fetch_raw_proxies(
+        &self,
+        cfg: &AppConfig,
+    ) -> Result<serde_json::Map<String, Value>> {
+        let (running, _) = self.is_running().await;
+        if !running {
+            return Ok(serde_json::Map::new());
+        }
+        let url = format!("{}/proxies", Self::base_url(cfg));
+        let val: Value = self
+            .http
+            .get(&url)
+            .header("Authorization", Self::auth_header(cfg))
+            .timeout(Duration::from_secs(4))
+            .send()
+            .await?
+            .json()
+            .await?;
+        Ok(val
+            .get("proxies")
+            .and_then(|v| v.as_object())
+            .cloned()
+            .unwrap_or_default())
     }
 
     pub async fn test_group_delay(

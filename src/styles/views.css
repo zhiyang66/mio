@@ -2775,3 +2775,408 @@
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 }
+
+
+/* ---------- v1.2 Feature Styles: Chain Proxy Guide, Route Diagnostics, Node Probe & Sync ---------- */
+.node-probe-trigger {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  border-radius: 6px;
+  color: var(--text-muted);
+  opacity: 0.65;
+  transition: background-color 140ms ease, color 140ms ease, opacity 140ms ease,
+    transform 240ms var(--spring);
+}
+
+.node-card:hover .node-probe-trigger,
+.node-card.selected .node-probe-trigger {
+  opacity: 1;
+}
+
+.node-probe-trigger:hover {
+  background: var(--primary-tint);
+  color: var(--primary);
+  transform: scale(1.12);
+}
+
+.mode-status-pill.active {
+  background: var(--primary-tint);
+  color: var(--on-primary-tint);
+}
+
+/* Route Simulation Diagnostics Card (RulesView) */
+.route-tester-card {
+  padding: 14px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  animation: accordion-reveal 260ms var(--spring-soft) both;
+}
+
+.route-tester-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.route-tester-presets {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.route-sample-chip {
+  height: 23px;
+  padding: 0 8px;
+  border-radius: var(--radius-full);
+  border: none;
+  background: var(--surface-container);
+  color: var(--text-sub);
+  font-size: 11px;
+  cursor: pointer;
+  transition: background-color 140ms ease, color 140ms ease, transform 240ms var(--spring);
+}
+
+.route-sample-chip:hover {
+  background: var(--primary-tint);
+  color: var(--on-primary-tint);
+  transform: translateY(-1px);
+}
+
+.route-tester-inputs {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.route-result-box {
+  padding: 12px 14px;
+  border-radius: var(--radius-sm);
+  background: var(--surface-tile);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  animation: panel-enter 240ms var(--spring-soft) both;
+}
+
+.route-result-flow {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex-wrap: wrap;
+}
+
+.route-result-rule {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text);
+  background: var(--surface-card);
+  padding: 2px 8px;
+  border-radius: var(--radius-xs);
+  box-shadow: var(--shadow-sm);
+}
+
+.route-result-node {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text);
+  background: var(--surface-card);
+  padding: 2px 9px;
+  border-radius: var(--radius-full);
+  box-shadow: var(--shadow-sm);
+}
+
+.route-result-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding-top: 8px;
+  border-top: 1px solid var(--divider);
+}
+
+/* Chain Proxy Beginner Visual Guide & List (SubscriptionsView -> Chain Tab) */
+.chain-guide-card {
+  padding: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.chain-guide-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.chain-diagram-track {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1.3fr) auto minmax(0, 1.35fr) auto minmax(0, 1fr);
+  align-items: center;
+  gap: 8px;
+  padding: 14px 12px;
+  border-radius: var(--radius);
+  background: var(--surface-tile);
+}
+
+.chain-diagram-node {
+  padding: 11px 10px;
+  border-radius: var(--radius-sm);
+  background: var(--surface-card);
+  box-shadow: var(--shadow-sm);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  gap: 4px;
+  min-width: 0;
+}
+
+.chain-diagram-icon {
+  width: 30px;
+  height: 30px;
+  border-radius: 9px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  margin-bottom: 2px;
+}
+
+.chain-diagram-node.origin .chain-diagram-icon {
+  background: var(--surface-container);
+  color: var(--text);
+}
+
+.chain-diagram-node.relay .chain-diagram-icon {
+  background: var(--primary-tint);
+  color: var(--primary);
+}
+
+.chain-diagram-node.landing .chain-diagram-icon {
+  background: var(--success-bg);
+  color: var(--success-fg);
+}
+
+.chain-diagram-node.dest .chain-diagram-icon {
+  background: var(--warning-bg);
+  color: var(--warning-fg);
+}
+
+.chain-diagram-label {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.chain-diagram-sub {
+  font-size: 11px;
+  line-height: 15px;
+  color: var(--text-sub);
+}
+
+.chain-diagram-connector {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 3px;
+  color: var(--text-muted);
+  flex-shrink: 0;
+}
+
+.chain-diagram-edge-tag {
+  font-size: 10px;
+  font-weight: 600;
+  color: var(--text-sub);
+  white-space: nowrap;
+}
+
+.chain-when-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.chain-when-box {
+  padding: 11px 13px;
+  border-radius: var(--radius-sm);
+  background: var(--surface-tile);
+}
+
+.chain-when-box.good {
+  background: var(--primary-tint);
+}
+
+.chain-when-title {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text);
+  margin-bottom: 4px;
+}
+
+.chain-when-box p {
+  margin: 0;
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--text-sub);
+}
+
+.chain-preset-row {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.chain-preset-btn {
+  padding: 11px 13px;
+  border-radius: var(--radius-sm);
+  border: none;
+  background: var(--surface-tile);
+  color: var(--text);
+  text-align: left;
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  transition: background-color 150ms ease, box-shadow 200ms ease, transform 260ms var(--spring);
+}
+
+.chain-preset-btn:hover {
+  background: var(--surface-tile-hover);
+  box-shadow: var(--shadow-hover);
+  transform: translateY(-2px);
+}
+
+.chain-preset-btn:active {
+  transform: scale(0.97);
+}
+
+.chain-preset-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--primary);
+}
+
+.chain-preset-sub {
+  font-size: 11.5px;
+  line-height: 16px;
+  color: var(--text-sub);
+}
+
+.chain-list-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.chain-item-card {
+  padding: 15px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 11px;
+  transition: opacity 160ms ease, transform 280ms var(--spring), box-shadow 200ms ease;
+}
+
+.chain-item-card.disabled {
+  opacity: 0.68;
+}
+
+.chain-item-top {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.chain-item-route {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  padding: 8px 10px;
+  border-radius: var(--radius-sm);
+  background: var(--surface-tile);
+}
+
+.chain-mini-hop {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--text-sub);
+  padding: 2px 7px;
+  border-radius: var(--radius-full);
+  background: var(--surface-card);
+  box-shadow: var(--shadow-sm);
+  max-width: 210px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.chain-mini-hop.relay {
+  background: var(--primary-tint);
+  color: var(--on-primary-tint);
+}
+
+.chain-mini-hop.landing {
+  background: var(--success-bg);
+  color: var(--success-fg);
+}
+
+.chain-item-groups {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+/* Backup & WebDAV Sync Styles (SettingsView) */
+.sync-scope-pills {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex-wrap: wrap;
+}
+
+.sync-local-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.webdav-form-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px 14px;
+  width: 100%;
+}
+
+@media (max-width: 960px) {
+  .chain-diagram-track {
+    grid-template-columns: 1fr;
+  }
+  .chain-diagram-connector {
+    flex-direction: row;
+    justify-content: center;
+  }
+  .chain-when-grid,
+  .chain-preset-row,
+  .chain-list-grid,
+  .webdav-form-grid {
+    grid-template-columns: 1fr;
+  }
+}

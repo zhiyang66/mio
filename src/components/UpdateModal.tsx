@@ -31,6 +31,8 @@ interface UpdateModalProps {
   onRecheck: () => void;
   onDownloadAndInstall: (downloadUrl: string, assetName: string) => void;
   onInstallDownloaded: (filePath: string) => void;
+  onOpenWrtUpgrade?: (targetVersion: string, downloadUrl?: string | null) => void;
+  openWrtUpgradeMessage?: string | null;
   onOpenExternal: (target: string) => void;
   onOpenFolder: (filePath: string) => void;
 }
@@ -49,6 +51,8 @@ export function UpdateModal({
   onRecheck,
   onDownloadAndInstall,
   onInstallDownloaded,
+  onOpenWrtUpgrade,
+  openWrtUpgradeMessage,
   onOpenExternal,
   onOpenFolder,
 }: UpdateModalProps) {
@@ -97,16 +101,42 @@ export function UpdateModal({
           </button>
 
           {runtimeMode === "openwrt" ? (
-            info?.hasUpdate &&
-            info.downloadUrl && (
-              <button
-                type="button"
-                className="btn btn-primary btn-sm"
-                onClick={() => onOpenExternal(info.downloadUrl!)}
-              >
-                <Download size={14} />
-                <span>下载 .ipk 安装包</span>
-              </button>
+            info?.hasUpdate && (
+              <>
+                {info.downloadUrl && (
+                  <button
+                    type="button"
+                    className="btn btn-secondary btn-sm"
+                    disabled={busy}
+                    onClick={() => onOpenExternal(info.downloadUrl!)}
+                  >
+                    <Download size={14} />
+                    <span>手动下载 .ipk</span>
+                  </button>
+                )}
+                {onOpenWrtUpgrade && (
+                  <button
+                    type="button"
+                    className="btn btn-primary btn-sm"
+                    disabled={busy}
+                    onClick={() =>
+                      onOpenWrtUpgrade(info.latestVersion, info.downloadUrl)
+                    }
+                  >
+                    {installing ? (
+                      <>
+                        <Loader2 size={14} className="is-spinning" />
+                        <span>正在校验并升级路由器...</span>
+                      </>
+                    ) : (
+                      <>
+                        <Package size={14} />
+                        <span>一键在线升级路由器</span>
+                      </>
+                    )}
+                  </button>
+                )}
+              </>
             )
           ) : downloaded ? (
             <button
@@ -195,6 +225,23 @@ export function UpdateModal({
               自动安装未完成：{installError}
             </div>
           )}
+          {openWrtUpgradeMessage && (
+            <div
+              className="update-banner"
+              style={{
+                background: "var(--success-bg)",
+                color: "var(--success-fg)",
+                flexDirection: "row",
+                alignItems: "center",
+                gap: 8,
+              }}
+            >
+              <CheckCircle2 size={16} style={{ flexShrink: 0 }} />
+              <span style={{ fontSize: 12.5, fontWeight: 500 }}>
+                {openWrtUpgradeMessage}
+              </span>
+            </div>
+          )}
           <div className="update-banner">
             <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
               <span className="badge badge-neutral mono">当前 v{info.currentVersion}</span>
@@ -216,7 +263,7 @@ export function UpdateModal({
             <div style={{ fontSize: 12.5, color: "var(--text-sub)" }}>
               {info.hasUpdate
                 ? runtimeMode === "openwrt"
-                  ? "发现新版本，下载对应架构的 .ipk 后在路由器执行 opkg install 覆盖升级即可"
+                  ? "发现新版本，支持一键下载校验（SHA256 + 架构冒烟自检 + 失败自动回滚）并重启路由器面板"
                   : "发现新版本，点击「下载并自动安装」后将自动完成覆盖安装与重启"
                 : info.message}
             </div>

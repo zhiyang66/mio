@@ -3,8 +3,10 @@ import {
   ArrowRight,
   ArrowUpRight,
   CheckCircle2,
+  Compass,
   Database,
   Eye,
+  GitFork,
   Loader2,
   MonitorSmartphone,
   Pencil,
@@ -23,6 +25,7 @@ import type {
   CustomProxyGroup,
   CustomRule,
   DevicePolicy,
+  RouteTestResult,
   RuleProviderItem,
   RuleSetGlobalMatch,
   RuntimeMode,
@@ -199,6 +202,42 @@ export function RulesView({
   const [lookupLoading, setLookupLoading] = useState(false);
   const [lookupError, setLookupError] = useState<string | null>(null);
   const lookupSeqRef = useRef(0);
+
+  // Route simulation diagnostics state
+  const [routeOpen, setRouteOpen] = useState(false);
+  const [routeTarget, setRouteTarget] = useState("");
+  const [routeContext, setRouteContext] = useState("");
+  const [routeTesting, setRouteTesting] = useState(false);
+  const [routeResult, setRouteResult] = useState<RouteTestResult | null>(null);
+  const [routeError, setRouteError] = useState<string | null>(null);
+  const routeSeqRef = useRef(0);
+
+  const runRouteTest = async (overrideTarget?: string) => {
+    const target = (overrideTarget ?? routeTarget).trim();
+    if (!target) return;
+    const seq = ++routeSeqRef.current;
+    if (overrideTarget !== undefined) setRouteTarget(overrideTarget);
+    setRouteOpen(true);
+    setRouteTesting(true);
+    setRouteError(null);
+    try {
+      const res = await api.testRoute({
+        target,
+        processName: !isOpenWrt && routeContext.trim() ? routeContext.trim() : null,
+        sourceIp: isOpenWrt && routeContext.trim() ? routeContext.trim() : null,
+      });
+      if (routeSeqRef.current !== seq) return;
+      setRouteResult(res);
+    } catch (e) {
+      if (routeSeqRef.current !== seq) return;
+      setRouteError(String(e));
+      setRouteResult(null);
+    } finally {
+      if (routeSeqRef.current === seq) {
+        setRouteTesting(false);
+      }
+    }
+  };
 
   useEffect(() => {
     const timer = window.setTimeout(() => {
@@ -514,6 +553,15 @@ export function RulesView({
         <div className="rule-priority-actions">
           <button
             type="button"
+            className={`mode-status-pill ${routeOpen ? "active" : ""}`}
+            onClick={() => setRouteOpen((v) => !v)}
+            title="输入任意域名或 IP，1 秒模拟查看命中哪条规则、走哪个策略组与最终出口节点"
+          >
+            <Compass size={13} style={{ color: "var(--primary)" }} />
+            <span>分流模拟测试</span>
+          </button>
+          <button
+            type="button"
             className="mode-status-pill"
             onClick={onGoSubscriptions}
             title="前往「订阅」页切换多合一合并 / 单订阅独占模式"
@@ -526,6 +574,159 @@ export function RulesView({
           </button>
         </div>
       </section>
+
+      {/* Expandable Route Simulation Diagnostics Bar */}
+      {routeOpen && (
+        <section aria-label="分流模拟诊断" className="card route-tester-card">
+          <div className="route-tester-head">
+            <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+              <Compass size={15} style={{ color: "var(--primary)" }} />
+              <span style={{ fontWeight: 600, fontSize: 13.5 }}>分流模拟诊断器</span>
+              <span style={{ fontSize: 12, color: "var(--text-sub)" }}>
+                输入域名、网址或 IP，按真实优先级模拟命中规则与当前出口节点
+              </span>
+            </div>
+            <div className="route-tester-presets">
+              {["claude.ai", "antigravity.google", "github.com", "baidu.com"].map((sample) => (
+                <button
+                  key={sample}
+                  type="button"
+                  className="route-sample-chip mono"
+                  onClick={() => void runRouteTest(sample)}
+                >
+                  {sample}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="route-tester-inputs">
+            <div className="ruleset-search-box" style={{ flex: 2, minWidth: 220 }}>
+              <Search size={14} className="ruleset-search-icon" />
+              <input
+                className="ruleset-search-input mono"
+                placeholder="输入域名、URL 或 IP（如 claude.ai / 114.114.114.114）..."
+                value={routeTarget}
+                onChange={(e) => setRouteTarget(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") void runRouteTest();
+                }}
+              />
+            </div>
+
+            {isOpenWrt && devicePolicies.length > 0 ? (
+              <div style={{ width: 200 }}>
+                <SelectMenu
+                  compact
+                  ariaLabel="可选模拟局域网设备"
+                  value={routeContext}
+                  onChange={setRouteContext}
+                  options={[
+                    { value: "", label: "不指定来源设备" },
+                    ...devicePolicies.map((d) => ({
+                      value: d.ip.split("/")[0],
+                      label: `${d.name || d.ip} (${d.ip})`,
+                    })),
+                  ]}
+                />
+              </div>
+            ) : (
+              <input
+                className="input mono"
+                style={{ width: 196 }}
+                placeholder={isOpenWrt ? "可选：来源设备 IP" : "可选：模拟进程名（如 chrome）"}
+                value={routeContext}
+                onChange={(e) => setRouteContext(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") void runRouteTest();
+                }}
+              />
+            )}
+
+            <button
+              type="button"
+              className="btn btn-primary btn-sm"
+              disabled={routeTesting || !routeTarget.trim()}
+              onClick={() => void runRouteTest()}
+            >
+              {routeTesting ? (
+                <Loader2 size={13} className="is-spinning" />
+              ) : (
+                <Compass size={13} />
+              )}
+              <span>测试命中</span>
+            </button>
+          </div>
+
+          {routeError && <div className="form-error-banner">{routeError}</div>}
+
+          {routeResult && (
+            <div className="route-result-box">
+              <div className="route-result-flow">
+                <span className="badge badge-primary">{routeResult.matchedStageLabel}</span>
+                <ArrowRight size={13} style={{ opacity: 0.45 }} />
+                <span className="route-result-rule mono">
+                  {routeResult.matchedRuleType}
+                  {routeResult.matchedPayload !== "*" ? `,${routeResult.matchedPayload}` : ""}
+                  {routeResult.matchedEntry ? ` (${routeResult.matchedEntry})` : ""}
+                </span>
+                <ArrowRight size={13} style={{ opacity: 0.45 }} />
+                <span className="badge badge-success">{routeResult.action}</span>
+                {routeResult.finalNode && routeResult.finalNode !== routeResult.action && (
+                  <>
+                    <ArrowRight size={13} style={{ opacity: 0.45 }} />
+                    <span className="route-result-node">
+                      <span>{routeResult.finalNode}</span>
+                      {routeResult.finalDelay != null && (
+                        <span className="mono" style={{ opacity: 0.78 }}>
+                          · {routeResult.finalDelay}ms
+                        </span>
+                      )}
+                    </span>
+                  </>
+                )}
+                {routeResult.dialerProxy && (
+                  <span className="badge badge-primary" title="该出口节点为链式代理">
+                    <GitFork size={11} />
+                    <span>经 {routeResult.dialerProxy} 中转</span>
+                  </span>
+                )}
+              </div>
+
+              <div className="route-result-foot">
+                <span style={{ fontSize: 12, color: "var(--text-sub)" }}>
+                  {routeResult.matchedComment || `目标：${routeResult.normalizedTarget}`}
+                  {routeResult.notes.length > 0 ? ` · ${routeResult.notes[0]}` : ""}
+                </span>
+                <button
+                  type="button"
+                  className="btn btn-tint btn-xs"
+                  onClick={() => {
+                    const isV4 = routeResult.targetKind === "ipv4";
+                    const isV6 = routeResult.targetKind === "ipv6";
+                    onMigrateRulesetEntry({
+                      id: "",
+                      ruleType: isV4 ? "IP-CIDR" : isV6 ? "IP-CIDR6" : "DOMAIN-SUFFIX",
+                      payload: isV4
+                        ? `${routeResult.normalizedTarget}/32`
+                        : isV6
+                          ? `${routeResult.normalizedTarget}/128`
+                          : routeResult.normalizedTarget,
+                      action: routeResult.action === "DIRECT" ? defaultFallbackTarget : "DIRECT",
+                      enabled: true,
+                      comment: `从分流诊断覆写（原命中 ${routeResult.action}）`,
+                      noResolve: isV4 || isV6,
+                    });
+                  }}
+                >
+                  <Plus size={12} />
+                  <span>覆写为我的规则</span>
+                </button>
+              </div>
+            </div>
+          )}
+        </section>
+      )}
 
       {/* Row 2: Tab Switcher Bar */}
       <section aria-label="规则分类切换" className="card proxies-util-bar">

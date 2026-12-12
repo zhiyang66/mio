@@ -9,6 +9,7 @@ import {
   Loader2,
   Pencil,
   Rss,
+  ShieldCheck,
   Zap,
 } from "lucide-react";
 import { detectNodeGeoRegion, type GeoRegionSpec } from "../lib/geoNodes";
@@ -52,6 +53,7 @@ interface ProxiesViewProps {
   onReorderGroups: (ids: string[]) => void;
   onReorderSingleGroups: (subId: string, names: string[]) => void;
   onGoSubscriptions: () => void;
+  onProbeNode?: (nodeName: string) => void;
 }
 
 type ProxiesSubView = "groups" | "radar";
@@ -344,6 +346,7 @@ export function ProxiesView({
   onReorderGroups,
   onReorderSingleGroups,
   onGoSubscriptions,
+  onProbeNode,
 }: ProxiesViewProps) {
   const [subView, setSubView] = useState<ProxiesSubView>("groups");
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
@@ -566,6 +569,7 @@ export function ProxiesView({
           healthTestProgress={healthTestProgress}
           onTestAllHealth={onTestAllHealth}
           onTestSingle={onTestSingle}
+          onProbeNode={onProbeNode}
           onGoSubscriptions={onGoSubscriptions}
         />
       ) : !hasEnabledSubs || proxies.groups.length === 0 ? (
@@ -1106,16 +1110,50 @@ export function ProxiesView({
                                       : node.nodeType}
                                 </span>
                                 <span
-                                  className="mono"
                                   style={{
-                                    fontSize: 11,
+                                    display: "inline-flex",
+                                    alignItems: "center",
+                                    gap: 6,
                                     flexShrink: 0,
-                                    color: selected
-                                      ? "var(--on-primary-tint)"
-                                      : "var(--text-muted)",
                                   }}
                                 >
-                                  {selected ? "当前" : ""}
+                                  {!strategyItem &&
+                                    node.nodeType !== "Direct" &&
+                                    node.nodeType !== "Reject" &&
+                                    node.nodeType !== "RejectDrop" &&
+                                    onProbeNode &&
+                                    running && (
+                                      <span
+                                        role="button"
+                                        tabIndex={0}
+                                        className="node-probe-trigger"
+                                        title="检测该节点真实出口 IP 与 AI / 流媒体解锁"
+                                        onClick={(e) => {
+                                          e.stopPropagation();
+                                          onProbeNode(node.name);
+                                        }}
+                                        onKeyDown={(e) => {
+                                          if (e.key === "Enter" || e.key === " ") {
+                                            e.preventDefault();
+                                            e.stopPropagation();
+                                            onProbeNode(node.name);
+                                          }
+                                        }}
+                                      >
+                                        <ShieldCheck size={12} />
+                                      </span>
+                                    )}
+                                  {selected && (
+                                    <span
+                                      className="mono"
+                                      style={{
+                                        fontSize: 11,
+                                        color: "var(--on-primary-tint)",
+                                      }}
+                                    >
+                                      当前
+                                    </span>
+                                  )}
                                 </span>
                               </div>
                             </button>

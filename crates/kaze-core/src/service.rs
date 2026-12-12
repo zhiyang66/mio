@@ -1,13 +1,19 @@
 use crate::mihomo::MihomoManager;
 use crate::models::{
-    AppConfig, AppSettings, AppStateSnapshot, AppUpdateInfo, ConnectionsSnapshot, CoreUpdateInfo,
-    CustomProxyGroup, CustomRule, DevicePolicy, DownloadedUpdateResult, LogEntry, ProxiesOverview,
-    RuleProviderItem, Subscription, SubscriptionInspection, SubscriptionYamlPayload,
-    TrafficSnapshot, TunPermissionInfo,
+    AppConfig, AppSettings, AppStateSnapshot, AppUpdateInfo, BackupExportResult,
+    BackupInspectResult, BackupScopes, ConnectionsSnapshot, CoreUpdateInfo, CustomNode,
+    CustomProxyGroup, CustomRule, DevicePolicy, DownloadedUpdateResult, GlobalOverrideConfig,
+    GlobalOverrideValidationResult, LogEntry, NodeExitProbeResult, ParsedNodePreview,
+    ProxiesOverview, RouteTestRequest, RouteTestResult, RuleProviderItem, Subscription,
+    SubscriptionInspection, SubscriptionYamlPayload, TrafficSnapshot, TunPermissionInfo,
+    WebDavSyncConfig, WebDavSyncResult, WebDavTestResult,
 };
 #[cfg(feature = "desktop-tools")]
 use crate::models::{RuleSetEntriesPage, RuleSetGlobalMatch, SystemAppProcess};
-use crate::{config_gen, models, store, sub_fetch, updater};
+use crate::{
+    ai_guide, config_gen, diagnostics, models, node_uri, override_yaml, store, sub_fetch, sync,
+    updater,
+};
 #[cfg(feature = "desktop-tools")]
 use crate::{mrs, sysproc};
 use chrono::Local;
@@ -150,10 +156,43 @@ impl AppService {
         &self,
         mut settings: AppSettings,
     ) -> ServiceResult<SettingsApplyOutcome> {
+        if settings.mixed_port < 1024 || settings.controller_port < 1024 {
+            return Err(ServiceError::bad_request(
+                "代理端口与控制端口必须在 1024–65535 之间",
+            ));
+        }
+        if settings.mixed_port == settings.controller_port {
+            return Err(ServiceError::bad_request(
+                "混合代理端口不能与 Mihomo 外部控制端口重复",
+            ));
+        }
+        if !config_gen::is_openwrt_mode() {
+            if settings.local_api_port < 1024 {
+                return Err(ServiceError::bad_request(
+                    "本地控制 API 端口必须在 1024–65535 之间",
+                ));
+            }
+            if settings.local_api_port == settings.mixed_port
+                || settings.local_api_port == settings.controller_port
+            {
+                return Err(ServiceError::bad_request(
+                    "本地控制 API 端口不能与混合代理端口或 Mihomo 控制端口重复",
+                ));
+            }
+        }
         let (prev_cfg, old, new_cfg) = {
             let mut guard = self.config.lock().await;
             let prev = guard.clone();
             let old = guard.settings.clone();
+            if settings.local_api_token.trim().is_empty()
+                || settings.local_api_token.trim() == "********"
+            {
+                settings.local_api_token = if old.local_api_token.trim().is_empty() {
+                    models::generate_local_api_token()
+                } else {
+                    old.local_api_token.clone()
+                };
+            }
             if !settings.use_client_rules && settings.active_single_sub_id.is_none() {
                 settings.active_single_sub_id = guard
                     .subscriptions
@@ -184,7 +223,8 @@ impl AppService {
             || old.controller_secret != new_cfg.settings.controller_secret
             || old.enable_tun != new_cfg.settings.enable_tun
             || old.tun_stack != new_cfg.settings.tun_stack
-            || old.dns_fake_ip != new_cfg.settings.dns_fake_ip;
+            || old.dns_fake_ip != new_cfg.settings.dns_fake_ip
+            || config_gen::probe_port(&prev_cfg) != config_gen::probe_port(&new_cfg);
 
         let core_config_changed = needs_restart
             || old.mode != new_cfg.settings.mode
@@ -836,6 +876,16 @@ impl AppService {
                             dp.action = group.name.clone();
                         }
                     }
+                    for cn in &mut guard.custom_nodes {
+                        if cn.dialer_proxy.as_deref() == Some(old_name.as_str()) {
+                            cn.dialer_proxy = Some(group.name.clone());
+                        }
+                        for tg in &mut cn.target_groups {
+                            if tg == &old_name {
+                                *tg = group.name.clone();
+                            }
+                        }
+                    }
                 }
             } else {
                 guard.proxy_groups.push(group);
@@ -916,6 +966,12 @@ impl AppService {
                 for dp in &mut guard.device_policies {
                     if dp.action == *rname {
                         dp.action = fallback_target.clone();
+                    }
+                }
+                for cn in &mut guard.custom_nodes {
+                    cn.target_groups.retain(|tg| tg != rname);
+                    if cn.dialer_proxy.as_deref() == Some(rname.as_str()) {
+                        cn.dialer_proxy = None;
                     }
                 }
             }
@@ -1440,6 +1496,609 @@ impl AppService {
         }
         Ok((cfg, new_version, tun_needs_regrant))
     }
+
+    // ---------- Feature 4: Custom / Chained Nodes (dialer-proxy & standalone URI) ----------
+
+    pub fn parse_node_uris(&self, raw_input: &str) -> Vec<ParsedNodePreview> {
+        node_uri::parse_node_uris_preview(raw_input)
+    }
+
+    pub async fn save_custom_node(
+        &self,
+        mut node: CustomNode,
+        select_after_save: bool,
+    ) -> ServiceResult<CustomNode> {
+        node.name = node.name.trim().to_string();
+        if node.name.is_empty() {
+            return Err(ServiceError::bad_request("请填写节点名称"));
+        }
+        if node.name.contains('\n') || node.name.contains('\r') {
+            return Err(ServiceError::bad_request("节点名称不能包含换行符"));
+        }
+        if matches!(
+            node.name.to_ascii_uppercase().as_str(),
+            "DIRECT" | "REJECT" | "GLOBAL" | "COMPATIBLE" | "PASS"
+        ) || node.name == config_gen::PROBE_GROUP_NAME
+            || node.name.starts_with("__MioRelay_")
+        {
+            return Err(ServiceError::bad_request(format!(
+                "「{}」为内核保留名称，请换一个节点名",
+                node.name
+            )));
+        }
+        node.source = if node.source.trim().eq_ignore_ascii_case("existing") {
+            "existing".to_string()
+        } else {
+            "uri".to_string()
+        };
+        node.dialer_proxy = node
+            .dialer_proxy
+            .as_deref()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+        if node.dialer_proxy.as_deref() == Some(node.name.as_str()) {
+            return Err(ServiceError::bad_request("前置中转节点不能指向自身"));
+        }
+        node.comment = node.comment.trim().to_string();
+        let mut clean_groups = Vec::new();
+        let mut seen_g = std::collections::HashSet::new();
+        for g in &node.target_groups {
+            let t = g.trim();
+            if !t.is_empty() && seen_g.insert(t.to_string()) {
+                clean_groups.push(t.to_string());
+            }
+        }
+        if let Some(ref dp) = node.dialer_proxy {
+            if clean_groups.iter().any(|g| g == dp) {
+                return Err(ServiceError::bad_request(format!(
+                    "目标分组不能与前置中转分组「{}」相同，否则会造成代理死循环",
+                    dp
+                )));
+            }
+        }
+        {
+            let cfg_check = self.config.lock().await;
+            if cfg_check.proxy_groups.iter().any(|g| g.name == node.name) {
+                return Err(ServiceError::bad_request(format!(
+                    "节点名称「{}」与现有策略分组重名，请换一个名称",
+                    node.name
+                )));
+            }
+        }
+        node.target_groups = clean_groups;
+
+        if node.source == "uri" {
+            let (parsed_name, proto, server, port, normalized_uri, _, _) =
+                node_uri::parse_single_uri_to_yaml(&node.uri)
+                    .map_err(|e| ServiceError::bad_request(e.to_string()))?;
+            if node.name.is_empty() {
+                node.name = parsed_name;
+            }
+            node.uri = normalized_uri;
+            node.protocol = proto;
+            node.server = server;
+            node.port = port;
+            node.source_subscription_id = None;
+            node.source_node_name = None;
+        } else {
+            if let Some(ref sid) = node.source_subscription_id {
+                if !sid.trim().is_empty() {
+                    store::validate_sub_id(sid).map_err(|e| ServiceError::bad_request(e.to_string()))?;
+                }
+            }
+            let src_node = node
+                .source_node_name
+                .as_deref()
+                .map(|s| s.trim())
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| ServiceError::bad_request("请选择一个已有订阅节点作为落地节点"))?
+                .to_string();
+            let cfg_snap = self.config.lock().await.clone();
+            let rdir = store::runtime_dir();
+            let (_, proto, server, port) = node_uri::clone_existing_subscription_proxy(
+                &rdir,
+                &cfg_snap,
+                node.source_subscription_id.as_deref(),
+                &src_node,
+            )
+            .ok_or_else(|| {
+                ServiceError::bad_request(format!(
+                    "未在本地订阅缓存中找到节点「{}」，请先刷新对应订阅后重试",
+                    src_node
+                ))
+            })?;
+            node.source_node_name = Some(src_node);
+            node.protocol = proto;
+            node.server = server;
+            node.port = port;
+            node.uri.clear();
+        }
+
+        if node.id.trim().is_empty() {
+            node.id = format!("cn-{}", &Uuid::new_v4().to_string()[..8]);
+        }
+
+        let (prev_cfg, cfg, saved_node) = {
+            let mut guard = self.config.lock().await;
+            let prev = guard.clone();
+            if guard
+                .custom_nodes
+                .iter()
+                .any(|n| n.id != node.id && n.name == node.name)
+            {
+                return Err(ServiceError::bad_request(format!(
+                    "节点「{}」已存在，请使用不同名称",
+                    node.name
+                )));
+            }
+            if let Some(existing) = guard.custom_nodes.iter_mut().find(|n| n.id == node.id) {
+                let old_name = existing.name.clone();
+                *existing = node.clone();
+                if old_name != node.name {
+                    for other in &mut guard.custom_nodes {
+                        if other.id != node.id
+                            && other.dialer_proxy.as_deref() == Some(old_name.as_str())
+                        {
+                            other.dialer_proxy = Some(node.name.clone());
+                        }
+                    }
+                }
+            } else {
+                guard.custom_nodes.push(node.clone());
+            }
+            store::save_config(&guard).map_err(|e| ServiceError::internal(e.to_string()))?;
+            (prev, guard.clone(), node)
+        };
+
+        if let Err(e) = self.core.reload_config(&cfg).await {
+            self.rollback_config(prev_cfg).await;
+            return Err(ServiceError::internal(e.to_string()));
+        }
+
+        if select_after_save && saved_node.enabled {
+            for tg in &saved_node.target_groups {
+                let _ = self.core.select_proxy(&cfg, tg, &saved_node.name).await;
+            }
+        }
+        Ok(saved_node)
+    }
+
+    pub async fn toggle_custom_node(&self, id: &str, enabled: bool) -> ServiceResult<()> {
+        let (prev_cfg, cfg) = {
+            let mut guard = self.config.lock().await;
+            let prev = guard.clone();
+            let Some(item) = guard.custom_nodes.iter_mut().find(|n| n.id == id) else {
+                return Err(ServiceError::not_found("未找到该自建/链式节点"));
+            };
+            item.enabled = enabled;
+            store::save_config(&guard).map_err(|e| ServiceError::internal(e.to_string()))?;
+            (prev, guard.clone())
+        };
+        if let Err(e) = self.core.reload_config(&cfg).await {
+            self.rollback_config(prev_cfg).await;
+            return Err(ServiceError::internal(e.to_string()));
+        }
+        Ok(())
+    }
+
+    pub async fn delete_custom_node(&self, id: &str) -> ServiceResult<()> {
+        let (prev_cfg, cfg) = {
+            let mut guard = self.config.lock().await;
+            let prev = guard.clone();
+            let before = guard.custom_nodes.len();
+            let removed_name = guard
+                .custom_nodes
+                .iter()
+                .find(|n| n.id == id)
+                .map(|n| n.name.clone());
+            guard.custom_nodes.retain(|n| n.id != id);
+            if guard.custom_nodes.len() == before {
+                return Err(ServiceError::not_found("未找到该自建/链式节点"));
+            }
+            if let Some(rname) = removed_name {
+                for other in &mut guard.custom_nodes {
+                    if other.dialer_proxy.as_deref() == Some(rname.as_str()) {
+                        other.dialer_proxy = None;
+                    }
+                }
+            }
+            store::save_config(&guard).map_err(|e| ServiceError::internal(e.to_string()))?;
+            (prev, guard.clone())
+        };
+        if let Err(e) = self.core.reload_config(&cfg).await {
+            self.rollback_config(prev_cfg).await;
+            return Err(ServiceError::internal(e.to_string()));
+        }
+        Ok(())
+    }
+
+    // ---------- Feature 1: Route Simulation & Single-Node Exit / Unlock Probe ----------
+
+    pub async fn test_route(&self, req: RouteTestRequest) -> ServiceResult<RouteTestResult> {
+        let cfg = self.config.lock().await.clone();
+        diagnostics::test_route(&cfg, &self.core, &req)
+            .await
+            .map_err(|e| ServiceError::bad_request(e.to_string()))
+    }
+
+    pub async fn probe_node_exit(&self, node_name: &str) -> ServiceResult<NodeExitProbeResult> {
+        let cfg = self.config.lock().await.clone();
+        diagnostics::probe_node_exit(&cfg, &self.core, node_name)
+            .await
+            .map_err(|e| ServiceError::bad_gateway(e.to_string()))
+    }
+
+    // ---------- Feature 2: Encrypted Local Backup & WebDAV Cross-Device Sync ----------
+
+    pub async fn export_backup(
+        &self,
+        scopes: BackupScopes,
+        passphrase: Option<String>,
+    ) -> ServiceResult<BackupExportResult> {
+        let cfg = self.config.lock().await.clone();
+        sync::export_backup(&cfg, &scopes, passphrase.as_deref())
+            .map_err(|e| ServiceError::internal(e.to_string()))
+    }
+
+    pub async fn inspect_backup(
+        &self,
+        raw_json: &str,
+        passphrase: Option<String>,
+    ) -> ServiceResult<BackupInspectResult> {
+        let cfg = self.config.lock().await.clone();
+        sync::inspect_backup(raw_json, passphrase.as_deref(), &cfg)
+            .map_err(|e| ServiceError::bad_request(e.to_string()))
+    }
+
+    pub async fn import_backup(
+        &self,
+        raw_json: &str,
+        passphrase: Option<String>,
+        mode: &str,
+        scopes: BackupScopes,
+    ) -> ServiceResult<String> {
+        let (prev_cfg, new_cfg, prev_provider_files, source_platform) = {
+            let mut guard = self.config.lock().await;
+            let prev = guard.clone();
+            let mut next_cfg = guard.clone();
+            let (yamls, src_plat) = sync::apply_backup_to_config(
+                raw_json,
+                passphrase.as_deref(),
+                mode,
+                &scopes,
+                &mut next_cfg,
+            )
+            .map_err(|e| ServiceError::bad_request(e.to_string()))?;
+
+            let mut prev_files: Vec<(String, Option<String>)> = Vec::with_capacity(yamls.len());
+            for sid in yamls.keys() {
+                store::validate_sub_id(sid).map_err(|e| ServiceError::bad_request(e.to_string()))?;
+                let p = store::provider_file_path(sid);
+                let old = if p.is_file() {
+                    std::fs::read_to_string(&p).ok()
+                } else {
+                    None
+                };
+                prev_files.push((sid.clone(), old));
+            }
+            for (sid, content) in &yamls {
+                if let Err(e) = store::write_uploaded_provider_content(sid, content) {
+                    restore_provider_files(&prev_files);
+                    return Err(ServiceError::internal(e.to_string()));
+                }
+            }
+
+            next_cfg.webdav.last_sync_at =
+                Some(Local::now().format("%Y-%m-%d %H:%M:%S").to_string());
+            next_cfg.webdav.last_sync_action = Some("import".to_string());
+            next_cfg.webdav.last_sync_device = Some(src_plat.clone());
+            if let Err(e) = store::save_config(&next_cfg) {
+                restore_provider_files(&prev_files);
+                return Err(ServiceError::internal(e.to_string()));
+            }
+            *guard = next_cfg.clone();
+            (prev, next_cfg, prev_files, src_plat)
+        };
+
+        if let Err(e) = self.core.reload_config(&new_cfg).await {
+            restore_provider_files(&prev_provider_files);
+            self.rollback_config(prev_cfg).await;
+            return Err(ServiceError::internal(format!(
+                "配置导入后内核重载失败（已自动回滚）: {}",
+                e
+            )));
+        }
+        Ok(source_platform)
+    }
+
+    pub async fn save_webdav_config(&self, mut webdav: WebDavSyncConfig) -> ServiceResult<()> {
+        webdav.url = webdav.url.trim().to_string();
+        webdav.username = webdav.username.trim().to_string();
+        webdav.file_name = webdav.file_name.trim().to_string();
+        if webdav.file_name.is_empty() {
+            webdav.file_name = "mio-sync.json".to_string();
+        }
+        if webdav.file_name.contains("..")
+            || webdav.file_name.contains('/')
+            || webdav.file_name.contains('\\')
+        {
+            return Err(ServiceError::bad_request(
+                "同步文件名只能为单个文件名，不能包含路径分隔符",
+            ));
+        }
+        if !webdav.url.is_empty() {
+            let parsed = url::Url::parse(&webdav.url)
+                .map_err(|_| ServiceError::bad_request("WebDAV 地址格式无效"))?;
+            if !matches!(parsed.scheme(), "http" | "https") {
+                return Err(ServiceError::bad_request("WebDAV 仅支持 http:// 或 https://"));
+            }
+        }
+        let mut guard = self.config.lock().await;
+        if webdav.password == "********" {
+            if same_webdav_origin_and_user(&guard.webdav, &webdav) {
+                webdav.password = guard.webdav.password.clone();
+            } else {
+                return Err(ServiceError::bad_request(
+                    "修改 WebDAV 服务器地址或用户名后请重新填写密码",
+                ));
+            }
+        }
+        // Preserve previous sync metadata
+        webdav.last_sync_at = guard.webdav.last_sync_at.clone();
+        webdav.last_sync_action = guard.webdav.last_sync_action.clone();
+        webdav.last_sync_device = guard.webdav.last_sync_device.clone();
+        guard.webdav = webdav;
+        store::save_config(&guard).map_err(|e| ServiceError::internal(e.to_string()))?;
+        Ok(())
+    }
+
+    pub async fn test_webdav(&self, mut webdav: WebDavSyncConfig) -> ServiceResult<WebDavTestResult> {
+        let cfg = self.config.lock().await.clone();
+        if webdav.password == "********" {
+            if same_webdav_origin_and_user(&cfg.webdav, &webdav) {
+                webdav.password = cfg.webdav.password.clone();
+            } else {
+                return Err(ServiceError::bad_request(
+                    "修改 WebDAV 服务器地址或用户名后请重新填写密码再测试",
+                ));
+            }
+        }
+        let (running, _) = self.core.is_running().await;
+        sync::test_webdav(&cfg, running, &webdav)
+            .await
+            .map_err(|e| ServiceError::bad_gateway(e.to_string()))
+    }
+
+    pub async fn push_webdav(
+        &self,
+        webdav: WebDavSyncConfig,
+        scopes: BackupScopes,
+        passphrase: Option<String>,
+    ) -> ServiceResult<WebDavSyncResult> {
+        self.save_webdav_config(webdav).await?;
+        let cfg = self.config.lock().await.clone();
+        let resolved_webdav = cfg.webdav.clone();
+        let (running, _) = self.core.is_running().await;
+        let res = sync::push_webdav(&cfg, running, &resolved_webdav, &scopes, passphrase.as_deref())
+            .await
+            .map_err(|e| ServiceError::bad_gateway(e.to_string()))?;
+        {
+            let mut guard = self.config.lock().await;
+            guard.webdav.last_sync_at = Some(res.synced_at.clone());
+            guard.webdav.last_sync_action = Some("push".to_string());
+            let _ = store::save_config(&guard);
+        }
+        Ok(res)
+    }
+
+    pub async fn pull_webdav_inspect(
+        &self,
+        webdav: WebDavSyncConfig,
+        passphrase: Option<String>,
+    ) -> ServiceResult<WebDavSyncResult> {
+        self.save_webdav_config(webdav.clone()).await?;
+        let cfg = self.config.lock().await.clone();
+        let resolved_webdav = cfg.webdav.clone();
+        let (running, _) = self.core.is_running().await;
+        sync::pull_webdav_inspect(&cfg, running, &resolved_webdav, passphrase.as_deref())
+            .await
+            .map_err(|e| ServiceError::bad_gateway(e.to_string()))
+    }
+
+    // ---------- Global YAML Override & Local API / AI Guide ----------
+
+    pub async fn get_global_override(&self) -> GlobalOverrideConfig {
+        self.config.lock().await.global_override.clone()
+    }
+
+    pub async fn validate_global_override(
+        &self,
+        yaml: String,
+        enabled: bool,
+    ) -> GlobalOverrideValidationResult {
+        let cfg = self.config.lock().await.clone();
+        override_yaml::validate_override_with_core(&cfg, &yaml, enabled).await
+    }
+
+    pub async fn save_global_override(
+        &self,
+        yaml: String,
+        enabled: bool,
+    ) -> ServiceResult<GlobalOverrideValidationResult> {
+        let validation = if enabled {
+            let cfg_snapshot = self.config.lock().await.clone();
+            let v = override_yaml::validate_override_with_core(&cfg_snapshot, &yaml, true).await;
+            if !v.valid {
+                let detail = v
+                    .error_detail
+                    .as_deref()
+                    .map(|d| format!("{}：{}", v.message, d))
+                    .unwrap_or_else(|| v.message.clone());
+                return Err(ServiceError::bad_request(detail));
+            }
+            v
+        } else {
+            if yaml.len() > 512 * 1024 {
+                return Err(ServiceError::bad_request("全局覆写 YAML 过大（最大支持 512 KB）"));
+            }
+            GlobalOverrideValidationResult {
+                valid: true,
+                core_checked: false,
+                message: "已关闭 YAML 全局覆写（原覆写文本已保留，暂不生效）".to_string(),
+                warnings: Vec::new(),
+                applied_keys: Vec::new(),
+                error_detail: None,
+            }
+        };
+
+        let (prev_cfg, new_cfg) = {
+            let mut guard = self.config.lock().await;
+            let prev = guard.clone();
+            guard.global_override = GlobalOverrideConfig { enabled, yaml };
+            store::save_config(&guard).map_err(|e| ServiceError::internal(e.to_string()))?;
+            (prev, guard.clone())
+        };
+
+        let (running, _) = self.core.is_running().await;
+        if running {
+            if let Err(e) = self.core.reload_config(&new_cfg).await {
+                self.rollback_config(prev_cfg).await;
+                return Err(ServiceError::internal(format!(
+                    "应用全局覆写重载失败（已自动回滚）: {}",
+                    e
+                )));
+            }
+            if new_cfg.settings.auto_close_connections {
+                let _ = self.core.close_all_connections(&new_cfg).await;
+            }
+        } else if let Err(e) = config_gen::write_mihomo_config(&new_cfg) {
+            self.rollback_config(prev_cfg).await;
+            return Err(ServiceError::internal(format!(
+                "写入生效 YAML 失败（已自动回滚）: {}",
+                e
+            )));
+        }
+
+        Ok(validation)
+    }
+
+    pub async fn regenerate_local_api_token(&self) -> ServiceResult<String> {
+        let new_token = models::generate_local_api_token();
+        let mut guard = self.config.lock().await;
+        guard.settings.local_api_token = new_token.clone();
+        store::save_config(&guard).map_err(|e| ServiceError::internal(e.to_string()))?;
+        Ok(new_token)
+    }
+
+    pub async fn render_ai_guide(
+        &self,
+        api_base_url: String,
+        is_openwrt: bool,
+        section: Option<&str>,
+    ) -> String {
+        let cfg = self.config.lock().await.clone();
+        let (core_running, _) = self.core.is_running().await;
+        let core_version = if core_running {
+            self.core.fetch_version(&cfg).await.ok()
+        } else {
+            MihomoManager::find_binary().and_then(|bin| {
+                let mut cmd = Command::new(bin);
+                cmd.arg("-v");
+                #[cfg(target_os = "windows")]
+                {
+                    use std::os::windows::process::CommandExt;
+                    cmd.creation_flags(0x08000000);
+                }
+                cmd.output()
+                    .ok()
+                    .filter(|o| o.status.success())
+                    .and_then(|o| String::from_utf8(o.stdout).ok())
+                    .and_then(|s| s.lines().next().map(|l| l.trim().to_string()))
+                    .filter(|s| !s.is_empty())
+            })
+        };
+
+        // Gather active proxy group names from live Mihomo if running, otherwise from config
+        let mut active_groups: Vec<String> = Vec::new();
+        if core_running {
+            if let Ok(ov) = self.get_proxies().await {
+                active_groups = ov
+                    .groups
+                    .into_iter()
+                    .map(|g| g.name)
+                    .filter(|n| !n.starts_with("__Mio"))
+                    .collect();
+            }
+        }
+        if active_groups.is_empty() {
+            if cfg.settings.use_client_rules {
+                active_groups = cfg.proxy_groups.iter().map(|g| g.name.clone()).collect();
+            } else if let Some(sid) = cfg
+                .settings
+                .active_single_sub_id
+                .as_deref()
+                .or_else(|| cfg.subscriptions.first().map(|s| s.id.as_str()))
+            {
+                let insp = config_gen::inspect_subscription_yaml(sid);
+                active_groups = insp.groups.into_iter().map(|g| g.name).collect();
+            }
+        }
+
+        if section
+            .map(|s| s.trim().eq_ignore_ascii_case("yaml"))
+            .unwrap_or(false)
+        {
+            return ai_guide::render_yaml_override_guide(&cfg, &active_groups);
+        }
+
+        let platform = if is_openwrt {
+            format!("openwrt ({}-{})", std::env::consts::OS, std::env::consts::ARCH)
+        } else {
+            format!("desktop ({}-{})", std::env::consts::OS, std::env::consts::ARCH)
+        };
+
+        ai_guide::render_full_ai_guide(
+            &cfg,
+            &ai_guide::AiGuideRuntimeContext {
+                platform,
+                app_version: env!("CARGO_PKG_VERSION").to_string(),
+                core_version,
+                core_running,
+                api_base_url,
+                active_groups,
+                is_openwrt,
+            },
+        )
+    }
+}
+
+fn restore_provider_files(prev_files: &[(String, Option<String>)]) {
+    for (sid, old_content) in prev_files {
+        let p = store::provider_file_path(sid);
+        match old_content {
+            Some(raw) => {
+                let _ = std::fs::write(&p, raw);
+            }
+            None => {
+                let _ = std::fs::remove_file(&p);
+            }
+        }
+    }
+}
+
+fn same_webdav_origin_and_user(saved: &WebDavSyncConfig, incoming: &WebDavSyncConfig) -> bool {
+    if saved.username.trim() != incoming.username.trim() {
+        return false;
+    }
+    let Ok(u1) = url::Url::parse(saved.url.trim()) else {
+        return false;
+    };
+    let Ok(u2) = url::Url::parse(incoming.url.trim()) else {
+        return false;
+    };
+    u1.scheme() == u2.scheme()
+        && u1.host_str() == u2.host_str()
+        && u1.port_or_known_default() == u2.port_or_known_default()
 }
 
 fn merge_builtin_rule_providers(live: Vec<RuleProviderItem>) -> Vec<RuleProviderItem> {

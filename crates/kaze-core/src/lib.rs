@@ -1,11 +1,16 @@
+pub mod ai_guide;
 pub mod config_gen;
+pub mod diagnostics;
 pub mod mihomo;
 pub mod models;
 #[cfg(feature = "desktop-tools")]
 pub mod mrs;
+pub mod node_uri;
+pub mod override_yaml;
 pub mod service;
 pub mod store;
 pub mod sub_fetch;
+pub mod sync;
 #[cfg(feature = "desktop-tools")]
 pub mod sysproc;
 pub mod updater;

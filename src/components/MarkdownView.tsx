@@ -191,16 +191,83 @@ export function MarkdownView({ content, onOpenExternal }: MarkdownViewProps) {
       continue;
     }
 
-    // Paragraph (join consecutive plain text lines)
-    const para: string[] = [];
-    while (
-      i < lines.length &&
-      lines[i].trim() !== "" &&
-      !/^(#{1,4}\s+|```|>|\s*[-*+]\s+|\s*\d+\.\s+|(?:-{3,}|\*{3,}|_{3,})$)/.test(lines[i].trim())
+    // GFM Markdown table: header row + separator row (| --- | --- |)
+    if (
+      trimmed.startsWith("|") &&
+      i + 1 < lines.length &&
+      /^\|?[\s:|-]+\|[\s:|-]*$/.test(lines[i + 1].trim()) &&
+      lines[i + 1].includes("-")
     ) {
+      // Split table cells respecting inline `code` spans and escaped `\|`
+      const splitCells = (row: string): string[] => {
+        const cleaned = row.trim().replace(/^\|/, "").replace(/(?<!\\)\|$/, "");
+        const cells: string[] = [];
+        let cur = "";
+        let inCode = false;
+        for (let idx = 0; idx < cleaned.length; idx += 1) {
+          const ch = cleaned[idx];
+          if (ch === "\\" && idx + 1 < cleaned.length && cleaned[idx + 1] === "|") {
+            cur += "|";
+            idx += 1;
+            continue;
+          }
+          if (ch === "`") {
+            inCode = !inCode;
+            cur += ch;
+            continue;
+          }
+          if (ch === "|" && !inCode) {
+            cells.push(cur.trim());
+            cur = "";
+            continue;
+          }
+          cur += ch;
+        }
+        cells.push(cur.trim());
+        return cells;
+      };
+      const headers = splitCells(raw);
+      i += 2;
+      const bodyRows: string[][] = [];
+      while (i < lines.length && lines[i].trim().startsWith("|")) {
+        bodyRows.push(splitCells(lines[i]));
+        i += 1;
+      }
+      blocks.push(
+        <div key={bkey++} className="md-table-wrap">
+          <table className="md-table">
+            <thead>
+              <tr>
+                {headers.map((h, idx) => (
+                  <th key={idx}>{renderInline(h, onOpenExternal)}</th>
+                ))}
+              </tr>
+            </thead>
+            <tbody>
+              {bodyRows.map((cols, rIdx) => (
+                <tr key={rIdx}>
+                  {headers.map((_, cIdx) => (
+                    <td key={cIdx}>{renderInline(cols[cIdx] ?? "", onOpenExternal)}</td>
+                  ))}
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      );
+      continue;
+    }
+
+    // Paragraph (always consume at least the current line so stray `|` can never loop forever)
+    const para: string[] = [];
+    do {
       para.push(lines[i].trim());
       i += 1;
-    }
+    } while (
+      i < lines.length &&
+      lines[i].trim() !== "" &&
+      !/^(#{1,4}\s+|```|>|\||\s*[-*+]\s+|\s*\d+\.\s+|(?:-{3,}|\*{3,}|_{3,})$)/.test(lines[i].trim())
+    );
     if (para.length > 0) {
       blocks.push(
         <p key={bkey++} className="md-p">

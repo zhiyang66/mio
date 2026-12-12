@@ -15,6 +15,18 @@ fn default_tun_stack() -> String {
 fn default_update_check_interval_mins() -> u64 {
     60
 }
+fn default_custom_node_source() -> String {
+    "uri".to_string()
+}
+fn default_sync_filename() -> String {
+    "mio-sync.json".to_string()
+}
+fn default_local_api_port() -> u16 {
+    19198
+}
+pub fn generate_local_api_token() -> String {
+    format!("mio-{}", uuid::Uuid::new_v4().simple())
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -60,6 +72,14 @@ pub struct AppSettings {
     pub fake_ip_filter_extra: Vec<String>,
     #[serde(default)]
     pub single_sub_group_orders: HashMap<String, Vec<String>>,
+    #[serde(default)]
+    pub local_api_enabled: bool,
+    #[serde(default = "default_local_api_port")]
+    pub local_api_port: u16,
+    #[serde(default = "generate_local_api_token")]
+    pub local_api_token: String,
+    #[serde(default)]
+    pub local_api_allow_lan: bool,
 }
 
 impl Default for AppSettings {
@@ -98,6 +118,10 @@ impl Default for AppSettings {
             unified_delay: true,
             fake_ip_filter_extra: Vec::new(),
             single_sub_group_orders: HashMap::new(),
+            local_api_enabled: false,
+            local_api_port: default_local_api_port(),
+            local_api_token: generate_local_api_token(),
+            local_api_allow_lan: false,
         }
     }
 }
@@ -703,6 +727,109 @@ pub fn ip_matches_cidr(ip_str: &str, cidr_or_ip: &str) -> bool {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct CustomNode {
+    pub id: String,
+    pub name: String,
+    /// "uri" (standalone share link / manual residential proxy) | "existing" (cloned from a subscription node)
+    #[serde(default = "default_custom_node_source")]
+    pub source: String,
+    /// Raw share URI when source == "uri"
+    #[serde(default)]
+    pub uri: String,
+    /// Normalized protocol label ("vless" | "vmess" | "trojan" | "ss" | "hysteria2" | "socks5" | "http" | ...)
+    #[serde(default)]
+    pub protocol: String,
+    #[serde(default)]
+    pub server: String,
+    #[serde(default)]
+    pub port: u16,
+    /// Subscription ID & original proxy name when source == "existing"
+    #[serde(default)]
+    pub source_subscription_id: Option<String>,
+    #[serde(default)]
+    pub source_node_name: Option<String>,
+    /// Optional front relay node or proxy group (`dialer-proxy` in Mihomo)
+    #[serde(default)]
+    pub dialer_proxy: Option<String>,
+    /// Target proxy group names to inject this node into (prepended ahead of subscription nodes)
+    #[serde(default)]
+    pub target_groups: Vec<String>,
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    #[serde(default)]
+    pub comment: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WebDavSyncConfig {
+    #[serde(default)]
+    pub url: String,
+    #[serde(default)]
+    pub username: String,
+    #[serde(default)]
+    pub password: String,
+    #[serde(default = "default_sync_filename")]
+    pub file_name: String,
+    #[serde(default)]
+    pub last_sync_at: Option<String>,
+    #[serde(default)]
+    pub last_sync_action: Option<String>,
+    #[serde(default)]
+    pub last_sync_device: Option<String>,
+}
+
+impl Default for WebDavSyncConfig {
+    fn default() -> Self {
+        Self {
+            url: String::new(),
+            username: String::new(),
+            password: String::new(),
+            file_name: default_sync_filename(),
+            last_sync_at: None,
+            last_sync_action: None,
+            last_sync_device: None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct GlobalOverrideConfig {
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default)]
+    pub yaml: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GlobalOverrideValidationResult {
+    pub valid: bool,
+    pub core_checked: bool,
+    pub message: String,
+    #[serde(default)]
+    pub warnings: Vec<String>,
+    #[serde(default)]
+    pub applied_keys: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error_detail: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LocalApiStatus {
+    pub enabled: bool,
+    pub running: bool,
+    pub bind_addr: String,
+    pub port: u16,
+    pub allow_lan: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_error: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct AppConfig {
     #[serde(default)]
     pub config_schema_version: u32,
@@ -713,6 +840,26 @@ pub struct AppConfig {
     pub rules: Vec<CustomRule>,
     #[serde(default)]
     pub device_policies: Vec<DevicePolicy>,
+    #[serde(default)]
+    pub custom_nodes: Vec<CustomNode>,
+    #[serde(default)]
+    pub webdav: WebDavSyncConfig,
+    #[serde(default)]
+    pub global_override: GlobalOverrideConfig,
+}
+
+impl AppConfig {
+    /// Returns a copy safe to expose over external HTTP APIs (masks third-party WebDAV password & API token).
+    pub fn redacted_for_external_api(&self) -> Self {
+        let mut cloned = self.clone();
+        if !cloned.webdav.password.is_empty() {
+            cloned.webdav.password = "********".to_string();
+        }
+        if !cloned.settings.local_api_token.is_empty() {
+            cloned.settings.local_api_token = "********".to_string();
+        }
+        cloned
+    }
 }
 
 impl Default for AppConfig {
@@ -724,6 +871,9 @@ impl Default for AppConfig {
             proxy_groups: Vec::new(),
             rules: default_rules(),
             device_policies: Vec::new(),
+            custom_nodes: Vec::new(),
+            webdav: WebDavSyncConfig::default(),
+            global_override: GlobalOverrideConfig::default(),
         }
     }
 }
@@ -973,4 +1123,206 @@ pub struct RuleSetGlobalMatch {
     pub sample_entries: Vec<String>,
     pub action: Option<String>,
     pub enabled: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ParsedNodePreview {
+    pub ok: bool,
+    pub raw_line: String,
+    pub name: String,
+    pub protocol: String,
+    pub server: String,
+    pub port: u16,
+    pub normalized_uri: String,
+    #[serde(default)]
+    pub summary: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RouteTestRequest {
+    pub target: String,
+    #[serde(default)]
+    pub process_name: Option<String>,
+    #[serde(default)]
+    pub source_ip: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RouteTestResult {
+    pub normalized_target: String,
+    pub target_kind: String, // "domain" | "ipv4" | "ipv6"
+    pub proxy_mode: String,  // "rule" | "global" | "direct"
+    pub matched_stage: String, // "mode" | "lan_guard" | "device_policy" | "manual" | "builtin" | "subscription" | "fallback"
+    pub matched_stage_label: String,
+    pub matched_rule_type: String,
+    pub matched_payload: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub matched_ruleset: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub matched_entry: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub matched_comment: Option<String>,
+    pub action: String,
+    pub resolved_chain: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub final_node: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub final_delay: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dialer_proxy: Option<String>,
+    #[serde(default)]
+    pub notes: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NodeProbeServiceResult {
+    pub id: String,
+    pub name: String,
+    pub status: String, // "ok" | "partial" | "blocked" | "error"
+    pub detail: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub latency_ms: Option<u32>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NodeExitProbeResult {
+    pub node_name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dialer_proxy: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exit_ip: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub country: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub country_code: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub region: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub city: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub asn: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub isp: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ip_type: Option<String>, // "residential" | "datacenter" | "unknown"
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub latency_ms: Option<u32>,
+    pub services: Vec<NodeProbeServiceResult>,
+    pub checked_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BackupScopes {
+    #[serde(default = "default_true")]
+    pub subscriptions: bool,
+    #[serde(default = "default_true")]
+    pub manual_rules: bool,
+    #[serde(default = "default_true")]
+    pub proxy_groups: bool,
+    #[serde(default = "default_true")]
+    pub custom_nodes: bool,
+    #[serde(default = "default_true")]
+    pub device_policies: bool,
+    #[serde(default = "default_true")]
+    pub include_local_yaml: bool,
+    #[serde(default = "default_true")]
+    pub global_override: bool,
+}
+
+impl Default for BackupScopes {
+    fn default() -> Self {
+        Self {
+            subscriptions: true,
+            manual_rules: true,
+            proxy_groups: true,
+            custom_nodes: true,
+            device_policies: true,
+            include_local_yaml: true,
+            global_override: true,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BackupScopeDiff {
+    pub incoming: usize,
+    pub added: usize,
+    pub updated: usize,
+    pub local_only: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BackupInspectResult {
+    pub format: String,
+    pub encrypted: bool,
+    pub needs_passphrase: bool,
+    #[serde(default)]
+    pub exported_at: String,
+    #[serde(default)]
+    pub source_platform: String,
+    #[serde(default)]
+    pub source_app_version: String,
+    pub available_scopes: BackupScopes,
+    pub subscriptions: BackupScopeDiff,
+    pub manual_rules: BackupScopeDiff,
+    pub proxy_groups: BackupScopeDiff,
+    pub custom_nodes: BackupScopeDiff,
+    pub device_policies: BackupScopeDiff,
+    pub local_yaml_count: usize,
+    #[serde(default)]
+    pub has_global_override: bool,
+    #[serde(default)]
+    pub global_override_enabled: bool,
+    #[serde(default)]
+    pub global_override_lines: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BackupExportResult {
+    pub file_name: String,
+    pub content: String,
+    pub encrypted: bool,
+    pub size_bytes: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WebDavTestResult {
+    pub ok: bool,
+    pub message: String,
+    pub remote_exists: bool,
+    pub target_url: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WebDavSyncResult {
+    pub ok: bool,
+    pub message: String,
+    pub synced_at: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub inspect: Option<BackupInspectResult>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub raw_content: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OpenWrtUpgradeResult {
+    pub ok: bool,
+    pub target_version: String,
+    pub arch: String,
+    pub sha256_verified: bool,
+    pub message: String,
 }

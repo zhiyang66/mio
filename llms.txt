@@ -1,0 +1,23 @@
+# Mio (Mihomo Meta Cross-Platform Client & OpenWrt Controller)
+
+> Mio is a cross-platform proxy client (Linux / macOS / Windows desktop via Tauri v2 + OpenWrt headless Web UI & LuCI app) powered by Mihomo Meta and shared Rust core (`crates/kaze-core`).
+
+## Primary AI Reference
+- [Complete AI Operation Guide & YAML Override Spec](docs/AI_GUIDE.md): Dual-port contract, full REST API reference, Mihomo external controller usage, curl recipes, and YAML global override rules.
+- Live runtime Markdown endpoint (on any running Mio Desktop Local API or OpenWrt server):
+  - `GET /api/ai-guide` — dynamic Markdown manual injected with live ports, mode, and active proxy group names (`Authorization: Bearer <token>`).
+  - `GET /api/ai-guide?section=yaml` — focused live YAML Global Override tutorial Markdown.
+
+## Dual-Port Architecture (Critical Rule for Agents)
+- **Mio Control API** (`http://127.0.0.1:19198/api/*` opt-in on Desktop; `http://<router>:9098/api/*` on OpenWrt):
+  - Use for ALL persistent configuration edits (subscriptions, manual rules, proxy groups, chained `dialer-proxy` nodes, YAML global override, mode/system-proxy/TUN switches) and high-level diagnostics (`POST /api/diagnostics/route-test`, `POST /api/diagnostics/probe-node`).
+- **Mihomo External Controller** (`http://127.0.0.1:19097/*`, `Authorization: Bearer <controllerSecret>`):
+  - Use ONLY for read-only live core inspection (`/dns/query`, `/rules`, `/proxies`, `/connections`, `/logs`, `/traffic`). Direct core mutations are ephemeral and overwritten on Mio reload.
+- **Never edit `runtime/config.yaml` directly**: always apply custom Mihomo YAML tweaks through Global YAML Override (`GET /api/override` → `POST /api/override/validate` with real `mihomo -t` → `PUT /api/override`).
+
+## Key Codebase Modules
+- `crates/kaze-core/src/override_yaml.rs`: Global YAML Override deep-merge engine (`prepend-*`, `append-*`, `append-fake-ip-filter`, protected keys, real `mihomo -t` validation).
+- `crates/kaze-core/src/ai_guide.rs`: Dynamic live Markdown documentation generator for `GET /api/ai-guide`.
+- `crates/kaze-core/src/service.rs`: Platform-neutral `AppService` shared by Desktop and OpenWrt.
+- `src-tauri/src/local_api.rs`: Opt-in Desktop Local Control API server (Bearer auth, CSRF & DNS-rebinding guards, secret redaction).
+- `openwrt/server/src/main.rs`: OpenWrt Axum Web UI & REST API server.

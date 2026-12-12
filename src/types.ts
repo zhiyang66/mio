@@ -54,6 +54,10 @@ export interface AppSettings {
   singleSubGroupOrders?: Record<string, string[]>;
   autoCheckUpdate?: boolean;
   updateCheckIntervalMins?: number;
+  localApiEnabled?: boolean;
+  localApiPort?: number;
+  localApiToken?: string;
+  localApiAllowLan?: boolean;
 }
 
 export interface Subscription {
@@ -124,12 +128,69 @@ export interface LanDeviceItem {
   manual: boolean;
 }
 
+export interface CustomNode {
+  id: string;
+  name: string;
+  source: "uri" | "existing";
+  uri: string;
+  protocol: string;
+  server: string;
+  port: number;
+  sourceSubscriptionId?: string | null;
+  sourceNodeName?: string | null;
+  dialerProxy?: string | null;
+  targetGroups: string[];
+  enabled: boolean;
+  comment: string;
+}
+
+export interface WebDavSyncConfig {
+  url: string;
+  username: string;
+  password: string;
+  fileName: string;
+  lastSyncAt?: string | null;
+  lastSyncAction?: string | null;
+  lastSyncDevice?: string | null;
+}
+
+export interface GlobalOverrideConfig {
+  enabled: boolean;
+  yaml: string;
+}
+
+export interface GlobalOverrideValidationResult {
+  valid: boolean;
+  coreChecked: boolean;
+  message: string;
+  warnings: string[];
+  appliedKeys: string[];
+  errorDetail?: string | null;
+}
+
+export interface SaveGlobalOverrideResponse {
+  validation: GlobalOverrideValidationResult;
+  state: AppStateSnapshot;
+}
+
+export interface LocalApiStatus {
+  enabled: boolean;
+  running: boolean;
+  bindAddr: string;
+  port: number;
+  allowLan: boolean;
+  lastError?: string | null;
+}
+
 export interface AppConfig {
   settings: AppSettings;
   subscriptions: Subscription[];
   proxyGroups: CustomProxyGroup[];
   rules: CustomRule[];
   devicePolicies?: DevicePolicy[];
+  customNodes?: CustomNode[];
+  webdav?: WebDavSyncConfig;
+  globalOverride?: GlobalOverrideConfig;
 }
 
 export interface TunPermissionInfo {
@@ -344,4 +405,131 @@ export interface RuleSetGlobalMatch {
   sampleEntries: string[];
   action?: string | null;
   enabled: boolean;
+}
+
+export interface ParsedNodePreview {
+  ok: boolean;
+  rawLine: string;
+  name: string;
+  protocol: string;
+  server: string;
+  port: number;
+  normalizedUri: string;
+  summary: string;
+  error?: string | null;
+}
+
+export interface RouteTestRequest {
+  target: string;
+  processName?: string | null;
+  sourceIp?: string | null;
+}
+
+export interface RouteTestResult {
+  normalizedTarget: string;
+  targetKind: "domain" | "ipv4" | "ipv6" | string;
+  proxyMode: string;
+  matchedStage: string;
+  matchedStageLabel: string;
+  matchedRuleType: string;
+  matchedPayload: string;
+  matchedRuleset?: string | null;
+  matchedEntry?: string | null;
+  matchedComment?: string | null;
+  action: string;
+  resolvedChain: string[];
+  finalNode?: string | null;
+  finalDelay?: number | null;
+  dialerProxy?: string | null;
+  notes: string[];
+}
+
+export interface NodeProbeServiceResult {
+  id: string;
+  name: string;
+  status: "ok" | "partial" | "blocked" | "error" | string;
+  detail: string;
+  latencyMs?: number | null;
+}
+
+export interface NodeExitProbeResult {
+  nodeName: string;
+  dialerProxy?: string | null;
+  exitIp?: string | null;
+  country?: string | null;
+  countryCode?: string | null;
+  region?: string | null;
+  city?: string | null;
+  asn?: string | null;
+  isp?: string | null;
+  ipType?: "residential" | "datacenter" | "unknown" | string | null;
+  latencyMs?: number | null;
+  services: NodeProbeServiceResult[];
+  checkedAt: string;
+}
+
+export interface BackupScopes {
+  subscriptions: boolean;
+  manualRules: boolean;
+  proxyGroups: boolean;
+  customNodes: boolean;
+  devicePolicies: boolean;
+  includeLocalYaml: boolean;
+  globalOverride?: boolean;
+}
+
+export interface BackupScopeDiff {
+  incoming: number;
+  added: number;
+  updated: number;
+  localOnly: number;
+}
+
+export interface BackupInspectResult {
+  format: string;
+  encrypted: boolean;
+  needsPassphrase: boolean;
+  exportedAt: string;
+  sourcePlatform: string;
+  sourceAppVersion: string;
+  availableScopes: BackupScopes;
+  subscriptions: BackupScopeDiff;
+  manualRules: BackupScopeDiff;
+  proxyGroups: BackupScopeDiff;
+  customNodes: BackupScopeDiff;
+  devicePolicies: BackupScopeDiff;
+  localYamlCount: number;
+  hasGlobalOverride?: boolean;
+  globalOverrideEnabled?: boolean;
+  globalOverrideLines?: number;
+}
+
+export interface BackupExportResult {
+  fileName: string;
+  content: string;
+  encrypted: boolean;
+  sizeBytes: number;
+}
+
+export interface WebDavTestResult {
+  ok: boolean;
+  message: string;
+  remoteExists: boolean;
+  targetUrl: string;
+}
+
+export interface WebDavSyncResult {
+  ok: boolean;
+  message: string;
+  syncedAt: string;
+  inspect?: BackupInspectResult | null;
+  rawContent?: string | null;
+}
+
+export interface OpenWrtUpgradeResult {
+  ok: boolean;
+  targetVersion: string;
+  arch: string;
+  sha256Verified: boolean;
+  message: string;
 }

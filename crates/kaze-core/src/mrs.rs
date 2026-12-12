@@ -864,6 +864,75 @@ pub fn search_all_rulesets(
     Ok(ranked_results.into_iter().map(|(_, _, item)| item).collect())
 }
 
+/// Evaluates whether `target` (already normalized domain or IP) is genuinely matched
+/// by a Mihomo `.mrs` ruleset (exact Mihomo domain / wildcard / CIDR semantics, never substring).
+pub fn exact_match_in_ruleset(name: &str, target: &str, is_ip: bool) -> Option<String> {
+    let spec = config_gen::builtin_ruleset_spec(name)?;
+    if is_ip && spec.behavior != "ipcidr" {
+        return None;
+    }
+    if !is_ip && spec.behavior != "domain" {
+        return None;
+    }
+    let q = target.trim().to_ascii_lowercase();
+    if q.is_empty() {
+        return None;
+    }
+
+    let (stamp, _, _) = inspect_ruleset_source(spec);
+    let cached_hit = cache()
+        .lock()
+        .ok()
+        .and_then(|guard| guard.peek(spec.name, &stamp));
+
+    let transient_holder;
+    let ds: &DecodedRuleSet = match cached_hit.as_deref() {
+        Some(hit) => hit,
+        None => {
+            transient_holder = decode_spec(spec).ok()?;
+            &transient_holder
+        }
+    };
+
+    if is_ip {
+        let q_cidr = parse_cidr_or_ip(&q)?;
+        for entry in &ds.entries {
+            if let Some(ec) = parse_cidr_or_ip(entry) {
+                if cidr_equal(ec, q_cidr) || cidr_contains(ec, q_cidr) {
+                    return Some(entry.clone());
+                }
+            }
+        }
+        return None;
+    }
+
+    let plus_exact = format!("+.{}", q);
+    let mut wildcard_hit: Option<String> = None;
+    for entry in &ds.entries {
+        let e_cow;
+        let e: &str = if entry.bytes().any(|b| b.is_ascii_uppercase()) {
+            e_cow = entry.to_ascii_lowercase();
+            &e_cow
+        } else {
+            entry
+        };
+        if e == q || e == plus_exact {
+            return Some(entry.clone());
+        }
+        if wildcard_hit.is_none() {
+            if let Some(bare) = e.strip_prefix("+.").or_else(|| e.strip_prefix('.')) {
+                if q.len() > bare.len()
+                    && q.ends_with(bare)
+                    && q.as_bytes()[q.len() - bare.len() - 1] == b'.'
+                {
+                    wildcard_hit = Some(entry.clone());
+                }
+            }
+        }
+    }
+    wildcard_hit
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

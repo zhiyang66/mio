@@ -152,12 +152,18 @@ pub fn install_downloaded_update(file_path: &str) -> Result<InstallPlan> {
             "deb" => {
                 let script = concat!(
                     "set -e; ",
+                    "export PATH=\"/usr/sbin:/sbin:/usr/bin:/bin:$PATH\"; ",
+                    "GETCAP=\"$(command -v getcap 2>/dev/null || true)\"; ",
+                    "for c in /usr/sbin/getcap /sbin/getcap /usr/bin/getcap; do [ -z \"$GETCAP\" ] && [ -x \"$c\" ] && GETCAP=\"$c\"; done; ",
+                    "SETCAP=\"$(command -v setcap 2>/dev/null || true)\"; ",
+                    "for c in /usr/sbin/setcap /sbin/setcap /usr/bin/setcap; do [ -z \"$SETCAP\" ] && [ -x \"$c\" ] && SETCAP=\"$c\"; done; ",
                     "HAD_CAP=0; ",
-                    "if command -v getcap >/dev/null 2>&1 && getcap /usr/bin/mihomo 2>/dev/null | grep -q cap_net_admin; then HAD_CAP=1; fi; ",
+                    "if [ -n \"$GETCAP\" ] && \"$GETCAP\" /usr/bin/mihomo 2>/dev/null | grep -q cap_net_admin; then HAD_CAP=1; fi; ",
+                    "if [ -f /etc/polkit-1/rules.d/49-mihomo-tun-resolved.rules ]; then HAD_CAP=1; fi; ",
                     "if dpkg -s mihomo >/dev/null 2>&1; then dpkg --remove --force-depends mihomo 2>/dev/null || true; fi; ",
                     "DEBIAN_FRONTEND=noninteractive apt-get install -y --reinstall -- \"$1\"; ",
-                    "if [ \"$HAD_CAP\" = \"1\" ] && [ -f /usr/bin/mihomo ] && command -v setcap >/dev/null 2>&1; then ",
-                    "setcap cap_net_admin,cap_net_bind_service=+ep /usr/bin/mihomo || true; ",
+                    "if [ \"$HAD_CAP\" = \"1\" ] && [ -f /usr/bin/mihomo ] && [ -n \"$SETCAP\" ]; then ",
+                    "\"$SETCAP\" cap_net_admin,cap_net_bind_service=+ep /usr/bin/mihomo || true; ",
                     "fi; ",
                     "update-desktop-database /usr/share/applications 2>/dev/null || true; ",
                     "gtk-update-icon-cache -f /usr/share/icons/hicolor 2>/dev/null || true"
@@ -192,13 +198,19 @@ pub fn install_downloaded_update(file_path: &str) -> Result<InstallPlan> {
             "rpm" => {
                 let script = concat!(
                     "set -e; ",
+                    "export PATH=\"/usr/sbin:/sbin:/usr/bin:/bin:$PATH\"; ",
+                    "GETCAP=\"$(command -v getcap 2>/dev/null || true)\"; ",
+                    "for c in /usr/sbin/getcap /sbin/getcap /usr/bin/getcap; do [ -z \"$GETCAP\" ] && [ -x \"$c\" ] && GETCAP=\"$c\"; done; ",
+                    "SETCAP=\"$(command -v setcap 2>/dev/null || true)\"; ",
+                    "for c in /usr/sbin/setcap /sbin/setcap /usr/bin/setcap; do [ -z \"$SETCAP\" ] && [ -x \"$c\" ] && SETCAP=\"$c\"; done; ",
                     "HAD_CAP=0; ",
-                    "if command -v getcap >/dev/null 2>&1 && getcap /usr/bin/mihomo 2>/dev/null | grep -q cap_net_admin; then HAD_CAP=1; fi; ",
+                    "if [ -n \"$GETCAP\" ] && \"$GETCAP\" /usr/bin/mihomo 2>/dev/null | grep -q cap_net_admin; then HAD_CAP=1; fi; ",
+                    "if [ -f /etc/polkit-1/rules.d/49-mihomo-tun-resolved.rules ]; then HAD_CAP=1; fi; ",
                     "if rpm -q Mihomo >/dev/null 2>&1; then rpm -e --nodeps Mihomo 2>/dev/null || true; fi; ",
                     "if rpm -q mihomo >/dev/null 2>&1; then rpm -e --nodeps mihomo 2>/dev/null || true; fi; ",
                     "if command -v dnf >/dev/null 2>&1; then dnf install -y -- \"$1\"; else rpm -Uvh --replacepkgs -- \"$1\"; fi; ",
-                    "if [ \"$HAD_CAP\" = \"1\" ] && [ -f /usr/bin/mihomo ] && command -v setcap >/dev/null 2>&1; then ",
-                    "setcap cap_net_admin,cap_net_bind_service=+ep /usr/bin/mihomo || true; ",
+                    "if [ \"$HAD_CAP\" = \"1\" ] && [ -f /usr/bin/mihomo ] && [ -n \"$SETCAP\" ]; then ",
+                    "\"$SETCAP\" cap_net_admin,cap_net_bind_service=+ep /usr/bin/mihomo || true; ",
                     "fi; ",
                     "update-desktop-database /usr/share/applications 2>/dev/null || true"
                 );

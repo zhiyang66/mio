@@ -42,7 +42,8 @@
     "linux": {
       "deb": {
         "conflicts": ["mihomo"],
-        "replaces": ["mihomo"]
+        "replaces": ["mihomo"],
+        "postInstallScript": "scripts/deb-postinst.sh"
       }
     }
   }

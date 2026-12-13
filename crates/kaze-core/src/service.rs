@@ -223,6 +223,7 @@ impl AppService {
             || old.controller_secret != new_cfg.settings.controller_secret
             || old.enable_tun != new_cfg.settings.enable_tun
             || old.tun_stack != new_cfg.settings.tun_stack
+            || old.tun_strict_route != new_cfg.settings.tun_strict_route
             || old.dns_fake_ip != new_cfg.settings.dns_fake_ip
             || config_gen::probe_port(&prev_cfg) != config_gen::probe_port(&new_cfg);
 

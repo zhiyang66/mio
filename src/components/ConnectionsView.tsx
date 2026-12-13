@@ -140,6 +140,27 @@ function parseOutbound(chains: string[]): {
   };
 }
 
+function isLocalBroadcastOrMulticast(host: string): boolean {
+  const bare = host.trim().replace(/^\[|\]$/g, "");
+  if (!bare) return false;
+  if (
+    bare === "255.255.255.255" ||
+    bare === "0.0.0.0" ||
+    bare === "::" ||
+    bare.startsWith("169.254.") ||
+    bare.startsWith("fe80:") ||
+    bare.startsWith("ff")
+  ) {
+    return isIpLiteral(bare);
+  }
+  const m = /^(\d{1,3})\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.exec(bare);
+  if (m) {
+    const first = Number(m[1]);
+    return first >= 224 && first <= 239;
+  }
+  return false;
+}
+
 function isSystemNoise(c: ConnectionItem): boolean {
   const { isDirect } = parseOutbound(c.chains);
   if (!isDirect) return false;
@@ -150,23 +171,21 @@ function isSystemNoise(c: ConnectionItem): boolean {
 
   if (proc.includes("mihomo")) return true;
 
+  if (port === "53" || port === "123" || port === "5353") {
+    return true;
+  }
+
   if (
-    port === "53" ||
-    port === "123" ||
-    port === "5353" ||
-    host === "dns.alidns.com" ||
-    host === "doh.pub" ||
-    host === "dns.google" ||
-    host === "cloudflare-dns.com"
+    (!proc || proc.includes("mihomo")) &&
+    (host === "dns.alidns.com" ||
+      host === "doh.pub" ||
+      host === "dns.google" ||
+      host === "cloudflare-dns.com")
   ) {
     return true;
   }
 
-  if (!proc && isIpLiteral(host)) {
-    return true;
-  }
-
-  if (!proc && !c.rule && !c.rulePayload) {
+  if (!proc && isLocalBroadcastOrMulticast(host)) {
     return true;
   }
 
@@ -176,7 +195,7 @@ function isSystemNoise(c: ConnectionItem): boolean {
 function isRealUserProcess(raw: string): boolean {
   const p = raw.trim();
   if (!p) return false;
-  const lower = p.toLowerCase();
+  const lower = p.toLowerCase().replace(/\.exe$/i, "");
   return (
     !lower.includes("mihomo") &&
     lower !== "kaze" &&
@@ -963,7 +982,7 @@ export function ConnectionsView({
                   type="button"
                   className={`conn-noise-btn ${hideNoise ? "active" : ""}`}
                   onClick={() => setHideNoise((v) => !v)}
-                  title="过滤 Mihomo 内核自身连接、DNS/NTP 系统心跳及无进程名的纯 IP TUN 底层包（绝不隐藏任何代理连接）"
+                  title="仅过滤 Mihomo 内核自身连接、DNS/NTP/mDNS 底层包及局域网广播（不会隐藏任何真实应用连接）"
                 >
                   <Filter size={13} />
                   <span>

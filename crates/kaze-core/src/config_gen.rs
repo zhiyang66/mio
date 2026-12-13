@@ -456,6 +456,21 @@ pub fn is_openwrt_mode() -> bool {
         .unwrap_or(false)
 }
 
+const TUN_EXCLUDE_PRIVATE_CIDRS: &[&str] = &[
+    "127.0.0.0/8",
+    "100.64.0.0/10",
+    "192.168.0.0/16",
+    "10.0.0.0/8",
+    "172.16.0.0/12",
+    "169.254.0.0/16",
+    "224.0.0.0/4",
+    "255.255.255.255/32",
+    "::1/128",
+    "fc00::/7",
+    "fe80::/10",
+    "ff00::/8",
+];
+
 fn build_base_settings(root: &mut Mapping, cfg: &AppConfig, openwrt_mode: bool) {
     let s = &cfg.settings;
     insert(root, "mixed-port", y_u64(s.mixed_port as u64));
@@ -631,21 +646,32 @@ fn build_base_settings(root: &mut Mapping, cfg: &AppConfig, openwrt_mode: bool) 
         insert(
             &mut tun,
             "route-exclude-address",
-            y_seq(vec![
-                y_str("127.0.0.0/8"),
-                y_str("100.64.0.0/10"),
-                y_str("192.168.0.0/16"),
-                y_str("10.0.0.0/8"),
-                y_str("172.16.0.0/12"),
-                y_str("169.254.0.0/16"),
-                y_str("224.0.0.0/4"),
-                y_str("255.255.255.255/32"),
-                y_str("::1/128"),
-                y_str("fc00::/7"),
-                y_str("fe80::/10"),
-                y_str("ff00::/8"),
-            ]),
+            y_seq(
+                TUN_EXCLUDE_PRIVATE_CIDRS
+                    .iter()
+                    .map(|cidr| y_str(cidr))
+                    .collect(),
+            ),
         );
+    } else {
+        // On Windows, strict-route prevents IPv6 physical-NIC bypass and SMHNR DNS race leaks
+        // that otherwise let dual-stack apps escape kaze-tun completely.
+        // Always pair strict-route with private/LAN/WSL2/Tailscale/AirDrop route exclusions so
+        // local networks & virtual adapters stay reachable while Fake-IP (198.18.0.0/16) and
+        // public internet traffic remain strictly captured by TUN.
+        insert(&mut tun, "strict-route", y_bool(s.tun_strict_route));
+        if s.tun_strict_route {
+            insert(
+                &mut tun,
+                "route-exclude-address",
+                y_seq(
+                    TUN_EXCLUDE_PRIVATE_CIDRS
+                        .iter()
+                        .map(|cidr| y_str(cidr))
+                        .collect(),
+                ),
+            );
+        }
     }
     insert(
         &mut tun,
@@ -654,7 +680,8 @@ fn build_base_settings(root: &mut Mapping, cfg: &AppConfig, openwrt_mode: bool) 
     );
     insert(root, "tun", Value::Mapping(tun));
 
-    // Sniffer: extract domains from TLS/HTTP/QUIC so domain rules & AI/Streaming work reliably
+    // Sniffer: extract domains from TLS/HTTP/QUIC (including raw-IP / DoH-cached TUN traffic)
+    // so domain rules & AI/Streaming work reliably and ConnectionsView shows real domains.
     let mut sniff_http = Mapping::new();
     insert(
         &mut sniff_http,
@@ -672,6 +699,9 @@ fn build_base_settings(root: &mut Mapping, cfg: &AppConfig, openwrt_mode: bool) 
     insert(&mut sniff, "QUIC", Value::Mapping(sniff_quic));
     let mut sniffer = Mapping::new();
     insert(&mut sniffer, "enable", y_bool(s.enable_sniffer));
+    insert(&mut sniffer, "force-dns-mapping", y_bool(true));
+    insert(&mut sniffer, "parse-pure-ip", y_bool(true));
+    insert(&mut sniffer, "override-destination", y_bool(true));
     insert(&mut sniffer, "sniff", Value::Mapping(sniff));
     insert(
         &mut sniffer,
@@ -2583,6 +2613,89 @@ rules:
         assert!(
             check.status.success(),
             "chain + probe listener mihomo -t failed:\n{}\n{}",
+            String::from_utf8_lossy(&check.stdout),
+            String::from_utf8_lossy(&check.stderr)
+        );
+    }
+
+    #[test]
+    fn desktop_tun_strict_route_and_sniffer_pass_mihomo_validation() {
+        let tmp = std::env::temp_dir().join(format!("kaze-tun-strict-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&tmp).unwrap();
+
+        let mut cfg = AppConfig::default();
+        cfg.settings.enable_tun = true;
+        cfg.settings.tun_strict_route = true;
+        cfg.settings.enable_sniffer = true;
+
+        let desktop_yaml = generate_mihomo_yaml_with_mode(&cfg, &tmp, false).unwrap();
+        let desktop_doc: Value = serde_yaml::from_str(&desktop_yaml).unwrap();
+        let tun = desktop_doc
+            .get(&y_str("tun"))
+            .and_then(|v| v.as_mapping())
+            .expect("tun section missing");
+        assert_eq!(tun.get(&y_str("strict-route")), Some(&y_bool(true)));
+        let excludes = tun
+            .get(&y_str("route-exclude-address"))
+            .and_then(|v| v.as_sequence())
+            .expect("desktop strict-route should emit route-exclude-address");
+        assert!(excludes.contains(&y_str("192.168.0.0/16")));
+        assert!(excludes.contains(&y_str("172.16.0.0/12")));
+        assert!(excludes.contains(&y_str("100.64.0.0/10")));
+        assert!(excludes.contains(&y_str("fe80::/10")));
+        assert!(!excludes.contains(&y_str("198.18.0.0/16")));
+
+        let mut non_strict_cfg = cfg.clone();
+        non_strict_cfg.settings.tun_strict_route = false;
+        let non_strict_yaml = generate_mihomo_yaml_with_mode(&non_strict_cfg, &tmp, false).unwrap();
+        let non_strict_doc: Value = serde_yaml::from_str(&non_strict_yaml).unwrap();
+        let non_strict_tun = non_strict_doc
+            .get(&y_str("tun"))
+            .and_then(|v| v.as_mapping())
+            .expect("non-strict tun missing");
+        assert_eq!(
+            non_strict_tun.get(&y_str("strict-route")),
+            Some(&y_bool(false))
+        );
+        assert!(non_strict_tun.get(&y_str("route-exclude-address")).is_none());
+
+        let sniffer = desktop_doc
+            .get(&y_str("sniffer"))
+            .and_then(|v| v.as_mapping())
+            .expect("sniffer section missing");
+        assert_eq!(sniffer.get(&y_str("enable")), Some(&y_bool(true)));
+        assert_eq!(sniffer.get(&y_str("force-dns-mapping")), Some(&y_bool(true)));
+        assert_eq!(sniffer.get(&y_str("parse-pure-ip")), Some(&y_bool(true)));
+        assert_eq!(
+            sniffer.get(&y_str("override-destination")),
+            Some(&y_bool(true))
+        );
+
+        // OpenWrt must still force strict-route: false even if setting is true
+        let openwrt_yaml = generate_mihomo_yaml_with_mode(&cfg, &tmp, true).unwrap();
+        let openwrt_doc: Value = serde_yaml::from_str(&openwrt_yaml).unwrap();
+        let owrt_tun = openwrt_doc
+            .get(&y_str("tun"))
+            .and_then(|v| v.as_mapping())
+            .expect("openwrt tun missing");
+        assert_eq!(owrt_tun.get(&y_str("strict-route")), Some(&y_bool(false)));
+
+        let bin = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../src-tauri/binaries")
+            .join(crate::mihomo::MihomoManager::target_sidecar_name());
+        let cfg_path = tmp.join("tun-strict.yaml");
+        fs::write(&cfg_path, &desktop_yaml).unwrap();
+        let check = Command::new(&bin)
+            .args(["-t", "-d"])
+            .arg(&tmp)
+            .arg("-f")
+            .arg(&cfg_path)
+            .output()
+            .expect("mihomo -t failed");
+        let _ = fs::remove_dir_all(&tmp);
+        assert!(
+            check.status.success(),
+            "desktop strict-route + sniffer mihomo -t failed:\n{}\n{}",
             String::from_utf8_lossy(&check.stdout),
             String::from_utf8_lossy(&check.stderr)
         );

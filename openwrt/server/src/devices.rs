@@ -950,6 +950,7 @@ IP address       HW type     Flags       HW address            Mask     Device
                     upload: 100,
                     download: 5000,
                     start: String::new(),
+                    closed_at: None,
                 },
                 ConnectionItem {
                     id: "c2".into(),
@@ -966,6 +967,7 @@ IP address       HW type     Flags       HW address            Mask     Device
                     upload: 200,
                     download: 300,
                     start: String::new(),
+                    closed_at: None,
                 },
             ],
             ..Default::default()

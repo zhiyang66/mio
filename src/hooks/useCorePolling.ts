@@ -79,7 +79,7 @@ export function useCorePolling({
   const hasBinary = Boolean(state?.core.binaryPath);
   const needsTraffic = tab === "home" || tab === "connections";
   const connPollMs =
-    tab === "connections" ? 2000 : tab === "home" ? 4000 : 10000;
+    tab === "connections" ? 1000 : tab === "home" ? 4000 : 8000;
 
   const seedPreviewTraffic = useCallback(() => {
     setDownHistory(PREVIEW_SEED_DOWN);
@@ -103,15 +103,16 @@ export function useCorePolling({
       for (const [id, oldItem] of prevConnsRef.current.entries()) {
         if (!nextIds.has(id)) newlyClosed.push({ ...oldItem, closedAt: nowMs });
       }
-      if (newlyClosed.length > 0) {
+      const backendClosed = next.closedConnections ?? [];
+      if (backendClosed.length > 0 || newlyClosed.length > 0) {
         setClosedHistory((prev) => {
           const seen = new Set<string>();
           const merged: ClosedConnectionItem[] = [];
-          for (const item of [...newlyClosed, ...prev]) {
+          for (const item of [...backendClosed, ...newlyClosed, ...prev]) {
             if (seen.has(item.id)) continue;
             seen.add(item.id);
             merged.push(item);
-            if (merged.length >= 80) break;
+            if (merged.length >= 300) break;
           }
           return merged;
         });

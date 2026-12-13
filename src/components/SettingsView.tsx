@@ -414,6 +414,8 @@ export function SettingsView({
   };
 
   const enableSniffer = settings.enableSniffer ?? true;
+  const tunStrictRoute =
+    settings.tunStrictRoute ?? core.tunPermission.platform === "windows";
   const tcpConcurrent = settings.tcpConcurrent ?? true;
   const unifiedDelay = settings.unifiedDelay ?? true;
   const hasAnyUpdate = Boolean(appUpdate?.hasUpdate || coreUpdate?.hasUpdate);
@@ -924,6 +926,48 @@ export function SettingsView({
                   />
                 </div>
               </div>
+
+              {!isOpenWrt && (
+                <div
+                  className="setting-row clickable-row"
+                  onClick={() =>
+                    onUpdateSettings({
+                      ...settings,
+                      tunStrictRoute: !tunStrictRoute,
+                    })
+                  }
+                >
+                  <div className="setting-info">
+                    <div className="setting-title">
+                      <span>严格路由 (Strict Route)</span>
+                      <HelpTip
+                        title="严格路由 (Strict Route)"
+                        summary="强制公网流量与 DNS 解析经由 TUN 虚拟网卡，阻止物理网卡 IPv6 逃逸或系统多网卡 DNS 抢答，并已自动排除局域网/WSL2/Docker/Tailscale/AirDrop 私有网段。"
+                        scenario="Windows 开启 TUN 时强烈建议保持开启；若遇特殊内网 NAS/RDP、WSL2 NAT、公司 VPN、VirtualBox 或 macOS AirDrop/局域网共享异常，关闭此项即可恢复。"
+                        recommend="Windows 推荐开启；Linux / macOS 按需开启"
+                      />
+                    </div>
+                    <div className="setting-desc">
+                      防物理网卡 IPv6/DNS 逃逸（已自动排除常见内网/WSL2/AirDrop 网段；内网或 VPN 异常时关闭此项）
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={tunStrictRoute}
+                    className="switch"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onUpdateSettings({
+                        ...settings,
+                        tunStrictRoute: !tunStrictRoute,
+                      });
+                    }}
+                  >
+                    <span className="switch-thumb" />
+                  </button>
+                </div>
+              )}
 
               <div className="setting-row">
                 <div className="setting-info">

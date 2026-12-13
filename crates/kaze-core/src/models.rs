@@ -12,6 +12,9 @@ fn default_log_level() -> String {
 fn default_tun_stack() -> String {
     "mixed".to_string()
 }
+fn default_tun_strict_route() -> bool {
+    cfg!(target_os = "windows")
+}
 fn default_update_check_interval_mins() -> u64 {
     60
 }
@@ -60,6 +63,8 @@ pub struct AppSettings {
     pub log_level: String,
     #[serde(default = "default_tun_stack")]
     pub tun_stack: String,
+    #[serde(default = "default_tun_strict_route")]
+    pub tun_strict_route: bool,
     #[serde(default = "default_true")]
     pub dns_fake_ip: bool,
     #[serde(default = "default_true")]
@@ -112,6 +117,7 @@ impl Default for AppSettings {
             active_single_sub_id: None,
             log_level: "info".to_string(),
             tun_stack: "mixed".to_string(),
+            tun_strict_route: default_tun_strict_route(),
             dns_fake_ip: true,
             enable_sniffer: true,
             tcp_concurrent: true,
@@ -982,6 +988,8 @@ pub struct ConnectionItem {
     pub upload: u64,
     pub download: u64,
     pub start: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub closed_at: Option<i64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -991,6 +999,8 @@ pub struct ConnectionsSnapshot {
     pub upload_total: u64,
     pub memory: u64,
     pub connections: Vec<ConnectionItem>,
+    #[serde(default)]
+    pub closed_connections: Vec<ConnectionItem>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

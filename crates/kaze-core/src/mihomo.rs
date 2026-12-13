@@ -5,7 +5,7 @@ use crate::models::{
 };
 use crate::{store, sub_fetch};
 use anyhow::{anyhow, Context, Result};
-use chrono::Local;
+use chrono::{Local, Utc};
 use reqwest::Client;
 use serde_json::Value;
 use std::collections::{HashMap, VecDeque};
@@ -18,6 +18,179 @@ use tokio::process::{Child, Command};
 use tokio::sync::Mutex;
 
 const MAX_LOGS: usize = 500;
+const MAX_CLOSED_CONNECTIONS: usize = 300;
+
+#[derive(Default)]
+struct ConnectionTracker {
+    prev_active: HashMap<String, ConnectionItem>,
+    closed: VecDeque<ConnectionItem>,
+}
+
+impl ConnectionTracker {
+    fn ingest(&mut self, active: &[ConnectionItem], now_ms: i64) {
+        let mut next_active = HashMap::with_capacity(active.len());
+        for item in active {
+            next_active.insert(item.id.clone(), item.clone());
+        }
+        let mut newly_closed: Vec<ConnectionItem> = Vec::new();
+        for (id, mut old) in self.prev_active.drain() {
+            if !next_active.contains_key(&id) {
+                old.closed_at = Some(now_ms);
+                newly_closed.push(old);
+            }
+        }
+        // Preserve newest-started closed items at the front of the ring buffer
+        newly_closed.sort_by(|a, b| b.start.cmp(&a.start));
+        for item in newly_closed.into_iter().rev() {
+            if let Some(pos) = self.closed.iter().position(|c| c.id == item.id) {
+                self.closed.remove(pos);
+            }
+            self.closed.push_front(item);
+            while self.closed.len() > MAX_CLOSED_CONNECTIONS {
+                self.closed.pop_back();
+            }
+        }
+        self.prev_active = next_active;
+    }
+
+    fn snapshot_closed(&self) -> Vec<ConnectionItem> {
+        self.closed.iter().cloned().collect()
+    }
+
+    fn flush_active_as_closed(&mut self, now_ms: i64) {
+        self.ingest(&[], now_ms);
+    }
+}
+
+fn parse_connections_payload(val: &Value) -> (u64, u64, u64, Vec<ConnectionItem>) {
+    let download_total = val
+        .get("downloadTotal")
+        .and_then(|v| v.as_u64())
+        .unwrap_or(0);
+    let upload_total = val
+        .get("uploadTotal")
+        .and_then(|v| v.as_u64())
+        .unwrap_or(0);
+    let raw_memory = val.get("memory").and_then(|v| v.as_u64()).unwrap_or(0);
+
+    let mut connections = Vec::new();
+    if let Some(arr) = val.get("connections").and_then(|v| v.as_array()) {
+        for item in arr {
+            let id = item
+                .get("id")
+                .and_then(|v| v.as_str())
+                .unwrap_or_default()
+                .to_string();
+            let meta = item.get("metadata");
+            let host = meta
+                .and_then(|m| m.get("host"))
+                .and_then(|v| v.as_str())
+                .filter(|s| !s.is_empty())
+                .or_else(|| {
+                    meta.and_then(|m| m.get("sniffHost"))
+                        .and_then(|v| v.as_str())
+                        .filter(|s| !s.is_empty())
+                })
+                .or_else(|| {
+                    meta.and_then(|m| m.get("destinationIP"))
+                        .and_then(|v| v.as_str())
+                        .filter(|s| !s.is_empty())
+                })
+                .unwrap_or("-")
+                .to_string();
+            let dst_port = meta
+                .and_then(|m| m.get("destinationPort"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
+            let source_ip = meta
+                .and_then(|m| m.get("sourceIP"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
+            let network = meta
+                .and_then(|m| m.get("network"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("tcp")
+                .to_uppercase();
+            let conn_type = meta
+                .and_then(|m| m.get("type"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
+            let process_path = meta
+                .and_then(|m| m.get("processPath"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
+            let raw_process = meta
+                .and_then(|m| m.get("process"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .trim();
+            let process = if !raw_process.is_empty() {
+                raw_process.to_string()
+            } else {
+                process_path
+                    .rsplit(['\\', '/'])
+                    .next()
+                    .map(|s| s.trim())
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or("")
+                    .to_string()
+            };
+            let rule = item
+                .get("rule")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
+            let rule_payload = item
+                .get("rulePayload")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
+            let chains = item
+                .get("chains")
+                .and_then(|v| v.as_array())
+                .map(|a| {
+                    a.iter()
+                        .filter_map(|x| x.as_str().map(|s| s.to_string()))
+                        .rev()
+                        .collect::<Vec<_>>()
+                })
+                .unwrap_or_default();
+            let upload = item.get("upload").and_then(|v| v.as_u64()).unwrap_or(0);
+            let download = item.get("download").and_then(|v| v.as_u64()).unwrap_or(0);
+            let start = item
+                .get("start")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
+
+            connections.push(ConnectionItem {
+                id,
+                host,
+                dst_port,
+                source_ip,
+                network,
+                conn_type,
+                process,
+                process_path,
+                rule,
+                rule_payload,
+                chains,
+                upload,
+                download,
+                start,
+                closed_at: None,
+            });
+        }
+    }
+
+    // Most recent connections first
+    connections.sort_by(|a, b| b.start.cmp(&a.start));
+    (download_total, upload_total, raw_memory, connections)
+}
 
 pub struct MihomoManager {
     child: Arc<Mutex<Option<Child>>>,
@@ -29,7 +202,20 @@ pub struct MihomoManager {
     version: Arc<Mutex<Option<String>>>,
     started_at: Arc<Mutex<Option<i64>>>,
     node_providers: Arc<Mutex<HashMap<String, String>>>,
+    active_ctrl: Arc<Mutex<Option<(String, String, bool)>>>,
+    conn_tracker: Arc<Mutex<ConnectionTracker>>,
+    tracker_task: std::sync::Mutex<Option<tokio::task::JoinHandle<()>>>,
     http: Client,
+}
+
+impl Drop for MihomoManager {
+    fn drop(&mut self) {
+        if let Ok(mut guard) = self.tracker_task.lock() {
+            if let Some(handle) = guard.take() {
+                handle.abort();
+            }
+        }
+    }
 }
 
 impl MihomoManager {
@@ -49,6 +235,9 @@ impl MihomoManager {
             version: Arc::new(Mutex::new(None)),
             started_at: Arc::new(Mutex::new(None)),
             node_providers: Arc::new(Mutex::new(HashMap::new())),
+            active_ctrl: Arc::new(Mutex::new(None)),
+            conn_tracker: Arc::new(Mutex::new(ConnectionTracker::default())),
+            tracker_task: std::sync::Mutex::new(None),
             http,
         }
     }
@@ -184,14 +373,22 @@ impl MihomoManager {
     }
 
     pub async fn is_running(&self) -> (bool, Option<u32>) {
-        let mut guard = self.child.lock().await;
-        if let Some(ref mut ch) = *guard {
-            match ch.try_wait() {
-                Ok(None) => return (true, ch.id()),
-                Ok(Some(_)) | Err(_) => {
-                    *guard = None;
+        let mut exited_unexpectedly = false;
+        {
+            let mut guard = self.child.lock().await;
+            if let Some(ref mut ch) = *guard {
+                match ch.try_wait() {
+                    Ok(None) => return (true, ch.id()),
+                    Ok(Some(_)) | Err(_) => {
+                        *guard = None;
+                        exited_unexpectedly = true;
+                    }
                 }
             }
+        }
+        if exited_unexpectedly {
+            self.stop_connection_tracker().await;
+            *self.active_ctrl.lock().await = None;
         }
         (false, None)
     }
@@ -392,6 +589,14 @@ impl MihomoManager {
             if let Ok(ver) = self.fetch_version(cfg).await {
                 *self.version.lock().await = Some(ver.clone());
                 *self.started_at.lock().await = Some(Local::now().timestamp());
+                let base_url = Self::base_url(cfg);
+                let auth_header = Self::auth_header(cfg);
+                *self.active_ctrl.lock().await = Some((
+                    base_url.clone(),
+                    auth_header.clone(),
+                    cfg.settings.enable_tun,
+                ));
+                self.start_connection_tracker(base_url, auth_header).await;
                 self.push_log("info", format!("Mihomo 就绪 ({})", ver))
                     .await;
                 return Ok(());
@@ -405,14 +610,107 @@ impl MihomoManager {
         Err(anyhow!(msg))
     }
 
+    fn abort_tracker_task(&self) {
+        if let Ok(mut guard) = self.tracker_task.lock() {
+            if let Some(prev) = guard.take() {
+                prev.abort();
+            }
+        }
+    }
+
+    async fn start_connection_tracker(&self, base_url: String, auth_header: String) {
+        self.abort_tracker_task();
+        // Skip background tracker on OpenWrt routers to preserve minimal RAM/CPU footprint
+        if is_openwrt_runtime() {
+            return;
+        }
+        let http = self.http.clone();
+        let tracker = self.conn_tracker.clone();
+        let weak_child = Arc::downgrade(&self.child);
+        let url = format!("{}/connections", base_url);
+        let handle = tokio::spawn(async move {
+            let mut consecutive_errors: u32 = 0;
+            loop {
+                let delay_ms = if consecutive_errors >= 6 { 1500 } else { 500 };
+                tokio::time::sleep(Duration::from_millis(delay_ms)).await;
+                let Some(child_arc) = weak_child.upgrade() else {
+                    break;
+                };
+                let alive = {
+                    let mut guard = child_arc.lock().await;
+                    match guard.as_mut() {
+                        Some(ch) => matches!(ch.try_wait(), Ok(None)),
+                        None => false,
+                    }
+                };
+                if !alive {
+                    tracker
+                        .lock()
+                        .await
+                        .flush_active_as_closed(Utc::now().timestamp_millis());
+                    break;
+                }
+                let res = http
+                    .get(&url)
+                    .header("Authorization", &auth_header)
+                    .timeout(Duration::from_secs(2))
+                    .send()
+                    .await;
+                match res {
+                    Ok(resp) if resp.status().is_success() => {
+                        if let Ok(val) = resp.json::<Value>().await {
+                            consecutive_errors = 0;
+                            let (_, _, _, conns) = parse_connections_payload(&val);
+                            let now_ms = Utc::now().timestamp_millis();
+                            tracker.lock().await.ingest(&conns, now_ms);
+                        } else {
+                            consecutive_errors = consecutive_errors.saturating_add(1);
+                        }
+                    }
+                    _ => {
+                        consecutive_errors = consecutive_errors.saturating_add(1);
+                    }
+                }
+            }
+        });
+        if let Ok(mut guard) = self.tracker_task.lock() {
+            *guard = Some(handle);
+        }
+    }
+
+    async fn stop_connection_tracker(&self) {
+        self.abort_tracker_task();
+        self.conn_tracker
+            .lock()
+            .await
+            .flush_active_as_closed(Utc::now().timestamp_millis());
+    }
+
     pub async fn stop(&self) -> Result<()> {
         let _guard = self.lifecycle_lock.lock().await;
         self.stop_unlocked().await
     }
 
     async fn stop_unlocked(&self) -> Result<()> {
+        self.stop_connection_tracker().await;
+        let ctrl_info = self.active_ctrl.lock().await.take();
         let maybe_child = self.child.lock().await.take();
         if let Some(mut ch) = maybe_child {
+            // Gracefully tear down TUN (Wintun / WFP strict-route / utunN / DNS) via controller API
+            // BEFORE terminating the process — critical on Windows where TerminateProcess skips Go defers.
+            if let Some((base_url, auth_header, true)) = ctrl_info {
+                let patch_url = format!("{}/configs", base_url);
+                let _ = self
+                    .http
+                    .patch(&patch_url)
+                    .header("Authorization", auth_header)
+                    .timeout(Duration::from_millis(1500))
+                    .json(&serde_json::json!({ "tun": { "enable": false } }))
+                    .send()
+                    .await;
+                tokio::time::sleep(Duration::from_millis(80)).await;
+            }
+
             #[cfg(unix)]
             let pid = ch.id();
             let pid_file = store::runtime_dir().join("mihomo.pid");
@@ -505,6 +803,11 @@ impl MihomoManager {
             return Err(anyhow!("热重载失败: {}", txt));
         }
 
+        *self.active_ctrl.lock().await = Some((
+            Self::base_url(cfg),
+            Self::auth_header(cfg),
+            cfg.settings.enable_tun,
+        ));
         self.push_log("info", "配置已热重载生效").await;
         Ok(())
     }
@@ -1518,7 +1821,11 @@ impl MihomoManager {
     pub async fn get_connections(&self, cfg: &AppConfig) -> Result<ConnectionsSnapshot> {
         let (running, pid) = self.is_running().await;
         if !running {
-            return Ok(ConnectionsSnapshot::default());
+            let closed_connections = self.conn_tracker.lock().await.snapshot_closed();
+            return Ok(ConnectionsSnapshot {
+                closed_connections,
+                ..ConnectionsSnapshot::default()
+            });
         }
         let url = format!("{}/connections", Self::base_url(cfg));
         let val: Value = self
@@ -1531,15 +1838,8 @@ impl MihomoManager {
             .json()
             .await?;
 
-        let download_total = val
-            .get("downloadTotal")
-            .and_then(|v| v.as_u64())
-            .unwrap_or(0);
-        let upload_total = val
-            .get("uploadTotal")
-            .and_then(|v| v.as_u64())
-            .unwrap_or(0);
-        let raw_memory = val.get("memory").and_then(|v| v.as_u64()).unwrap_or(0);
+        let (download_total, upload_total, raw_memory, connections) =
+            parse_connections_payload(&val);
         let memory = if raw_memory > 0 {
             raw_memory
         } else if let Some(p) = pid {
@@ -1552,110 +1852,21 @@ impl MihomoManager {
             0
         };
 
-        let mut connections = Vec::new();
-        if let Some(arr) = val.get("connections").and_then(|v| v.as_array()) {
-            for item in arr {
-                let id = item
-                    .get("id")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or_default()
-                    .to_string();
-                let meta = item.get("metadata");
-                let host = meta
-                    .and_then(|m| m.get("host"))
-                    .and_then(|v| v.as_str())
-                    .filter(|s| !s.is_empty())
-                    .or_else(|| {
-                        meta.and_then(|m| m.get("destinationIP"))
-                            .and_then(|v| v.as_str())
-                    })
-                    .unwrap_or("-")
-                    .to_string();
-                let dst_port = meta
-                    .and_then(|m| m.get("destinationPort"))
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("")
-                    .to_string();
-                let source_ip = meta
-                    .and_then(|m| m.get("sourceIP"))
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("")
-                    .to_string();
-                let network = meta
-                    .and_then(|m| m.get("network"))
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("tcp")
-                    .to_uppercase();
-                let conn_type = meta
-                    .and_then(|m| m.get("type"))
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("")
-                    .to_string();
-                let process = meta
-                    .and_then(|m| m.get("process"))
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("")
-                    .to_string();
-                let process_path = meta
-                    .and_then(|m| m.get("processPath"))
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("")
-                    .to_string();
-                let rule = item
-                    .get("rule")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("")
-                    .to_string();
-                let rule_payload = item
-                    .get("rulePayload")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("")
-                    .to_string();
-                let chains = item
-                    .get("chains")
-                    .and_then(|v| v.as_array())
-                    .map(|a| {
-                        a.iter()
-                            .filter_map(|x| x.as_str().map(|s| s.to_string()))
-                            .rev()
-                            .collect::<Vec<_>>()
-                    })
-                    .unwrap_or_default();
-                let upload = item.get("upload").and_then(|v| v.as_u64()).unwrap_or(0);
-                let download = item.get("download").and_then(|v| v.as_u64()).unwrap_or(0);
-                let start = item
-                    .get("start")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("")
-                    .to_string();
-
-                connections.push(ConnectionItem {
-                    id,
-                    host,
-                    dst_port,
-                    source_ip,
-                    network,
-                    conn_type,
-                    process,
-                    process_path,
-                    rule,
-                    rule_payload,
-                    chains,
-                    upload,
-                    download,
-                    start,
-                });
-            }
-        }
-
-        // Most recent connections first
-        connections.sort_by(|a, b| b.start.cmp(&a.start));
+        let closed_connections = if is_openwrt_runtime() {
+            Vec::new()
+        } else {
+            let now_ms = Utc::now().timestamp_millis();
+            let mut tracker = self.conn_tracker.lock().await;
+            tracker.ingest(&connections, now_ms);
+            tracker.snapshot_closed()
+        };
 
         Ok(ConnectionsSnapshot {
             download_total,
             upload_total,
             memory,
             connections,
+            closed_connections,
         })
     }
 
@@ -2067,22 +2278,67 @@ fn read_process_rss_bytes(pid: u32) -> Option<u64> {
 
     #[cfg(target_os = "windows")]
     {
-        use std::os::windows::process::CommandExt;
-        const CREATE_NO_WINDOW: u32 = 0x08000000;
-        let out = std::process::Command::new("tasklist")
-            .args(["/FI", &format!("PID eq {}", pid), "/FO", "CSV", "/NH"])
-            .creation_flags(CREATE_NO_WINDOW)
-            .output()
-            .ok()?;
-        if !out.status.success() {
+        const PROCESS_QUERY_LIMITED_INFORMATION: u32 = 0x1000;
+        const INVALID_HANDLE_VALUE: isize = -1;
+
+        #[repr(C)]
+        #[allow(dead_code)]
+        struct ProcessMemoryCounters {
+            cb: u32,
+            page_fault_count: u32,
+            peak_working_set_size: usize,
+            working_set_size: usize,
+            quota_peak_paged_pool_usage: usize,
+            quota_paged_pool_usage: usize,
+            quota_peak_non_paged_pool_usage: usize,
+            quota_non_paged_pool_usage: usize,
+            pagefile_usage: usize,
+            peak_pagefile_usage: usize,
+        }
+
+        #[link(name = "kernel32")]
+        extern "system" {
+            fn OpenProcess(dw_desired_access: u32, b_inherit_handle: i32, dw_process_id: u32)
+                -> isize;
+            fn K32GetProcessMemoryInfo(
+                process: isize,
+                ppsmem_counters: *mut ProcessMemoryCounters,
+                cb: u32,
+            ) -> i32;
+            fn CloseHandle(h_object: isize) -> i32;
+        }
+
+        let handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+        if handle == 0 || handle == INVALID_HANDLE_VALUE {
             return None;
         }
-        let line = String::from_utf8_lossy(&out.stdout);
-        // Last quoted CSV column is memory like "42,312 K" (split by "," so thousands commas stay intact)
-        let mem_col = line.trim().rsplit("\",\"").next()?;
-        let digits: String = mem_col.chars().filter(|c| c.is_ascii_digit()).collect();
-        let kb: u64 = digits.parse().ok()?;
-        Some(kb * 1024)
+        let mut mem = ProcessMemoryCounters {
+            cb: std::mem::size_of::<ProcessMemoryCounters>() as u32,
+            page_fault_count: 0,
+            peak_working_set_size: 0,
+            working_set_size: 0,
+            quota_peak_paged_pool_usage: 0,
+            quota_paged_pool_usage: 0,
+            quota_peak_non_paged_pool_usage: 0,
+            quota_non_paged_pool_usage: 0,
+            pagefile_usage: 0,
+            peak_pagefile_usage: 0,
+        };
+        let ok = unsafe {
+            K32GetProcessMemoryInfo(
+                handle,
+                &mut mem,
+                std::mem::size_of::<ProcessMemoryCounters>() as u32,
+            )
+        };
+        unsafe {
+            CloseHandle(handle);
+        }
+        if ok != 0 && mem.working_set_size > 0 {
+            Some(mem.working_set_size as u64)
+        } else {
+            None
+        }
     }
 
     #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
@@ -2140,6 +2396,62 @@ mod tests {
         assert_eq!(openwrt_go_mem_limits(512 * 1024), ("128MiB".into(), "50".into()));
         assert_eq!(openwrt_go_mem_limits(1024 * 1024), ("256MiB".into(), "50".into()));
         assert_eq!(openwrt_go_mem_limits(4096 * 1024), ("384MiB".into(), "75".into()));
+    }
+
+    #[test]
+    fn connection_tracker_captures_closed_ring_buffer_and_enforces_cap() {
+        let make_conn = |id: &str, start: &str| ConnectionItem {
+            id: id.to_string(),
+            host: format!("{}.example.com", id),
+            dst_port: "443".into(),
+            source_ip: "127.0.0.1".into(),
+            network: "TCP".into(),
+            conn_type: "Tun".into(),
+            process: "chrome.exe".into(),
+            process_path: r"C:\Program Files\Google\Chrome\Application\chrome.exe".into(),
+            rule: "MATCH".into(),
+            rule_payload: String::new(),
+            chains: vec!["Proxy".into()],
+            upload: 100,
+            download: 200,
+            start: start.to_string(),
+            closed_at: None,
+        };
+
+        let mut tracker = ConnectionTracker::default();
+        tracker.ingest(
+            &[
+                make_conn("c1", "2026-12-13T10:00:01Z"),
+                make_conn("c2", "2026-12-13T10:00:02Z"),
+                make_conn("c3", "2026-12-13T10:00:03Z"),
+            ],
+            1_000,
+        );
+        assert!(tracker.snapshot_closed().is_empty());
+
+        // c1 and c3 disappear while window is hidden; c2 stays active
+        tracker.ingest(&[make_conn("c2", "2026-12-13T10:00:02Z")], 2_000);
+        let closed = tracker.snapshot_closed();
+        assert_eq!(closed.len(), 2);
+        assert_eq!(closed[0].id, "c3");
+        assert_eq!(closed[0].closed_at, Some(2_000));
+        assert_eq!(closed[1].id, "c1");
+        assert_eq!(closed[1].closed_at, Some(2_000));
+
+        // Flush remaining active connection on stop
+        tracker.flush_active_as_closed(3_000);
+        let closed_after_stop = tracker.snapshot_closed();
+        assert_eq!(closed_after_stop.len(), 3);
+        assert_eq!(closed_after_stop[0].id, "c2");
+        assert_eq!(closed_after_stop[0].closed_at, Some(3_000));
+
+        // Enforce strict ring buffer cap (MAX_CLOSED_CONNECTIONS = 300)
+        let batch: Vec<ConnectionItem> = (0..320)
+            .map(|i| make_conn(&format!("bulk-{:03}", i), &format!("2026-12-13T10:01:{:02}Z", i % 60)))
+            .collect();
+        tracker.ingest(&batch, 4_000);
+        tracker.ingest(&[], 5_000);
+        assert_eq!(tracker.snapshot_closed().len(), MAX_CLOSED_CONNECTIONS);
     }
 
     #[tokio::test]
@@ -2256,6 +2568,21 @@ mod tests {
 
         let conns = mgr.get_connections(&cfg).await.expect("get_connections failed");
         assert!(conns.connections.is_empty());
+
+        // Verify graceful TUN disable PATCH endpoint accepted by real Mihomo core
+        let patch_resp = mgr
+            .http
+            .patch(format!("{}/configs", MihomoManager::base_url(&cfg)))
+            .header("Authorization", MihomoManager::auth_header(&cfg))
+            .json(&serde_json::json!({ "tun": { "enable": false } }))
+            .send()
+            .await
+            .expect("PATCH /configs tun disable failed");
+        assert!(
+            patch_resp.status().is_success(),
+            "PATCH /configs tun disable returned {}",
+            patch_resp.status()
+        );
 
         mgr.patch_mode(&cfg, "direct").await.expect("patch_mode failed");
         mgr.stop().await.expect("stop failed");

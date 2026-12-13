@@ -46,6 +46,7 @@ export interface AppSettings {
   activeSingleSubId?: string | null;
   logLevel: "info" | "warning" | "error" | "debug";
   tunStack: "mixed" | "system" | "gvisor";
+  tunStrictRoute?: boolean;
   dnsFakeIp: boolean;
   enableSniffer?: boolean;
   tcpConcurrent?: boolean;
@@ -292,6 +293,7 @@ export interface ConnectionItem {
   upload: number;
   download: number;
   start: string;
+  closedAt?: number;
 }
 
 export interface ConnectionsSnapshot {
@@ -299,6 +301,7 @@ export interface ConnectionsSnapshot {
   uploadTotal: number;
   memory: number;
   connections: ConnectionItem[];
+  closedConnections?: ConnectionItem[];
 }
 
 export interface SubscriptionYamlPayload {

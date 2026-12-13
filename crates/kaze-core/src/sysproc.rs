@@ -5,6 +5,7 @@ use std::collections::HashMap;
 struct CanonicalApp {
     key: String,
     name: String,
+    #[allow(dead_code)]
     rule_process_name: String,
 }
 
@@ -91,9 +92,15 @@ fn canonicalize_app(raw_exe_name: &str, exe_path: &str, cmdline: &str) -> Canoni
         || cmd_lower.contains("chatgpt")
     {
         Some(("chatgpt", "ChatGPT"))
-    } else if base_no_ext == "claude" || path_lower.contains("/claude.app/") {
+    } else if base_no_ext == "claude"
+        || path_lower.contains("/claude.app/")
+        || path_lower.contains("/claude/")
+    {
         Some(("claude", "Claude"))
-    } else if base_no_ext == "cursor" || path_lower.contains("/cursor.app/") {
+    } else if base_no_ext == "cursor"
+        || path_lower.contains("/cursor.app/")
+        || path_lower.contains("/cursor/")
+    {
         Some(("cursor", "Cursor"))
     } else if base_no_ext == "code"
         || base_no_ext == "code-insiders"
@@ -116,7 +123,13 @@ fn canonicalize_app(raw_exe_name: &str, exe_path: &str, cmdline: &str) -> Canoni
         || path_lower.contains("weixin")
     {
         Some(("wechat", "微信 (WeChat)"))
-    } else if base_no_ext == "qq" || base_no_ext == "linuxqq" || path_lower.contains("/qq.app/") {
+    } else if base_no_ext == "qq"
+        || base_no_ext == "qqnt"
+        || base_no_ext == "linuxqq"
+        || base_no_ext == "tim"
+        || path_lower.contains("/qq.app/")
+        || path_lower.contains("/tencent/qq")
+    {
         Some(("qq", "QQ"))
     } else if base_no_ext == "dingtalk"
         || base_no_ext == "com.alibabainc.dingtalk"
@@ -172,6 +185,15 @@ fn canonicalize_app(raw_exe_name: &str, exe_path: &str, cmdline: &str) -> Canoni
         Some(("alacritty", "Alacritty 终端"))
     } else if base_no_ext == "wezterm-gui" || base_no_ext == "wezterm" {
         Some(("wezterm", "WezTerm 终端"))
+    } else if base_no_ext == "windowsterminal" || base_no_ext == "wt" {
+        Some(("windows-terminal", "Windows Terminal"))
+    } else if base_no_ext == "wsl" || base_no_ext == "wslhost" {
+        Some(("wsl", "WSL"))
+    } else if base_no_ext == "epicgameslauncher"
+        || base_no_ext == "epicwebhelper"
+        || path_lower.contains("/epic games/")
+    {
+        Some(("epic", "Epic Games"))
     } else if base_no_ext == "cc-switch" {
         Some(("cc-switch", "CC Switch"))
     } else if base_no_ext.starts_with("com.docker.")
@@ -331,16 +353,25 @@ fn is_ignored_plumbing(name_lower: &str, exe_path_lower: &str) -> bool {
             | "tracker-miner-fs-3"
             | "localsearch-3"
             | "tinysparql-3"
-            // Windows OS shell / runtime plumbing
+            // Windows OS kernel / shell / runtime plumbing
+            | "[system process]"
+            | "system"
+            | "system idle process"
+            | "registry"
+            | "memory compression"
+            | "secure system"
             | "explorer"
             | "svchost"
             | "conhost"
+            | "openconsole"
             | "csrss"
             | "lsass"
             | "services"
             | "smss"
             | "wininit"
             | "winlogon"
+            | "userinit"
+            | "logonui"
             | "dwm"
             | "fontdrvhost"
             | "sihost"
@@ -348,6 +379,8 @@ fn is_ignored_plumbing(name_lower: &str, exe_path_lower: &str) -> bool {
             | "runtimebroker"
             | "searchhost"
             | "searchindexer"
+            | "searchprotocolhost"
+            | "searchfilterhost"
             | "ctfmon"
             | "textinputhost"
             | "startmenuexperiencehost"
@@ -356,6 +389,9 @@ fn is_ignored_plumbing(name_lower: &str, exe_path_lower: &str) -> bool {
             | "backgroundtaskhost"
             | "wmiprvse"
             | "msmpeng"
+            | "mpdefendercoreservice"
+            | "nissrv"
+            | "securityhealthservice"
             | "dllhost"
             | "audiodg"
             | "spoolsv"
@@ -366,6 +402,18 @@ fn is_ignored_plumbing(name_lower: &str, exe_path_lower: &str) -> bool {
             | "securityhealthsystray"
             | "lockapp"
             | "systemsettings"
+            | "dashost"
+            | "wlanext"
+            | "wudfhost"
+            | "werfault"
+            | "wermgr"
+            | "sppsvc"
+            | "tiworker"
+            | "trustedinstaller"
+            | "vds"
+            | "vssvc"
+            | "phoneexperiencehost"
+            | "gamebarpresencewriter"
     ) {
         return true;
     }
@@ -704,7 +752,7 @@ fn list_linux_processes() -> Vec<SystemAppProcess> {
             .then_with(|| b.process_count.cmp(&a.process_count))
             .then_with(|| a.name.cmp(&b.name))
     });
-    out.truncate(120);
+    out.truncate(200);
     out
 }
 
@@ -829,8 +877,9 @@ fn list_macos_processes() -> Vec<SystemAppProcess> {
         child_set: HashSet<String>,
     }
 
+    let by_pid: HashMap<u32, &RawMac> = all.iter().map(|p| (p.pid, p)).collect();
     let mut groups: HashMap<String, MacGroupAccum> = HashMap::new();
-    for p in all {
+    for p in &all {
         if let Some(su) = self_uid {
             if p.uid != su {
                 continue;
@@ -849,29 +898,61 @@ fn list_macos_processes() -> Vec<SystemAppProcess> {
             continue;
         }
 
-        // Group by outermost macOS .app bundle name, but preserve real binary basename for Mihomo PROCESS-NAME
-        let bundle_name = extract_macos_app_bundle(&p.comm_path);
-        let group_seed = bundle_name.as_deref().unwrap_or(&p.base_name);
-        let canonical = canonicalize_app(group_seed, &p.comm_path, "");
+        // Group by outermost macOS .app bundle name; if a non-.app helper binary was spawned
+        // directly by a GUI .app (not via a terminal shell), fold it under its parent .app.
+        let mut owner: &RawMac = p;
+        let mut bundle_name = extract_macos_app_bundle(&p.comm_path);
+        if bundle_name.is_none() {
+            let mut cur_ppid = p.ppid;
+            let mut visited: HashSet<u32> = HashSet::from([p.pid]);
+            for _ in 0..16 {
+                if cur_ppid <= 1 || excluded_pids.contains(&cur_ppid) || !visited.insert(cur_ppid) {
+                    break;
+                }
+                let Some(parent) = by_pid.get(&cur_ppid).copied() else {
+                    break;
+                };
+                let p_base_low = parent.base_name.to_ascii_lowercase();
+                if is_session_boundary(&p_base_low) {
+                    break;
+                }
+                if let Some(b) = extract_macos_app_bundle(&parent.comm_path) {
+                    let b_low = b.to_ascii_lowercase();
+                    if matches!(
+                        b_low.as_str(),
+                        "terminal" | "iterm" | "iterm2" | "warp" | "ghostty" | "alacritty" | "kitty" | "wezterm"
+                    ) {
+                        break;
+                    }
+                    owner = parent;
+                    bundle_name = Some(b);
+                }
+                cur_ppid = parent.ppid;
+            }
+        }
+
+        let owner_base_low = owner.base_name.to_ascii_lowercase();
+        let group_seed = bundle_name.as_deref().unwrap_or(&owner.base_name);
+        let canonical = canonicalize_app(group_seed, &owner.comm_path, "");
         if canonical.key.is_empty() {
             continue;
         }
 
-        let is_main_bundle_bin = p
+        let is_main_bundle_bin = owner
             .comm_path
             .find(".app/")
-            .and_then(|idx| p.comm_path[idx..].strip_prefix(".app/Contents/MacOS/"))
+            .and_then(|idx| owner.comm_path[idx..].strip_prefix(".app/Contents/MacOS/"))
             .map(|tail| !tail.contains('/'))
             .unwrap_or(false)
-            && !is_helper_binary_name(&base_low);
+            && !is_helper_binary_name(&owner_base_low);
         let rank_tier: u8 = if is_main_bundle_bin {
             2
-        } else if !is_helper_binary_name(&base_low) {
+        } else if !is_helper_binary_name(&owner_base_low) {
             1
         } else {
             0
         };
-        let rank = (rank_tier, p.rss_bytes);
+        let rank = (rank_tier, owner.rss_bytes);
 
         let entry = groups
             .entry(canonical.key.clone())
@@ -879,8 +960,8 @@ fn list_macos_processes() -> Vec<SystemAppProcess> {
                 item: SystemAppProcess {
                     key: canonical.key,
                     name: canonical.name,
-                    rule_process_name: p.base_name.clone(),
-                    exe_path: p.comm_path.clone(),
+                    rule_process_name: owner.base_name.clone(),
+                    exe_path: owner.comm_path.clone(),
                     process_count: 0,
                     memory_bytes: 0,
                     child_names: Vec::new(),
@@ -893,9 +974,10 @@ fn list_macos_processes() -> Vec<SystemAppProcess> {
         entry.item.memory_bytes = entry.item.memory_bytes.saturating_add(p.rss_bytes);
         if rank > entry.best_rank {
             entry.best_rank = rank;
-            entry.item.rule_process_name = p.base_name.clone();
-            entry.item.exe_path = p.comm_path.clone();
+            entry.item.rule_process_name = owner.base_name.clone();
+            entry.item.exe_path = owner.comm_path.clone();
         }
+        entry.child_set.insert(owner_base_low);
         entry.child_set.insert(base_low);
     }
 
@@ -914,7 +996,7 @@ fn list_macos_processes() -> Vec<SystemAppProcess> {
             .then_with(|| b.process_count.cmp(&a.process_count))
             .then_with(|| a.name.cmp(&b.name))
     });
-    out.truncate(120);
+    out.truncate(200);
     out
 }
 
@@ -930,70 +1012,122 @@ fn extract_macos_app_bundle(path: &str) -> Option<String> {
     }
 }
 
-#[cfg(target_os = "windows")]
-fn list_windows_processes() -> Vec<SystemAppProcess> {
-    use std::collections::HashSet;
-    use std::os::windows::process::CommandExt;
-    use std::process::Command;
+#[cfg(any(target_os = "windows", test))]
+#[derive(Debug, Clone)]
+struct WinRawProcess {
+    pid: u32,
+    ppid: u32,
+    exe_name: String,
+    exe_path: String,
+    working_set_bytes: u64,
+}
 
-    const CREATE_NO_WINDOW: u32 = 0x08000000;
-    let self_pid = std::process::id();
-    let ps_script = format!(
-        r#"
-$ErrorActionPreference = 'SilentlyContinue'
-$sysRoot = [regex]::Escape($env:SystemRoot)
-$skipRe = "^$sysRoot\\(System32|SysWOW64|SystemApps|ImmersiveControlPanel)\\"
-$items = Get-CimInstance Win32_Process | Where-Object {{
-    $_.ProcessId -ne $PID -and $_.ProcessId -ne {self_pid} -and $_.Name -and (
-        -not $_.ExecutablePath -or
-        $_.ExecutablePath -notmatch $skipRe -or
-        $_.Name -match '^(msedge|chrome|firefox|wt|WindowsTerminal)\.exe$'
+#[cfg(any(target_os = "windows", test))]
+fn is_windows_session_boundary(base_lower: &str) -> bool {
+    matches!(
+        base_lower,
+        "explorer"
+            | "services"
+            | "svchost"
+            | "wininit"
+            | "winlogon"
+            | "userinit"
+            | "smss"
+            | "csrss"
+            | "sihost"
+            | "taskhostw"
+            | "runtimebroker"
+            | "applicationframehost"
+            | "conhost"
+            | "openconsole"
+            | "cmd"
+            | "powershell"
+            | "pwsh"
+            | "wt"
+            | "windowsterminal"
     )
-}} |
-  Group-Object {{ if ($_.ExecutablePath) {{ $_.ExecutablePath.ToLowerInvariant() }} else {{ $_.Name.ToLowerInvariant() }} }} |
-  ForEach-Object {{
-    $first = $_.Group | Select-Object -First 1
-    $mem = ($_.Group | Measure-Object -Property WorkingSetSize -Sum).Sum
-    [PSCustomObject]@{{
-      Exe = $first.Name
-      Path = if ($first.ExecutablePath) {{ $first.ExecutablePath }} else {{ '' }}
-      Count = $_.Count
-      Mem = [int64]$mem
-    }}
-  }}
-$json = $items | ConvertTo-Json -Compress
-if ($json) {{
-  $bytes = [System.Text.Encoding]::UTF8.GetBytes($json)
-  [Console]::OpenStandardOutput().Write($bytes, 0, $bytes.Length)
-}}
-"#,
-        self_pid = self_pid
-    );
+}
 
-    let Ok(out) = Command::new("powershell")
-        .args(["-NoProfile", "-NonInteractive", "-Command", &ps_script])
-        .creation_flags(CREATE_NO_WINDOW)
-        .output()
-    else {
-        return Vec::new();
-    };
-    if !out.status.success() {
-        return Vec::new();
+#[cfg(any(target_os = "windows", test))]
+fn is_windows_system32_user_tool(base_lower: &str) -> bool {
+    matches!(
+        base_lower,
+        "cmd"
+            | "powershell"
+            | "pwsh"
+            | "wt"
+            | "windowsterminal"
+            | "wsl"
+            | "wslhost"
+            | "ssh"
+            | "scp"
+            | "sftp"
+            | "curl"
+            | "tar"
+            | "mstsc"
+            | "winget"
+            | "notepad"
+            | "mspaint"
+            | "msedge"
+            | "chrome"
+            | "firefox"
+            | "python"
+            | "python3"
+            | "git"
+            | "node"
+            | "java"
+            | "javaw"
+            | "ftp"
+            | "telnet"
+            | "nslookup"
+    )
+}
+
+#[cfg(any(target_os = "windows", test))]
+fn is_windows_system_dir_plumbing(
+    exe_low: &str,
+    path_low: &str,
+    sys_root_norm_low: &str,
+) -> bool {
+    if is_ignored_plumbing(exe_low, path_low) {
+        return true;
     }
-    let raw = String::from_utf8_lossy(&out.stdout);
-    let cleaned = raw.trim().trim_start_matches('\u{feff}');
-    if cleaned.is_empty() {
-        return Vec::new();
+    let norm_path = path_low.replace('\\', "/");
+    if norm_path.is_empty() || sys_root_norm_low.is_empty() {
+        return false;
     }
-    let parsed: serde_json::Value = match serde_json::from_str(cleaned) {
-        Ok(v) => v,
-        Err(_) => return Vec::new(),
-    };
-    let items: Vec<&serde_json::Value> = match &parsed {
-        serde_json::Value::Array(arr) => arr.iter().collect(),
-        serde_json::Value::Object(_) => vec![&parsed],
-        _ => Vec::new(),
-    };
+    let base = strip_exe_case_insensitive(exe_low);
+    let sys32 = format!("{}/system32/", sys_root_norm_low);
+    let syswow64 = format!("{}/syswow64/", sys_root_norm_low);
+    let winsxs = format!("{}/winsxs/", sys_root_norm_low);
+    let servicing = format!("{}/servicing/", sys_root_norm_low);
+    if norm_path.starts_with(&winsxs) || norm_path.starts_with(&servicing) {
+        return true;
+    }
+    if norm_path.starts_with(&sys32) || norm_path.starts_with(&syswow64) {
+        return !is_windows_system32_user_tool(base);
+    }
+    false
+}
+
+/// Platform-independent Task-Manager aggregation for Windows process snapshots.
+/// Walks `ppid` chains so helper/renderer child processes collapse under their parent
+/// desktop application while keeping standalone CLI/Store/user apps visible.
+#[cfg(any(target_os = "windows", test))]
+fn aggregate_windows_processes(
+    raw_procs: Vec<WinRawProcess>,
+    self_pid: u32,
+    sys_root_raw: &str,
+) -> Vec<SystemAppProcess> {
+    use std::collections::HashSet;
+
+    let sys_root_norm_low = sys_root_raw
+        .trim()
+        .trim_end_matches(['\\', '/'])
+        .replace('\\', "/")
+        .to_ascii_lowercase();
+
+    let by_pid: HashMap<u32, &WinRawProcess> = raw_procs.iter().map(|p| (p.pid, p)).collect();
 
     struct WinGroupAccum {
         item: SystemAppProcess,
@@ -1002,26 +1136,70 @@ if ($json) {{
     }
 
     let mut groups: HashMap<String, WinGroupAccum> = HashMap::new();
-    for item in items {
-        let exe = item.get("Exe").and_then(|v| v.as_str()).unwrap_or("").trim();
-        let path = item.get("Path").and_then(|v| v.as_str()).unwrap_or("").trim();
+
+    for proc in &raw_procs {
+        if proc.pid == 0 || proc.pid == 4 || proc.pid == self_pid {
+            continue;
+        }
+        let exe = proc.exe_name.trim();
         if exe.is_empty() {
             continue;
         }
-        let count = item.get("Count").and_then(|v| v.as_u64()).unwrap_or(1) as usize;
-        let mem = item.get("Mem").and_then(|v| v.as_u64()).unwrap_or(0);
+        let path = proc.exe_path.trim();
         let exe_low = exe.to_ascii_lowercase();
         let path_low = path.to_ascii_lowercase();
-        if is_ignored_plumbing(&exe_low, &path_low) {
+
+        // Walk upward to find outermost non-boundary user desktop ancestor (if any)
+        let mut owner: &WinRawProcess = proc;
+        let mut cur_ppid = proc.ppid;
+        let mut visited: HashSet<u32> = HashSet::from([proc.pid]);
+        for _ in 0..16 {
+            if cur_ppid == 0 || cur_ppid == 4 || !visited.insert(cur_ppid) {
+                break;
+            }
+            let Some(parent) = by_pid.get(&cur_ppid).copied() else {
+                break;
+            };
+            if parent.pid == self_pid {
+                owner = parent;
+                break;
+            }
+            let p_exe_low = parent.exe_name.trim().to_ascii_lowercase();
+            let p_base = strip_exe_case_insensitive(&p_exe_low);
+            let p_path_low = parent.exe_path.trim().to_ascii_lowercase();
+            if p_exe_low.is_empty() || is_windows_session_boundary(p_base) {
+                break;
+            }
+            if !is_windows_system_dir_plumbing(&p_exe_low, &p_path_low, &sys_root_norm_low) {
+                owner = parent;
+            }
+            cur_ppid = parent.ppid;
+        }
+
+        if owner.pid == self_pid {
             continue;
         }
-        let canonical = canonicalize_app(exe, path, "");
+
+        let owner_exe = owner.exe_name.trim();
+        let owner_path = owner.exe_path.trim();
+        let owner_exe_low = owner_exe.to_ascii_lowercase();
+        let owner_path_low = owner_path.to_ascii_lowercase();
+
+        if is_windows_system_dir_plumbing(&owner_exe_low, &owner_path_low, &sys_root_norm_low) {
+            continue;
+        }
+
+        let canonical = canonicalize_app(owner_exe, owner_path, "");
         if canonical.key.is_empty() {
             continue;
         }
 
-        let rank_tier: u8 = if is_helper_binary_name(&exe_low) { 0 } else { 1 };
-        let rank = (rank_tier, mem);
+        let rank_tier: u8 = if is_helper_binary_name(&owner_exe_low) {
+            0
+        } else {
+            1
+        };
+        let rank = (rank_tier, owner.working_set_bytes);
 
         let entry = groups
             .entry(canonical.key.clone())
@@ -1029,8 +1207,8 @@ if ($json) {{
                 item: SystemAppProcess {
                     key: canonical.key,
                     name: canonical.name,
-                    rule_process_name: exe.to_string(),
-                    exe_path: path.to_string(),
+                    rule_process_name: owner_exe.to_string(),
+                    exe_path: owner_path.to_string(),
                     process_count: 0,
                     memory_bytes: 0,
                     child_names: Vec::new(),
@@ -1038,14 +1216,25 @@ if ($json) {{
                 best_rank: rank,
                 child_set: HashSet::new(),
             });
-        entry.item.process_count += count;
-        entry.item.memory_bytes = entry.item.memory_bytes.saturating_add(mem);
+
+        entry.item.process_count += 1;
+        entry.item.memory_bytes = entry
+            .item
+            .memory_bytes
+            .saturating_add(proc.working_set_bytes);
         if rank > entry.best_rank {
             entry.best_rank = rank;
-            entry.item.rule_process_name = exe.to_string();
-            entry.item.exe_path = path.to_string();
+            entry.item.rule_process_name = owner_exe.to_string();
+            if !owner_path.is_empty() {
+                entry.item.exe_path = owner_path.to_string();
+            }
+        } else if entry.item.exe_path.is_empty() && !owner_path.is_empty() {
+            entry.item.exe_path = owner_path.to_string();
         }
-        entry.child_set.insert(exe_low);
+        entry.child_set.insert(owner_exe_low);
+        if !is_windows_system_dir_plumbing(&exe_low, &path_low, &sys_root_norm_low) {
+            entry.child_set.insert(exe_low);
+        }
     }
 
     let mut out: Vec<SystemAppProcess> = groups
@@ -1057,14 +1246,178 @@ if ($json) {{
             g.item
         })
         .collect();
+
     out.sort_by(|a, b| {
         b.memory_bytes
             .cmp(&a.memory_bytes)
             .then_with(|| b.process_count.cmp(&a.process_count))
             .then_with(|| a.name.cmp(&b.name))
     });
-    out.truncate(120);
+    out.truncate(200);
     out
+}
+
+#[cfg(target_os = "windows")]
+fn list_windows_processes() -> Vec<SystemAppProcess> {
+    const TH32CS_SNAPPROCESS: u32 = 0x0000_0002;
+    const PROCESS_QUERY_LIMITED_INFORMATION: u32 = 0x1000;
+    const INVALID_HANDLE_VALUE: isize = -1;
+
+    #[repr(C)]
+    #[allow(dead_code)]
+    struct ProcessEntry32W {
+        dw_size: u32,
+        cnt_usage: u32,
+        th32_process_id: u32,
+        th32_default_heap_id: usize,
+        th32_module_id: u32,
+        cnt_threads: u32,
+        th32_parent_process_id: u32,
+        pc_pri_class_base: i32,
+        dw_flags: u32,
+        sz_exe_file: [u16; 260],
+    }
+
+    #[repr(C)]
+    #[allow(dead_code)]
+    struct ProcessMemoryCounters {
+        cb: u32,
+        page_fault_count: u32,
+        peak_working_set_size: usize,
+        working_set_size: usize,
+        quota_peak_paged_pool_usage: usize,
+        quota_paged_pool_usage: usize,
+        quota_peak_non_paged_pool_usage: usize,
+        quota_non_paged_pool_usage: usize,
+        pagefile_usage: usize,
+        peak_pagefile_usage: usize,
+    }
+
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn CreateToolhelp32Snapshot(dw_flags: u32, th32_process_id: u32) -> isize;
+        fn Process32FirstW(h_snapshot: isize, lppe: *mut ProcessEntry32W) -> i32;
+        fn Process32NextW(h_snapshot: isize, lppe: *mut ProcessEntry32W) -> i32;
+        fn OpenProcess(dw_desired_access: u32, b_inherit_handle: i32, dw_process_id: u32) -> isize;
+        fn QueryFullProcessImageNameW(
+            h_process: isize,
+            dw_flags: u32,
+            lp_exe_name: *mut u16,
+            lpdw_size: *mut u32,
+        ) -> i32;
+        fn K32GetProcessMemoryInfo(
+            process: isize,
+            ppsmem_counters: *mut ProcessMemoryCounters,
+            cb: u32,
+        ) -> i32;
+        fn CloseHandle(h_object: isize) -> i32;
+    }
+
+    struct WinHandle(isize);
+    impl Drop for WinHandle {
+        fn drop(&mut self) {
+            if self.0 != 0 && self.0 != INVALID_HANDLE_VALUE {
+                unsafe {
+                    CloseHandle(self.0);
+                }
+            }
+        }
+    }
+
+    let snap_raw = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) };
+    if snap_raw == 0 || snap_raw == INVALID_HANDLE_VALUE {
+        return Vec::new();
+    }
+    let _snap = WinHandle(snap_raw);
+
+    let mut entry = ProcessEntry32W {
+        dw_size: std::mem::size_of::<ProcessEntry32W>() as u32,
+        cnt_usage: 0,
+        th32_process_id: 0,
+        th32_default_heap_id: 0,
+        th32_module_id: 0,
+        cnt_threads: 0,
+        th32_parent_process_id: 0,
+        pc_pri_class_base: 0,
+        dw_flags: 0,
+        sz_exe_file: [0u16; 260],
+    };
+
+    if unsafe { Process32FirstW(snap_raw, &mut entry) } == 0 {
+        return Vec::new();
+    }
+
+    let mut raw_procs = Vec::with_capacity(256);
+    let mut path_buf = [0u16; 1024];
+
+    loop {
+        let pid = entry.th32_process_id;
+        let ppid = entry.th32_parent_process_id;
+        let nul_pos = entry
+            .sz_exe_file
+            .iter()
+            .position(|&c| c == 0)
+            .unwrap_or(entry.sz_exe_file.len());
+        let exe_name = String::from_utf16_lossy(&entry.sz_exe_file[..nul_pos]);
+
+        let mut exe_path = String::new();
+        let mut working_set_bytes = 0u64;
+
+        if pid != 0 && pid != 4 {
+            let h_proc = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+            if h_proc != 0 && h_proc != INVALID_HANDLE_VALUE {
+                let _proc_guard = WinHandle(h_proc);
+                let mut buf_len = path_buf.len() as u32;
+                if unsafe {
+                    QueryFullProcessImageNameW(h_proc, 0, path_buf.as_mut_ptr(), &mut buf_len)
+                } != 0
+                    && buf_len > 0
+                {
+                    let len = (buf_len as usize).min(path_buf.len());
+                    exe_path = String::from_utf16_lossy(&path_buf[..len]);
+                }
+
+                let mut mem = ProcessMemoryCounters {
+                    cb: std::mem::size_of::<ProcessMemoryCounters>() as u32,
+                    page_fault_count: 0,
+                    peak_working_set_size: 0,
+                    working_set_size: 0,
+                    quota_peak_paged_pool_usage: 0,
+                    quota_paged_pool_usage: 0,
+                    quota_peak_non_paged_pool_usage: 0,
+                    quota_non_paged_pool_usage: 0,
+                    pagefile_usage: 0,
+                    peak_pagefile_usage: 0,
+                };
+                if unsafe {
+                    K32GetProcessMemoryInfo(
+                        h_proc,
+                        &mut mem,
+                        std::mem::size_of::<ProcessMemoryCounters>() as u32,
+                    )
+                } != 0
+                {
+                    working_set_bytes = mem.working_set_size as u64;
+                }
+            }
+        }
+
+        raw_procs.push(WinRawProcess {
+            pid,
+            ppid,
+            exe_name,
+            exe_path,
+            working_set_bytes,
+        });
+
+        entry.dw_size = std::mem::size_of::<ProcessEntry32W>() as u32;
+        if unsafe { Process32NextW(snap_raw, &mut entry) } == 0 {
+            break;
+        }
+    }
+
+    let sys_root = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".to_string());
+    aggregate_windows_processes(raw_procs, std::process::id(), &sys_root)
 }
 
 #[cfg(test)]
@@ -1109,5 +1462,97 @@ mod tests {
             assert_ne!(p.key, "dbus-daemon");
             assert_ne!(p.key, "gvfsd");
         }
+    }
+
+    #[test]
+    fn windows_process_aggregation_folds_children_and_keeps_cli_tools() {
+        let raw = vec![
+            WinRawProcess {
+                pid: 4,
+                ppid: 0,
+                exe_name: "System".into(),
+                exe_path: String::new(),
+                working_set_bytes: 1024,
+            },
+            WinRawProcess {
+                pid: 500,
+                ppid: 4,
+                exe_name: "explorer.exe".into(),
+                exe_path: r"C:\Windows\explorer.exe".into(),
+                working_set_bytes: 50_000_000,
+            },
+            WinRawProcess {
+                pid: 600,
+                ppid: 4,
+                exe_name: "svchost.exe".into(),
+                exe_path: r"C:\Windows\System32\svchost.exe".into(),
+                working_set_bytes: 30_000_000,
+            },
+            WinRawProcess {
+                pid: 1000,
+                ppid: 500,
+                exe_name: "Antigravity.exe".into(),
+                exe_path: r"C:\Users\dev\AppData\Local\Programs\Antigravity\Antigravity.exe".into(),
+                working_set_bytes: 200_000_000,
+            },
+            WinRawProcess {
+                pid: 1001,
+                ppid: 1000,
+                exe_name: "language_server_windows_x64.exe".into(),
+                exe_path: r"C:\Users\dev\AppData\Local\Programs\Antigravity\resources\language_server_windows_x64.exe".into(),
+                working_set_bytes: 120_000_000,
+            },
+            WinRawProcess {
+                pid: 2000,
+                ppid: 500,
+                exe_name: "WindowsTerminal.exe".into(),
+                exe_path: r"C:\Program Files\WindowsApps\Microsoft.WindowsTerminal\WindowsTerminal.exe".into(),
+                working_set_bytes: 60_000_000,
+            },
+            WinRawProcess {
+                pid: 2001,
+                ppid: 2000,
+                exe_name: "curl.exe".into(),
+                exe_path: r"C:\Windows\System32\curl.exe".into(),
+                working_set_bytes: 4_000_000,
+            },
+            WinRawProcess {
+                pid: 3000,
+                ppid: 500,
+                exe_name: "ProtectedStoreApp.exe".into(),
+                exe_path: String::new(),
+                working_set_bytes: 0,
+            },
+            WinRawProcess {
+                pid: 4000,
+                ppid: 500,
+                exe_name: "QQ.exe".into(),
+                exe_path: r"C:\Program Files\Tencent\QQNT\QQ.exe".into(),
+                working_set_bytes: 150_000_000,
+            },
+        ];
+
+        let apps = aggregate_windows_processes(raw, 9999, r"C:\Windows");
+        let keys: Vec<&str> = apps.iter().map(|a| a.key.as_str()).collect();
+        assert!(!keys.contains(&"system"));
+        assert!(!keys.contains(&"explorer"));
+        assert!(!keys.contains(&"svchost"));
+        assert!(keys.contains(&"antigravity"), "missing antigravity: {:?}", keys);
+        assert!(keys.contains(&"windows-terminal"), "missing WindowsTerminal: {:?}", keys);
+        assert!(keys.contains(&"curl"), "System32 curl.exe should be kept: {:?}", keys);
+        assert!(
+            keys.contains(&"protectedstoreapp"),
+            "empty-path protected app should still be visible: {:?}",
+            keys
+        );
+        assert!(keys.contains(&"qq"), "missing QQNT: {:?}", keys);
+
+        let ag = apps.iter().find(|a| a.key == "antigravity").unwrap();
+        assert_eq!(ag.process_count, 2);
+        assert_eq!(ag.memory_bytes, 320_000_000);
+        assert_eq!(ag.rule_process_name, "Antigravity.exe");
+        assert!(ag
+            .child_names
+            .contains(&"language_server_windows_x64.exe".to_string()));
     }
 }

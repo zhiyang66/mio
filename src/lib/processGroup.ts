@@ -66,6 +66,18 @@ const APP_FAMILIES: AppFamilyRule[] = [
     pathRe: /(?:visual studio code\.app|\/usr\/share\/code\/|\\microsoft vs code\\)/i,
   },
   {
+    key: "app:claude",
+    label: "Claude",
+    procRe: /^claude(?:[\s_-]?(?:helper|renderer|gpu|updater).*)?$/i,
+    pathRe: /(?:claude\.app|\/claude\/|\\claude\\)/i,
+  },
+  {
+    key: "app:chatgpt",
+    label: "ChatGPT",
+    procRe: /^chatgpt(?:[\s_-]?(?:helper|renderer|gpu|updater).*)?$/i,
+    pathRe: /chatgpt/i,
+  },
+  {
     key: "app:cursor",
     label: "Cursor",
     procRe: /^cursor(?:[\s_-]?(?:helper|renderer|gpu|updater).*)?$/i,
@@ -147,6 +159,17 @@ const APP_FAMILIES: AppFamilyRule[] = [
     label: "Obsidian",
     procRe: /^obsidian(?:[\s_-]?(?:helper|renderer|gpu).*)?$/i,
     pathRe: /obsidian/i,
+  },
+  {
+    key: "app:windows-terminal",
+    label: "Windows Terminal",
+    procRe: /^(?:windowsterminal|wt)$/i,
+    pathRe: /microsoft\.windowsterminal/i,
+  },
+  {
+    key: "app:wsl",
+    label: "WSL",
+    procRe: /^(?:wsl|wslhost)$/i,
   },
   {
     key: "app:notion",

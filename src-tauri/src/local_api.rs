@@ -14,6 +14,7 @@ use kaze_core::models::{
     RouteTestRequest, RouteTestResult, RuleProviderItem, RuleSetEntriesPage, RuleSetGlobalMatch,
     Subscription, SubscriptionInspection, SubscriptionYamlPayload, TrafficSnapshot,
 };
+use kaze_core::mcp::{handle_mcp_request, McpRuntimeInfo};
 use kaze_core::service::{AppService, ServiceError};
 use kaze_core::traffic_stats::TrafficStatsSnapshot;
 use serde::{Deserialize, Serialize};
@@ -1204,6 +1205,21 @@ async fn export_backup_api(
     Ok(Json(res))
 }
 
+async fn post_mcp(
+    State(state): State<LocalApiState>,
+    Json(payload): Json<Value>,
+) -> Response {
+    let runtime = McpRuntimeInfo {
+        app_version: env!("CARGO_PKG_VERSION").to_string(),
+        api_base_url: format!("http://127.0.0.1:{}/api", state.bind_port),
+        is_openwrt: false,
+    };
+    match handle_mcp_request(&state.service, &runtime, payload).await {
+        Some(resp) => (StatusCode::OK, Json(resp)).into_response(),
+        None => StatusCode::ACCEPTED.into_response(),
+    }
+}
+
 fn build_router(state: LocalApiState) -> Router {
     let protected = Router::new()
         .route("/ai-guide", get(get_ai_guide))
@@ -1277,8 +1293,16 @@ fn build_router(state: LocalApiState) -> Router {
 
     let public = Router::new().route("/health", get(get_health));
 
+    let mcp_router = Router::new()
+        .route("/mcp", post(post_mcp))
+        .route_layer(middleware::from_fn_with_state(
+            state.clone(),
+            security_middleware,
+        ));
+
     Router::new()
         .nest("/api", public.merge(protected))
+        .merge(mcp_router)
         .layer(RequestBodyLimitLayer::new(MAX_BODY_BYTES))
         .with_state(state)
 }
@@ -1397,6 +1421,26 @@ mod tests {
             .unwrap();
         assert!(yaml_md.contains("Mio YAML 全局覆写编写教程"));
         assert!(!yaml_md.contains("## 4. Mihomo External Controller"));
+
+        // 9. POST /mcp requires auth & serves MCP initialize + resources/read
+        let mcp_unauth = client
+            .post(format!("{}/mcp", base))
+            .json(&json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(mcp_unauth.status(), 401);
+
+        let mcp_init = client
+            .post(format!("{}/mcp", base))
+            .header("Authorization", "Bearer mio-test-secret-token-123")
+            .json(&json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26"}}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(mcp_init.status(), 200);
+        let mcp_body: Value = mcp_init.json().await.unwrap();
+        assert_eq!(mcp_body["result"]["serverInfo"]["name"], "mio");
 
         server.abort();
     }

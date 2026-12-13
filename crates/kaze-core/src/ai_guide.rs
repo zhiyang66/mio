@@ -210,6 +210,7 @@ curl -sS "http://127.0.0.1:{ctrl_port}/dns/query?name=chatgpt.com&type=A" \
 ```"#,
             ctrl_port = s.controller_port,
             api_base = ctx.api_base_url,
+        mcp_url = mcp_url,
         )
     } else {
         format!(
@@ -251,6 +252,11 @@ curl -sS "http://127.0.0.1:{ctrl_port}/proxies" \
     };
 
     let yaml_guide = render_yaml_override_guide(cfg, &ctx.active_groups);
+    let mcp_url = if let Some(prefix) = ctx.api_base_url.strip_suffix("/api") {
+        format!("{}/mcp", prefix)
+    } else {
+        format!("{}/mcp", ctx.api_base_url.trim_end_matches('/'))
+    };
 
     format!(
         r#"# Mio AI 操作指南（实时实例上下文）
@@ -263,7 +269,7 @@ curl -sS "http://127.0.0.1:{ctrl_port}/proxies" \
 | :--- | :--- |
 | 运行环境 | `{platform}` |
 | Mio 版本 / Mihomo 内核 | `v{app_ver}` / `{core_ver}`（状态：**{core_state}**） |
-| Mio 控制 API 根地址 | `{api_base}` |
+| Mio 控制 API / 原生 MCP 端点 | `{api_base}` · MCP: `{mcp_url}` |
 | 代理混合端口 (`mixedPort`) | `127.0.0.1:{mixed_port}`（Allow LAN: `{allow_lan}`） |
 | Mihomo 原生外部控制端口 | {ctrl_row_desc} |
 | 代理模式 / 规则模式 | `{proxy_mode}` / {route_mode} |
@@ -275,7 +281,21 @@ curl -sS "http://127.0.0.1:{ctrl_port}/proxies" \
 
 ---
 
-## 2. 双端口分工决策（非常重要）
+## 2. 原生 MCP Server（推荐给 Cursor / Claude / Antigravity）
+
+Mio 原生内置 **MCP Streamable HTTP (`POST {mcp_url}`)**，复用相同的 Bearer Token 与防 DNS Rebinding 保护，AI 客户端无需拼接 `curl` 即可直接调用工具与读取实时教程：
+
+- **MCP Resources（静态/动态知识文档）**：
+  - `mio://guide/yaml` — **YAML 全局覆写完整教程**（含当前实例策略组、7 个列表操作符与完整示例）
+  - `mio://guide/full` — 当前实例完整实时 AI 操作手册
+  - `mio://state` — 当前脱敏运行状态 JSON
+- **MCP Tools（诊断 + 受控写入）**：
+  - 只读诊断：`get_state`、`get_proxies`、`get_connections`、`get_traffic_stats`、`get_logs`、`test_route`、`probe_node_exit`、`get_global_override`、`get_yaml_override_guide`
+  - 受控写入：`set_mode`、`select_proxy`、`save_rule`、`delete_rule`、`validate_global_override`、`save_global_override`
+
+---
+
+## 3. 双端口分工决策（REST API & Mihomo 原生端口）
 
 | 你的目标 | 应该调用哪个端口 | 原因 |
 | :--- | :--- | :--- |
@@ -287,7 +307,7 @@ curl -sS "http://127.0.0.1:{ctrl_port}/proxies" \
 
 ---
 
-## 3. Mio 控制 API 核心接口速查
+## 4. Mio 控制 API 核心接口速查
 
 ### 状态、诊断与观测
 | 方法 | 路径 | 用途 / 请求体 |
@@ -296,6 +316,7 @@ curl -sS "http://127.0.0.1:{ctrl_port}/proxies" \
 | `GET` | `/api/state` | 获取完整 `AppStateSnapshot`（已自动脱敏外部密码与 API Token） |
 | `GET` | `/api/proxies` | 获取所有策略组、当前选中节点、实时延迟与订阅节点池 |
 | `GET` | `/api/connections` | 获取活跃连接列表与累计流量 |
+| `GET` | `/api/traffic-stats?days=7` | 获取近 7/30 天历史流量趋势与 Top 应用/设备/节点统计（`DELETE` 可清空） |
 | `DELETE` | `/api/connections` | 断开全部活跃连接（`DELETE /api/connections/{{id}}` 断开单条） |
 | `GET` | `/api/logs` | 获取客户端与内核近期运行日志 |
 | `GET` | `/api/generated-yaml` | 返回 JSON `{{"yaml": "..."}}`，查看当前实际生效的完整 `runtime/config.yaml` |

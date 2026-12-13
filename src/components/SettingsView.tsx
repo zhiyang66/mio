@@ -305,6 +305,39 @@ export function SettingsView({
     }
   };
 
+  const getMcpEndpointUrl = () => {
+    const apiPort = settings.localApiPort ?? 19198;
+    const openwrtOrigin =
+      typeof window !== "undefined" ? window.location.origin : "http://<router-ip>:9098";
+    return isOpenWrt ? `${openwrtOrigin}/mcp` : `http://127.0.0.1:${apiPort}/mcp`;
+  };
+
+  const buildMcpConfigJson = () => {
+    const url = getMcpEndpointUrl();
+    const serverCfg: Record<string, unknown> = {
+      type: "http",
+      url,
+    };
+    if (!isOpenWrt && localApiToken) {
+      serverCfg.headers = {
+        Authorization: `Bearer ${localApiToken}`,
+      };
+    } else if (isOpenWrt) {
+      serverCfg.headers = {
+        Authorization: "Bearer <如已设路由器密码请填入登录Token，未设密码可删除headers>",
+      };
+    }
+    return JSON.stringify(
+      {
+        mcpServers: {
+          mio: serverCfg,
+        },
+      },
+      null,
+      2
+    );
+  };
+
   const buildAiAccessPrompt = () => {
     const apiPort = settings.localApiPort ?? 19198;
     const openwrtOrigin =
@@ -1336,7 +1369,7 @@ export function SettingsView({
 
           <div className="settings-group">
             <div className="settings-group-head">
-              <h2 className="settings-group-title">本地控制 API 与 AI 接入</h2>
+              <h2 className="settings-group-title">本地控制 API / MCP 与 AI 接入</h2>
             </div>
             <section aria-label="本地控制 API 与 AI 接入" className="card setting-section">
               {!isOpenWrt ? (
@@ -1376,7 +1409,7 @@ export function SettingsView({
                         />
                       </div>
                       <div className="setting-desc">
-                        提供与 OpenWrt 一致的 REST API 及实时 Markdown 文档接口（GET /api/ai-guide）
+                        提供原生 MCP Server（POST /mcp）、REST API（/api/*）与实时 YAML 覆写教程
                       </div>
                     </div>
                     <button
@@ -1410,8 +1443,8 @@ export function SettingsView({
                             <span>API 监听端口</span>
                           </div>
                           <div className="setting-desc mono" style={{ fontSize: 12 }}>
-                            http://{localApiAllowLan ? "0.0.0.0" : "127.0.0.1"}:
-                            {settings.localApiPort ?? 19198}/api
+                            REST: http://{localApiAllowLan ? "0.0.0.0" : "127.0.0.1"}:
+                            {settings.localApiPort ?? 19198}/api · MCP: /mcp
                           </div>
                         </div>
                         <div className="setting-inline-actions">
@@ -1554,6 +1587,21 @@ export function SettingsView({
                               className="btn btn-primary btn-sm"
                               onClick={() =>
                                 onCopyText(
+                                  buildMcpConfigJson(),
+                                  "已复制 MCP 配置 JSON（可直接粘贴到 Cursor / Claude / Antigravity）"
+                                )
+                              }
+                            >
+                              <Copy size={13} />
+                              <span>复制 MCP 配置 (JSON)</span>
+                            </button>
+                          )}
+                          {onCopyText && (
+                            <button
+                              type="button"
+                              className="btn btn-secondary btn-sm"
+                              onClick={() =>
+                                onCopyText(
                                   buildAiAccessPrompt(),
                                   "已复制 AI 接入提示词（含接口、凭证与 YAML 规范）"
                                 )
@@ -1581,12 +1629,12 @@ export function SettingsView({
                   <div className="setting-info">
                     <div className="setting-title">
                       <Bot size={14} />
-                      <span>OpenWrt 控制 API 与 AI 接入</span>
+                      <span>OpenWrt 控制 API / 原生 MCP 与 AI 接入</span>
                       <span className="badge badge-success">已就绪</span>
                     </div>
                     <div className="setting-desc mono" style={{ fontSize: 12 }}>
-                      {typeof window !== "undefined" ? `${window.location.origin}/api` : "/api"} · 支持
-                      GET /api/ai-guide 输出实时 Markdown 手册与 YAML 覆写教程
+                      REST: {typeof window !== "undefined" ? `${window.location.origin}/api` : "/api"} ·
+                      MCP: {typeof window !== "undefined" ? `${window.location.origin}/mcp` : "/mcp"}
                     </div>
                   </div>
                   <div className="setting-dev-actions">
@@ -1594,6 +1642,21 @@ export function SettingsView({
                       <button
                         type="button"
                         className="btn btn-primary btn-sm"
+                        onClick={() =>
+                          onCopyText(
+                            buildMcpConfigJson(),
+                            "已复制 OpenWrt MCP 配置 JSON（可直接粘贴到 Cursor / Claude / Antigravity）"
+                          )
+                        }
+                      >
+                        <Copy size={13} />
+                        <span>复制 MCP 配置 (JSON)</span>
+                      </button>
+                    )}
+                    {onCopyText && (
+                      <button
+                        type="button"
+                        className="btn btn-secondary btn-sm"
                         onClick={() =>
                           onCopyText(
                             buildAiAccessPrompt(),

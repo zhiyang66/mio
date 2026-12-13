@@ -18,6 +18,7 @@ use kaze_core::models::{
     RuleProviderItem, Subscription, SubscriptionInspection, SubscriptionYamlPayload,
     TrafficSnapshot, TunPermissionInfo, WebDavSyncConfig, WebDavSyncResult, WebDavTestResult,
 };
+use kaze_core::mcp::{handle_mcp_request, McpRuntimeInfo};
 use kaze_core::service::{AppService, ServiceError};
 use kaze_core::traffic_stats::TrafficStatsSnapshot;
 use kaze_core::{config_gen, store, updater};
@@ -981,13 +982,13 @@ async fn get_traffic_stats(
     Json(state.service.get_traffic_stats(q.days.unwrap_or(7)).await)
 }
 
-async fn clear_traffic_stats(State(state): State<ServerState>) -> ApiResult<Value> {
+async fn clear_traffic_stats(State(state): State<ServerState>) -> ApiResult<serde_json::Value> {
     state
         .service
         .clear_traffic_stats()
         .await
         .map_err(svc_err)?;
-    Ok(Json(json!({ "ok": true })))
+    Ok(Json(serde_json::json!({ "ok": true })))
 }
 
 async fn get_connections(State(state): State<ServerState>) -> ApiResult<ConnectionsSnapshot> {
@@ -1768,11 +1769,39 @@ fn build_router(state: ServerState) -> Router {
         .route("/auth/login", post(post_login))
         .route("/auth/logout", post(post_logout));
 
+    let mcp_router = Router::new()
+        .route("/mcp", post(post_mcp_api))
+        .route_layer(middleware::from_fn_with_state(
+            state.clone(),
+            auth_middleware,
+        ));
+
     Router::new()
         .nest("/api", public_api.merge(protected_api))
+        .merge(mcp_router)
         .fallback(static_handler)
         .layer(RequestBodyLimitLayer::new(16 * 1024 * 1024))
         .with_state(state)
+}
+
+async fn post_mcp_api(
+    State(state): State<ServerState>,
+    headers: axum::http::HeaderMap,
+    Json(payload): Json<serde_json::Value>,
+) -> Response {
+    let host = headers
+        .get(header::HOST)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("127.0.0.1:9098");
+    let runtime = McpRuntimeInfo {
+        app_version: env!("CARGO_PKG_VERSION").to_string(),
+        api_base_url: format!("http://{}/api", host),
+        is_openwrt: true,
+    };
+    match handle_mcp_request(&state.service, &runtime, payload).await {
+        Some(resp) => (StatusCode::OK, Json(resp)).into_response(),
+        None => StatusCode::ACCEPTED.into_response(),
+    }
 }
 
 struct CliOpts {

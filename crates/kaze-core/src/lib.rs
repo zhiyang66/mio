@@ -1,6 +1,7 @@
 pub mod ai_guide;
 pub mod config_gen;
 pub mod diagnostics;
+pub mod mcp;
 pub mod mihomo;
 pub mod models;
 #[cfg(feature = "desktop-tools")]

@@ -155,7 +155,7 @@ export async function initRuntime(): Promise<RuntimeInfo> {
     currentRuntimeMode = "desktop";
     currentRuntimeInfo = {
       runtime: "desktop",
-      version: "1.2.1",
+      version: "1.2.2",
       arch: "desktop",
       authRequired: false,
       authenticated: true,
@@ -192,7 +192,7 @@ export async function initRuntime(): Promise<RuntimeInfo> {
   currentRuntimeMode = "preview";
   currentRuntimeInfo = {
     runtime: "preview",
-    version: "1.2.1",
+    version: "1.2.2",
     arch: "preview",
     authRequired: false,
     authenticated: true,
@@ -514,7 +514,7 @@ let previewState: AppStateSnapshot = {
   core: {
     running: true,
     version: "v1.19.34",
-    appVersion: "1.2.1",
+    appVersion: "1.2.2",
     binaryPath: "src-tauri/binaries/mihomo-x86_64-unknown-linux-gnu",
     configPath: "~/.config/kaze/runtime/config.yaml",
     dataDir: "~/.config/kaze",
@@ -1766,25 +1766,25 @@ export const api = {
     if (isTauri()) return invoke("check_app_update");
     if (isOpenWrt()) return owrtFetch<AppUpdateInfo>("/api/updates/app");
     return {
-      currentVersion: "1.2.1",
-      latestVersion: "1.2.1",
+      currentVersion: "1.2.2",
+      latestVersion: "1.2.2",
       hasUpdate: false,
-      releaseName: "Mio v1.2.1",
+      releaseName: "Mio v1.2.2",
       releaseNotes: [
-        "### Mio v1.2.1 跨端连接与 TUN 专项修复",
-        "- **Windows / macOS TUN 严格路由与纯 IP 嗅探加固**：新增「严格路由 (Strict Route)」开关（Windows 默认开启，防止物理网卡 IPv6 与多网卡 DNS 逃逸；开启时自动排除局域网/WSL2/Docker/Tailscale/AirDrop 私有网段），同步补全纯 IP 域名嗅探与停核前优雅卸载 TUN。",
-        "- **Rust 后端常驻连接追踪与已关闭环形缓冲**：窗口隐藏、最小化到托盘或被全屏应用遮挡时，Rust 后端每 500ms 零 WebView2 开销持续记录最近 300 条已关闭连接，切回连接页不再丢记录。",
-        "- **原生 Win32 进程/内存采集与 macOS 进程树折叠**：Windows 彻底淘汰 PowerShell/WMI 与 `tasklist`，改用零外部进程开销的 `kernel32` 原生 API 并支持 `ppid` 子进程折叠与命令行工具可见性；macOS 同步补齐非 `.app` 子进程祖先折叠。",
-        "- **收窄连接页默认噪音过滤**：不再误杀无进程名的真实直连 IP（QUIC/UDP、WSL2、受保护进程等），仅过滤内核自身、DNS/NTP/mDNS 及局域网广播包。",
+        "### Mio v1.2.2 原生 MCP Server、历史流量统计与跨端自启/静默升级",
+        "- **原生 MCP Server（桌面 & OpenWrt 统一 `POST /mcp`）**：内置 Streamable HTTP / JSON-RPC 2.0 MCP 服务，提供配置查询、规则/覆写管理、路由模拟诊断、节点测速/切换等工具与 `mio://guide/yaml` 实时教程资源，支持设置页一键复制 MCP JSON，且严格执行敏感字段脱敏与跨站/DNS Rebinding 防护。",
+        "- **30 天轻量历史流量统计与首页双栏布局**：桌面端与 OpenWrt 双端记录 30 天每日上下行及应用/设备/落地节点流量排行，结合内核会话总量防漏算，首页升级为实时速率曲线 + 历史统计双栏视图。",
+        "- **Windows 后台静默更新与原生自启修复**：更新缓存统一迁至应用数据目录 `updates/`，Windows 端自动按安装目录匹配 `.msi` / `-setup.exe` 实现静默覆盖升级与自动重启；Windows 改用原生 Win32 注册表 API 管理开机自启（兼容任务管理器禁用状态），并在启动时三端自动修复迁移或更新后的路径。",
+        "- **Linux `.deb` 升级后 TUN 权限自动恢复**：修复 `pkexec` 提权安装时受限 `PATH` 丢失 `setcap` 的问题，新增 `.deb` `postinst` 钩子自动为已授权机器恢复 `cap_net_admin` / `cap_net_bind_service`。",
       ].join("\n"),
       publishedAt: new Date().toISOString(),
       htmlUrl: "https://github.com/zhiyang66/mio/releases",
-      assetName: "Mio_1.2.1_amd64.deb",
+      assetName: "Mio_1.2.2_amd64.deb",
       assetSize: 26_800_000,
       downloadUrl:
-        "https://github.com/zhiyang66/mio/releases/download/v1.2.1/Mio_1.2.1_amd64.deb",
+        "https://github.com/zhiyang66/mio/releases/download/v1.2.2/Mio_1.2.2_amd64.deb",
       repoUrl: "https://github.com/zhiyang66/mio",
-      message: "当前已是最新版本 v1.2.1",
+      message: "当前已是最新版本 v1.2.2",
     };
   },
   async downloadAppUpdate(
@@ -2077,7 +2077,7 @@ export const api = {
         encrypted: Boolean(passphrase),
         exportedAt: new Date().toISOString().slice(0, 19).replace("T", " "),
         sourcePlatform: "preview-web",
-        sourceAppVersion: "1.2.1",
+        sourceAppVersion: "1.2.2",
         scopes,
         payload: {
           subscriptions: scopes.subscriptions ? previewState.config.subscriptions : undefined,
@@ -2120,7 +2120,7 @@ export const api = {
       needsPassphrase: Boolean(parsed.encrypted && !passphrase),
       exportedAt: parsed.exportedAt || "刚刚",
       sourcePlatform: parsed.sourcePlatform || "linux-x86_64",
-      sourceAppVersion: parsed.sourceAppVersion || "1.2.1",
+      sourceAppVersion: parsed.sourceAppVersion || "1.2.2",
       availableScopes: parsed.scopes || {
         subscriptions: true,
         manualRules: true,

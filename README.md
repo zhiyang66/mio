@@ -37,24 +37,25 @@
 - **25 份内置 `.mrs` 规则集 & 十万级高性能查阅**：编译期随包内嵌 `MetaCubeX/meta-rules-dat` 二进制规则集（覆盖 AI 服务含 Antigravity/OpenAI/Claude/Google、流媒体、社交通讯、GitHub、苹果与微软、游戏、广告拦截及国内直连），桌面端支持按需懒解码 + 有界 LRU 缓存跨全量规则集高速检索，并可一键「迁入我的规则」覆写策略。
 - **离线分流模拟诊断**：在规则页输入任意域名、IPv4/IPv6（及桌面进程名 / OpenWrt 设备 IP），实时推演命中规则、解析链与最终落地节点，并支持一键覆写为自定义规则。
 
-### 3. 实时连接监测与原生跨端进程管理
+### 3. 实时连接监测、30 天历史流量统计与原生跨端进程管理
 - **Rust 后端常驻连接追踪（后台不丢记录）**：桌面端内置 `500ms` 轻量后台连接追踪器与 `300` 条已关闭环形缓冲，即使窗口最小化到托盘或被全屏应用遮挡，也能在零 WebView2 唤醒开销下持续记录最近关闭的连接。
+- **30 天轻量历史流量统计**：桌面端与 OpenWrt 双端持久化近 30 天每日上下行流量与 Top 进程/局域网设备/落地节点排行（结合会话总量防短连接漏算），首页以「实时速率曲线 + 历史统计」双栏直观展示并支持今天 / 近 7 天 / 近 30 天切换。
 - **任务管理器级「按进程」视图**：Windows 端采用零外部进程开销的原生 `kernel32` FFI（`CreateToolhelp32Snapshot` + `QueryFullProcessImageNameW` + `K32GetProcessMemoryInfo`），Linux 读取 `/proc`，macOS 结合 `ps` 与 `.app` 包祖先折叠，自动聚合子进程/渲染进程并支持一键按域名或进程（`PROCESS-NAME`）建规则。
 - **精准噪音收窄与策略断连**：默认仅过滤内核自身、DNS/NTP/mDNS 与局域网广播包，不隐藏真实应用直连；切换策略组节点或变更规则时支持精准断开受影响旧长连接。
 
 ### 4. 桌面三端与 OpenWrt 路由器深度原生集成
-- **Windows / macOS / Linux 原生系统代理与 TUN**：
+- **Windows / macOS / Linux 原生系统代理、开机自启与 TUN**：
   - 桌面端内置 **严格路由（`strict-route`）** 开关（Windows 默认开启防物理网卡 IPv6 与 SMHNR 多网卡 DNS 逃逸，开启时自动附带 `route-exclude-address` 保护局域网 NAS/RDP、WSL2、Docker、Tailscale 与 macOS AirDrop）、纯 IP 域名嗅探（`force-dns-mapping` + `parse-pure-ip`）及停核前 `PATCH /configs` 优雅卸载 TUN。
-  - Linux 兼容 GNOME / KDE 系统代理与单次 `pkexec` 授权（`setcap` + `systemd-resolved` Polkit 规则，兼容 `.deb`/`.AppImage`）；macOS 复制可写内核提权避免破坏 `.app` 签名；Windows 原生 WinINet 即时刷新 + 静默无黑框 + UAC 提权切换 TUN。
+  - Linux 兼容 GNOME / KDE 系统代理、单次 `pkexec` 授权及 `.deb` `postinst` 升级后 TUN 权限自动恢复；macOS 复制可写内核提权避免破坏 `.app` 签名；Windows 原生 WinINet 即时刷新、原生 Win32 注册表开机自启（兼容任务管理器 `StartupApproved` 状态与升级自修复）及 UAC 提权切换 TUN。
 - **OpenWrt 路由器完整透明代理方案**：静态 musl 编译单文件服务 `kaze-openwrt`（Axum + `rust-embed` 内嵌完整 Web UI），原生集成 LuCI「服务 → Mio」右侧直嵌与全屏面板、`firewall4 (fw4)` 自动转发与 53 端口 DNS 劫持、旁路由自动适配、Go 内存保护（`GOMEMLIMIT` / `GOGC`）、路由器诊断日志，以及**局域网设备级最高优先级极简分流**（自动发现 DHCP/ARP/活跃设备，一键设为跟随规则/强制直连/强制代理/禁止联网）。
 
-### 5. 加密配置备份、WebDAV 跨端同步与双更新体系
+### 5. 加密配置备份、WebDAV 跨端同步与静默双更新体系
 - **端到端加密跨端同步**：支持本地 JSON 与 WebDAV（坚果云 / Alist / Nextcloud / 群晖等）一键同步，可选口令启用 **PBKDF2-HMAC-SHA256 + AES-256-GCM** 认证加密，支持差异预览智能合并或完全覆盖，且严格隔离每台设备的本机运行态配置（系统代理、TUN、监听端口、本地 API 密钥等），确保电脑与路由器互传零冲突。
-- **客户端 / 路由器 / 内核三轨更新**：支持定时自动检查与 GitHub API 403 限流自动切换代理节点（全限流回退直连）；桌面端三端一键下载自动覆盖安装重启；OpenWrt 端强制 **Fail-Closed SHA256 校验** + 架构冒烟自检 + 原子替换 + `setsid` 回滚看门狗安全自升级；同时支持一键在线升级 `MetaCubeX/mihomo` 内核。
+- **客户端 / 路由器 / 内核三轨更新**：支持定时自动检查与 GitHub API 403 限流自动切换代理节点（全限流回退直连）；桌面端统一更新缓存至 `updates/`，Windows 端按安装方式自动匹配 `.msi` / `-setup.exe` 实现无黑框静默覆盖升级与自动重启；OpenWrt 端强制 **Fail-Closed SHA256 校验** + 架构冒烟自检 + 原子替换 + `setsid` 回滚看门狗安全自升级；同时支持一键在线升级 `MetaCubeX/mihomo` 内核。
 
-### 6. YAML 全局覆写、本地控制 API 与 AI 友好接入
+### 6. YAML 全局覆写、原生 MCP Server 与本地控制 API
 - **YAML 全局覆写（真内核预检）**：支持多合一与单订阅双模式下的嵌套 Map 深度合并、`null` 删键、7 个 `prepend/append` 列表操作符、受保护字段防锁死、防 Alias Bomb 攻击，以及保存前真实 **`mihomo -t`** 校验。
-- **桌面端可选本地控制 API & 动态 AI 文档**：默认关闭的 `127.0.0.1:19198` 本地控制 API（Bearer 鉴权 + CSRF/Origin/DNS Rebinding 防护 + 敏感字段脱敏，与 OpenWrt `/api/*` 契约一致），提供 **`GET /api/ai-guide`** 实时动态 Markdown 文档接口、一键复制 AI 接入提示词以及 6 套极简去描边主题与 Q 弹弹簧动效界面。
+- **原生 MCP Server（`POST /mcp`）与本地控制 API**：桌面端可选开启 `127.0.0.1:19198`（OpenWrt 原生位于 `:9098`），统一提供 **Streamable HTTP / JSON-RPC 2.0 MCP 服务（`POST /mcp`）**、REST 控制接口（`/api/*`）与动态 Markdown 手册（`GET /api/ai-guide`），内置 15+ 工具与 `mio://guide/yaml` 等资源，支持设置页一键复制 MCP JSON；全程执行敏感字段脱敏、Bearer 鉴权及 CSRF / `Origin` / DNS Rebinding 防护。
 
 ---
 
@@ -68,10 +69,11 @@
 | 任务管理器「按进程」& `PROCESS-NAME` | ✅ 原生 `kernel32` FFI | ✅ `.app` + `ppid` 折叠 | ✅ `/proc` 进程树 | —（路由端裁剪） |
 | 局域网设备级最高优先级分流 | — | — | — | ✅ DHCP/ARP 自动发现 |
 | 后台常驻连接追踪（300 条已关闭缓冲） | ✅ 500ms 后台追踪 | ✅ 500ms 后台追踪 | ✅ 500ms 后台追踪 | 前端实时对比（零额外内存） |
+| 30 天轻量历史流量统计 | ✅ 每日 + 进程/节点排行 | ✅ 每日 + 进程/节点排行 | ✅ 每日 + 进程/节点排行 | ✅ 每日 + 设备/节点排行 |
 | 规则集内容高速检索 & 一键迁入 | ✅ 懒解码 + LRU | ✅ 懒解码 + LRU | ✅ 懒解码 + LRU | 裁剪以保护小内存路由 |
 | 加密备份 / WebDAV 跨端同步 | ✅ | ✅ | ✅ | ✅ |
-| 应用 / 内核在线一键升级 | ✅ 自动安装重启 | ✅ DMG 升级 | ✅ `.deb` / AppImage | ✅ SHA256 + 回滚看门狗 |
-| 本地控制 API & `GET /api/ai-guide` | ✅ 可选开启 (`:19198`) | ✅ 可选开启 (`:19198`) | ✅ 可选开启 (`:19198`) | ✅ 内置 (`:9098`) + LuCI |
+| 应用 / 内核在线一键升级 | ✅ 后台静默安装重启 | ✅ DMG 升级 | ✅ `.deb` 自动保留 TUN | ✅ SHA256 + 回滚看门狗 |
+| 原生 MCP (`POST /mcp`) & 本地 API | ✅ 可选开启 (`:19198`) | ✅ 可选开启 (`:19198`) | ✅ 可选开启 (`:19198`) | ✅ 内置 (`:9098`) + LuCI |
 
 ---
 
@@ -93,8 +95,8 @@ flowchart TB
     subgraph Shared["跨端共享核心 (crates/kaze-core)"]
         Service["AppService 统一业务层<br/>订阅/规则/分组/链式节点/加密同步/状态回滚"]
         ConfigGen["config_gen + override_yaml<br/>25 份内嵌 .mrs 规则集 · YAML 深度合并 · mihomo -t 预检"]
-        CoreMgr["MihomoManager + Diagnostics<br/>内核生命周期 · 500ms 连接追踪 · 路由模拟 · 静默解锁探测"]
-        AIGuide["ai_guide<br/>动态 Markdown 运维与覆写手册 (GET /api/ai-guide)"]
+        CoreMgr["MihomoManager + Diagnostics<br/>内核生命周期 · 500ms 连接追踪 · 30 天流量统计 · 路由模拟"]
+        AIGuide["mcp + ai_guide<br/>原生 Streamable HTTP MCP (POST /mcp) · 动态 Markdown 手册"]
     end
 
     Mihomo["Mihomo Meta 内核<br/>Mixed(:7897) · TUN(kaze-tun) · Probe(__mio_probe_in) · Controller(:19097)"]
@@ -155,6 +157,9 @@ opkg install /tmp/mio-openwrt_*.ipk
 
 Mio 原生支持让 Claude Code、Codex、Cursor、Antigravity 等本地 AI 编码/运维助手安全接管配置与排障：
 
+- **原生 MCP Server（推荐，免胶水脚本）**：
+  - 桌面端开启本地控制 API 后直接提供 `POST http://127.0.0.1:19198/mcp`，OpenWrt 端直接提供 `POST http://<路由器IP>:9098/mcp`（Streamable HTTP / JSON-RPC 2.0）。
+  - 在「设置 → 高级与调试 → 本地控制 API 与 AI 接入」点击 **复制 MCP JSON** 即可一键贴入 AI 客户端配置，直接调用状态查询、规则/覆写管理、路由诊断、节点测速切换等 15+ 工具与 `mio://guide/yaml` 教程资源。
 - **双端口清晰分工**：
   - **Mio 控制 API**（桌面端默认关闭，在「设置 → 高级与调试」一键热启于 `http://127.0.0.1:19198/api`；OpenWrt 默认位于 `http://<路由器IP>:9098/api`）：承接所有持久化修改、路由模拟诊断、单节点解锁探测与 YAML 覆写校验保存。
   - **Mihomo 外部控制端口**（`http://127.0.0.1:19097`）：仅用于只读实时观测（`/dns/query`、`/rules`、`/proxies`、`/connections`、`/logs`）。
@@ -179,15 +184,18 @@ Mio 原生支持让 Claude Code、Codex、Cursor、Antigravity 等本地 AI 编�
 │       ├── sysproc.rs         # Win32 FFI / Linux /proc / macOS 跨端进程树聚合
 │       ├── mrs.rs             # 纯 Rust .mrs 懒解码、LRU 缓存与十万级检索
 │       ├── node_uri.rs        # 多协议节点分享链接解析与链式代理构建
-│       ├── updater.rs         # 限流切节点双更新引擎
+│       ├── updater.rs         # 限流切节点双更新引擎与统一更新缓存目录
+│       ├── traffic_stats.rs   # 30 天轻量历史流量持久化与 Top 应用/设备/节点统计
+│       ├── mcp.rs             # 跨端原生 Streamable HTTP / JSON-RPC 2.0 MCP Server
 │       └── ai_guide.rs        # 动态 Markdown AI 文档生成器
 ├── src-tauri/                 # Tauri v2 桌面端宿主
+│   ├── scripts/deb-postinst.sh # Linux .deb 安装后自动恢复已授权机器 TUN 权限
 │   └── src/
 │       ├── lib.rs             # Tauri Commands、双向系统托盘与生命周期管理
 │       ├── sysproxy.rs        # 三端原生系统代理与 TUN 免密/UAC 授权
-│       ├── local_api.rs       # 桌面端可选本地控制 API (127.0.0.1:19198)
-│       ├── desktop_updater.rs # 桌面三端安装包校验、自动覆盖与重启
-│       └── autostart.rs       # 三端开机自启管理
+│       ├── local_api.rs       # 桌面端可选本地控制 API 与 MCP 入口 (127.0.0.1:19198)
+│       ├── desktop_updater.rs # 桌面三端安装包校验、Windows 后台静默升级与重启
+│       └── autostart.rs       # 三端开机自启管理（Windows 原生 Win32 注册表 + 启动自修）
 ├── openwrt/                   # OpenWrt 静态 musl Web 服务、UCI/procd/LuCI 集成
 │   ├── files/                 # LuCI 视图、init.d 脚本、UCI 默认配置
 │   └── server/src/            # Axum 路由、fw4 透明代理、设备分流与安全自升级
@@ -240,8 +248,8 @@ cargo test --manifest-path openwrt/server/Cargo.toml
 npm run tauri build
 
 # 推送版本标签触发 GitHub Actions 全平台（Windows / macOS / Linux / OpenWrt）自动构建与 Release
-git tag -a v1.2.1 -m "发布 v1.2.1"
-git push origin v1.2.1
+git tag -a v1.2.2 -m "发布 v1.2.2"
+git push origin v1.2.2
 ```
 
 ---

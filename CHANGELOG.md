@@ -1,5 +1,35 @@
 # 更新日志 (Changelog)
 
+## v1.2.2
+
+### 原生 MCP Server（桌面 & OpenWrt 统一 `POST /mcp`）
+- **开箱即用的 Streamable HTTP / JSON-RPC 2.0 MCP 服务**：
+  - 桌面端开启本地控制 API 后自动挂载 `POST http://127.0.0.1:19198/mcp`，OpenWrt 端原生挂载 `POST http://<路由器IP>:9098/mcp`，支持 Claude Code、Cursor、Codex、Antigravity 等 AI 客户端直接零桥接接入。
+  - 内置 15+ 覆盖状态查询、订阅与手动规则管理、代理模式/节点切换、分组延迟测速、实时连接查询、离线路由模拟诊断、YAML 全局覆写真内核校验与保存等工具，并内置 `mio://guide/yaml`、`mio://guide/full` 与 `mio://state` 实时 MCP Resources。
+  - 「设置 → 高级与调试 → 本地控制 API 与 AI 接入」新增 **一键复制 MCP JSON**，桌面端自动注入当前 Bearer Token，OpenWrt 端按是否启用管理密码自动生成免鉴权或占位令牌配置。
+- **纵深安全与协议健壮性加固**：
+  - 新增 `AppConfig::redacted_for_mcp()` 统一脱敏，所有 MCP 状态与指南输出均自动隐藏 `controllerSecret`、管理密码、订阅链接中的敏感查询参数与自建节点私密 URI。
+  - 严格执行 JSON-RPC 2.0 校验、批量请求上限（32 条）与禁止批量 `initialize`；OpenWrt 端 `POST /mcp` 补齐浏览器 `Origin` 拦截与私有局域网/回环 `Host` 防 DNS Rebinding 校验；仅在真正调用 `get_state` / `mio://state` 时按需探测 TUN 权限，避免高耗时重复探测。
+
+### 30 天轻量历史流量统计与首页双栏重构
+- **全平台 30 天持久化流量归档**：
+  - 在 `crates/kaze-core` 新增轻量历史流量统计引擎（`traffic_stats.rs`），桌面端（500ms 连接追踪同步写入）与 OpenWrt 端（10s 轻量轮询聚合）统一持久化最近 30 天每日上传/下载字节数、Top 进程/局域网设备与 Top 真实落地节点排行，落盘采用原子临时文件 + `sync_all` 防断电损坏，并防护 OpenWrt 校时前时钟跳变。
+  - 结合 Mihomo 会话累计总流量（`uploadTotal` / `downloadTotal`）与单连接增量交叉对账，防止路由器低频轮询漏算短连接；清空统计时保留活跃连接与会话水位线，防止仍在传输的旧连接字节重新复活。
+- **首页重构为「实时速率曲线 + 历史统计」双栏视图**：
+  - 支持「今天 / 近 7 天 / 近 30 天」时间范围切换、每日上下行柱状图与 Top 进程（桌面）/ 局域网设备（OpenWrt）及落地节点排行切换，内置请求竞态防回写、窗口隐藏自动暂停轮询及清空数据二次确认保护。
+
+### 全平台静默自动更新与桌面三端开机自启修复
+- **统一更新缓存目录与 Windows 后台静默升级**：
+  - 将三端下载的安装包缓存统一迁至应用数据目录 `updates/`，避免系统临时目录被提前清理；Windows 端自动根据当前安装位置（`Program Files` vs `LocalAppData`）与注册表匹配对应 `.msi` 或 `-setup.exe` 安装包。
+  - Windows 升级支持后台无黑框静默覆盖安装并在完成后自动拉起新版（正确处理 `3010` 需重启返回码与用户取消），重启前优先关闭本地控制 API 释放 `:19198` 端口，消除新版启动监听冲突。
+- **Windows 原生 Win32 注册表开机自启与三端启动自修复**：
+  - Windows 端彻底替换易被杀软/编码干扰的 `reg.exe` 子进程调用，改用原生 `advapi32.dll` Win32 注册表 API 读写 `HKCU\...\Run`，并准确识别任务管理器 `StartupApproved\Run` 禁用态。
+  - 桌面三端在每次启动时自动核验并修复因覆盖升级、目录迁移或 AppImage 换路径导致失效的开机自启项（Windows 注册表、macOS `LaunchAgents` plist、Linux `.desktop`）。
+
+### Linux TUN 权限升级后自动恢复
+- **修复 `pkexec` 更新 `PATH` 丢失与 `.deb` `postinst` 持久化授权**：
+  - 修复 Linux 下通过 `pkexec` 覆盖安装更新时受限 `PATH` 导致找不到 `/sbin/setcap` / `/usr/sbin/setcap` 的问题；新增 `/etc/mio-tun-authorized` 授权标记与 `.deb` 安装后脚本 `postinst`，已授权免密 TUN 的 Debian/Ubuntu 设备在任意后续 `.deb` 升级后自动恢复 `cap_net_admin` + `cap_net_bind_service` 能力，不再反复弹出密码框。
+
 ## v1.2.1
 
 ### Windows / macOS 连接漏显示与 TUN 稳定性专项修复

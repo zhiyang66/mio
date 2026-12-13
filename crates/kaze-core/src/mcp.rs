@@ -797,7 +797,7 @@ mod tests {
         cfg.proxy_groups = default_proxy_groups();
         let service = AppService::new(Arc::new(Mutex::new(cfg)), Arc::new(MihomoManager::new()));
         let rt = McpRuntimeInfo {
-            app_version: "1.2.1".to_string(),
+            app_version: env!("CARGO_PKG_VERSION").to_string(),
             api_base_url: "http://127.0.0.1:19198/api".to_string(),
             is_openwrt: false,
             tun_permission: TunPermissionInfo {

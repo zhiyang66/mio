@@ -180,7 +180,7 @@ export function UpdateModal({
                 ) : (
                   <>
                     <Download size={14} />
-                    <span>下载并自动安装</span>
+                    <span>一键静默更新</span>
                   </>
                 )}
               </button>
@@ -264,7 +264,7 @@ export function UpdateModal({
               {info.hasUpdate
                 ? runtimeMode === "openwrt"
                   ? "发现新版本，支持一键下载校验（SHA256 + 架构冒烟自检 + 失败自动回滚）并重启路由器面板"
-                  : "发现新版本，点击「下载并自动安装」后将自动完成覆盖安装与重启"
+                  : "发现新版本，点击「一键静默更新」后将在后台下载、静默覆盖安装并自动重启"
                 : info.message}
             </div>
           </div>

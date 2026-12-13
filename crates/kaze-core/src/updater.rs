@@ -1043,10 +1043,18 @@ pub async fn download_app_update(
 ) -> Result<DownloadedUpdateResult> {
     let bytes = download_official_release_bytes(cfg, core_running, download_url).await?;
 
-    let dir = dirs::download_dir().unwrap_or_else(|| store::app_data_dir().join("updates"));
-    fs::create_dir_all(&dir).with_context(|| format!("创建下载目录失败: {}", dir.display()))?;
+    let dir = store::app_data_dir().join("updates");
+    fs::create_dir_all(&dir).with_context(|| format!("创建更新缓存目录失败: {}", dir.display()))?;
 
     let safe_name = sanitize_filename(asset_name);
+    if let Ok(entries) = fs::read_dir(&dir) {
+        for entry in entries.flatten() {
+            let p = entry.path();
+            if p.is_file() && p.file_name().and_then(|n| n.to_str()) != Some(safe_name.as_str()) {
+                let _ = fs::remove_file(&p);
+            }
+        }
+    }
     let final_path = dir.join(&safe_name);
     let part_path = dir.join(format!("{}.part", safe_name));
 

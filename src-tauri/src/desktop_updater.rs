@@ -2,7 +2,6 @@ use anyhow::{anyhow, Context, Result};
 use kaze_core::store;
 use std::fs;
 use std::path::{Path, PathBuf};
-#[cfg(not(target_os = "windows"))]
 use std::process::Command;
 
 #[cfg(target_os = "windows")]
@@ -131,6 +130,66 @@ fn strip_windows_verbatim_prefix(path_str: &str) -> String {
     } else {
         path_str.to_string()
     }
+}
+
+#[cfg(any(target_os = "windows", test))]
+fn ps_single_quote(s: &str) -> String {
+    format!("'{}'", s.replace('\'', "''"))
+}
+
+#[cfg(any(target_os = "windows", test))]
+fn build_windows_silent_update_script(
+    pid: u32,
+    installer_path: &str,
+    ext: &str,
+    relaunch_exe: &str,
+) -> String {
+    let installer_q = ps_single_quote(installer_path);
+    let relaunch_q = ps_single_quote(relaunch_exe);
+    let run_stmt = if ext == "msi" {
+        r#"$proc = Start-Process -FilePath 'msiexec.exe' -ArgumentList ('/i "' + $installer + '" /passive /norestart') -Wait -PassThru"#.to_string()
+    } else {
+        r#"$proc = Start-Process -FilePath $installer -ArgumentList '/S' -Wait -PassThru"#.to_string()
+    };
+    format!(
+        r#"$ErrorActionPreference = 'SilentlyContinue'
+$targetPid = {pid}
+$installer = {installer_q}
+$relaunchExe = {relaunch_q}
+try {{
+  for ($i = 0; $i -lt 40; $i++) {{
+    if (-not (Get-Process -Id $targetPid -ErrorAction SilentlyContinue)) {{ break }}
+    Start-Sleep -Milliseconds 500
+  }}
+  {run_stmt}
+  if ($proc -and $proc.ExitCode -eq 0) {{
+    $candidates = @(
+      $relaunchExe,
+      (Join-Path $env:LOCALAPPDATA 'Mio\kaze.exe'),
+      (Join-Path $env:LOCALAPPDATA 'Mio\Mio.exe'),
+      (Join-Path $env:ProgramFiles 'Mio\kaze.exe'),
+      (Join-Path $env:ProgramFiles 'Mio\Mio.exe')
+    )
+    foreach ($cand in $candidates) {{
+      if ($cand -and (Test-Path -LiteralPath $cand)) {{
+        Start-Process -FilePath $cand
+        break
+      }}
+    }}
+  }} else {{
+    Start-Process -FilePath $installer
+  }}
+}} finally {{
+  if ($MyInvocation.MyCommand.Path) {{
+    Remove-Item -LiteralPath $MyInvocation.MyCommand.Path -Force -ErrorAction SilentlyContinue
+  }}
+}}
+"#,
+        pid = pid,
+        installer_q = installer_q,
+        relaunch_q = relaunch_q,
+        run_stmt = run_stmt,
+    )
 }
 
 #[cfg(any(target_os = "macos", test))]
@@ -423,32 +482,44 @@ pub fn install_downloaded_update(file_path: &str) -> Result<InstallPlan> {
 
     #[cfg(target_os = "windows")]
     {
-        use std::ffi::OsStr;
-        use std::os::windows::ffi::OsStrExt;
-        let to_wide = |s: &str| -> Vec<u16> {
-            OsStr::new(s).encode_wide().chain(std::iter::once(0)).collect()
-        };
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x08000000;
+        const DETACHED_PROCESS: u32 = 0x00000008;
+
         let path_str = strip_windows_verbatim_prefix(&canonical.to_string_lossy());
-        if ext == "msi" {
-            let op = to_wide("open");
-            let file = to_wide("msiexec.exe");
-            let params = to_wide(&format!("/i \"{}\"", path_str));
-            let rc = unsafe {
-                ShellExecuteW(
-                    std::ptr::null_mut(),
-                    op.as_ptr(),
-                    file.as_ptr(),
-                    params.as_ptr(),
-                    std::ptr::null(),
-                    1,
-                )
-            };
-            if rc <= 32 {
-                return Err(anyhow!("启动 MSI 安装程序失败 (code {})", rc));
-            }
-            return Ok(InstallPlan::ExitForInstaller);
+        let relaunch_exe = std::env::current_exe()
+            .ok()
+            .map(|p| strip_windows_verbatim_prefix(&p.to_string_lossy()))
+            .unwrap_or_default();
+        let script_content =
+            build_windows_silent_update_script(std::process::id(), &path_str, &ext, &relaunch_exe);
+        let script_path =
+            std::env::temp_dir().join(format!("mio-silent-update-{}.ps1", uuid::Uuid::new_v4()));
+        let mut bom_bytes = vec![0xEF, 0xBB, 0xBF];
+        bom_bytes.extend_from_slice(script_content.as_bytes());
+        fs::write(&script_path, bom_bytes).context("写入 Windows 静默更新脚本失败")?;
+
+        let spawned = Command::new("powershell.exe")
+            .args([
+                "-NoProfile",
+                "-NonInteractive",
+                "-ExecutionPolicy",
+                "Bypass",
+                "-WindowStyle",
+                "Hidden",
+                "-File",
+            ])
+            .arg(&script_path)
+            .creation_flags(CREATE_NO_WINDOW | DETACHED_PROCESS)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn();
+
+        if spawned.is_err() {
+            let _ = fs::remove_file(&script_path);
+            open_external_target(&path_str)?;
         }
-        open_external_target(&path_str)?;
         return Ok(InstallPlan::ExitForInstaller);
     }
 
@@ -496,5 +567,22 @@ mod tests {
             strip_windows_verbatim_prefix(r"\\?\UNC\server\share\Mio.msi"),
             r"\\server\share\Mio.msi"
         );
+        let nsis = build_windows_silent_update_script(
+            4242,
+            r"C:\Users\O'Brien\AppData\Local\Mio\updates\Mio_1.2.2_x64-setup.exe",
+            "exe",
+            r"C:\Users\O'Brien\AppData\Local\Mio\kaze.exe",
+        );
+        assert!(nsis.contains("$targetPid = 4242"));
+        assert!(nsis.contains("O''Brien"));
+        assert!(nsis.contains("'/S'"));
+        let msi = build_windows_silent_update_script(
+            4242,
+            r"C:\Updates\Mio.msi",
+            "msi",
+            r"C:\Program Files\Mio\kaze.exe",
+        );
+        assert!(msi.contains("msiexec.exe"));
+        assert!(msi.contains("/passive /norestart"));
     }
 }

@@ -881,7 +881,7 @@ async fn install_app_update(
                 tokio::time::sleep(std::time::Duration::from_millis(300)).await;
                 app_exit.exit(0);
             });
-            Ok("已启动安装向导，客户端即将自动退出以完成覆盖安装...".to_string())
+            Ok("正在后台静默安装更新，完成后将自动重启客户端...".to_string())
         }
         desktop_updater::InstallPlan::OpenedFallback(msg) => Ok(msg),
     }

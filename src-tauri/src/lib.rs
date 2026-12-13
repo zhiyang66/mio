@@ -1237,7 +1237,11 @@ pub fn run() {
     ensure_linux_desktop_icon();
 
     let mut initial_cfg = store::load_config().unwrap_or_default();
-    initial_cfg.settings.launch_at_login = autostart::is_enabled();
+    let reconciled_autostart = autostart::reconcile_on_startup(initial_cfg.settings.launch_at_login);
+    if initial_cfg.settings.launch_at_login != reconciled_autostart {
+        initial_cfg.settings.launch_at_login = reconciled_autostart;
+        let _ = store::save_config(&initial_cfg);
+    }
     let config_arc = Arc::new(Mutex::new(initial_cfg.clone()));
     let core_arc = Arc::new(MihomoManager::new());
     let service = AppService::new(config_arc.clone(), core_arc.clone());

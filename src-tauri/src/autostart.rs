@@ -1,5 +1,5 @@
 use anyhow::{anyhow, Context, Result};
-#[cfg(any(target_os = "macos", test))]
+#[cfg(any(target_os = "macos", target_os = "windows", test))]
 use std::path::Path;
 #[cfg(any(target_os = "macos", target_os = "linux", test))]
 use std::path::PathBuf;
@@ -49,11 +49,54 @@ fn desktop_entry_is_active(content: &str) -> bool {
     true
 }
 
+#[cfg(any(target_os = "linux", test))]
+fn desktop_entry_matches_exec(content: &str, expected_exec: &str) -> bool {
+    if !desktop_entry_is_active(content) {
+        return false;
+    }
+    let want = format!("Exec={}", expected_exec);
+    content.lines().any(|line| line.trim() == want)
+}
+
+#[cfg(any(target_os = "windows", test))]
+fn normalize_win_run_target(raw: &str) -> String {
+    let trimmed = raw.trim();
+    let unquoted = if trimmed.starts_with('"') && trimmed.ends_with('"') && trimmed.len() >= 2 {
+        &trimmed[1..trimmed.len() - 1]
+    } else {
+        trimmed
+    };
+    let no_verbatim = if let Some(rest) = unquoted.strip_prefix(r"\\?\UNC\") {
+        format!(r"\\{}", rest)
+    } else if let Some(rest) = unquoted.strip_prefix(r"\\?\") {
+        rest.to_string()
+    } else {
+        unquoted.to_string()
+    };
+    no_verbatim.replace('/', "\\").to_ascii_lowercase()
+}
+
+#[cfg(any(target_os = "windows", test))]
+fn windows_run_value_matches_exe(reg_value: &str, current_exe: &Path) -> bool {
+    let cur = normalize_win_run_target(&current_exe.to_string_lossy());
+    let val = normalize_win_run_target(reg_value);
+    !cur.is_empty() && cur == val
+}
+
 #[cfg(target_os = "linux")]
 fn linux_autostart_path() -> Result<PathBuf> {
     let cfg_dir = dirs::config_dir()
         .ok_or_else(|| anyhow!("无法定位用户配置目录 (~/.config)"))?;
     Ok(cfg_dir.join("autostart").join("kaze.desktop"))
+}
+
+#[cfg(target_os = "linux")]
+fn linux_current_target() -> Result<PathBuf> {
+    Ok(std::env::var("APPIMAGE")
+        .ok()
+        .filter(|v| !v.trim().is_empty())
+        .map(PathBuf::from)
+        .unwrap_or(std::env::current_exe().context("无法获取当前客户端可执行文件路径")?))
 }
 
 #[cfg(target_os = "macos")]
@@ -66,19 +109,216 @@ fn macos_plist_path() -> Result<PathBuf> {
 }
 
 #[cfg(target_os = "windows")]
-const WIN_RUN_KEY: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run";
-#[cfg(target_os = "windows")]
-const WIN_RUN_VALUE: &str = "Mio";
-#[cfg(target_os = "windows")]
-const WIN_RUN_LEGACY_VALUE: &str = "MihomoMetaDesktop";
+mod win_reg {
+    use anyhow::{anyhow, Result};
+    use std::ffi::OsStr;
+    use std::os::windows::ffi::OsStrExt;
 
-#[cfg(target_os = "windows")]
-fn win_silent_reg() -> std::process::Command {
-    use std::os::windows::process::CommandExt;
-    const CREATE_NO_WINDOW: u32 = 0x08000000;
-    let mut cmd = std::process::Command::new("reg");
-    cmd.creation_flags(CREATE_NO_WINDOW);
-    cmd
+    pub const RUN_SUBKEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
+    pub const RUN_VALUE: &str = "Mio";
+    pub const RUN_LEGACY_VALUE: &str = "MihomoMetaDesktop";
+
+    type HKEY = isize;
+    const HKEY_CURRENT_USER: HKEY = 0x8000_0001_u32 as i32 as isize;
+    const KEY_QUERY_VALUE: u32 = 0x0001;
+    const KEY_SET_VALUE: u32 = 0x0002;
+    const REG_SZ: u32 = 1;
+    const REG_EXPAND_SZ: u32 = 2;
+    const ERROR_SUCCESS: i32 = 0;
+    const ERROR_FILE_NOT_FOUND: i32 = 2;
+
+    #[link(name = "advapi32")]
+    extern "system" {
+        fn RegOpenKeyExW(
+            h_key: HKEY,
+            lp_sub_key: *const u16,
+            ul_options: u32,
+            sam_desired: u32,
+            phk_result: *mut HKEY,
+        ) -> i32;
+        fn RegCreateKeyExW(
+            h_key: HKEY,
+            lp_sub_key: *const u16,
+            reserved: u32,
+            lp_class: *const u16,
+            dw_options: u32,
+            sam_desired: u32,
+            lp_security_attributes: *mut std::ffi::c_void,
+            phk_result: *mut HKEY,
+            lpdw_disposition: *mut u32,
+        ) -> i32;
+        fn RegQueryValueExW(
+            h_key: HKEY,
+            lp_value_name: *const u16,
+            lp_reserved: *mut u32,
+            lp_type: *mut u32,
+            lp_data: *mut u8,
+            lpcb_data: *mut u32,
+        ) -> i32;
+        fn RegSetValueExW(
+            h_key: HKEY,
+            lp_value_name: *const u16,
+            reserved: u32,
+            dw_type: u32,
+            lp_data: *const u8,
+            cb_data: u32,
+        ) -> i32;
+        fn RegDeleteValueW(h_key: HKEY, lp_value_name: *const u16) -> i32;
+        fn RegCloseKey(h_key: HKEY) -> i32;
+    }
+
+    fn to_wide(s: &str) -> Vec<u16> {
+        OsStr::new(s)
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect()
+    }
+
+    pub fn read_run_value(value_name: &str) -> Option<String> {
+        let subkey = to_wide(RUN_SUBKEY);
+        let name = to_wide(value_name);
+        let mut hkey: HKEY = 0;
+        let rc = unsafe {
+            RegOpenKeyExW(
+                HKEY_CURRENT_USER,
+                subkey.as_ptr(),
+                0,
+                KEY_QUERY_VALUE,
+                &mut hkey,
+            )
+        };
+        if rc != ERROR_SUCCESS {
+            return None;
+        }
+        let mut val_type: u32 = 0;
+        let mut byte_len: u32 = 0;
+        let rc_size = unsafe {
+            RegQueryValueExW(
+                hkey,
+                name.as_ptr(),
+                std::ptr::null_mut(),
+                &mut val_type,
+                std::ptr::null_mut(),
+                &mut byte_len,
+            )
+        };
+        if rc_size != ERROR_SUCCESS || byte_len == 0 || (val_type != REG_SZ && val_type != REG_EXPAND_SZ)
+        {
+            unsafe {
+                RegCloseKey(hkey);
+            }
+            return None;
+        }
+        let mut buf = vec![0u8; byte_len as usize];
+        let rc_read = unsafe {
+            RegQueryValueExW(
+                hkey,
+                name.as_ptr(),
+                std::ptr::null_mut(),
+                &mut val_type,
+                buf.as_mut_ptr(),
+                &mut byte_len,
+            )
+        };
+        unsafe {
+            RegCloseKey(hkey);
+        }
+        if rc_read != ERROR_SUCCESS {
+            return None;
+        }
+        let u16_len = (byte_len as usize) / 2;
+        let mut wide = Vec::with_capacity(u16_len);
+        for chunk in buf[..u16_len * 2].chunks_exact(2) {
+            wide.push(u16::from_le_bytes([chunk[0], chunk[1]]));
+        }
+        while wide.last() == Some(&0) {
+            wide.pop();
+        }
+        Some(String::from_utf16_lossy(&wide))
+    }
+
+    pub fn write_run_value(value_name: &str, value: &str) -> Result<()> {
+        let subkey = to_wide(RUN_SUBKEY);
+        let name = to_wide(value_name);
+        let wide_val = to_wide(value);
+        let mut hkey: HKEY = 0;
+        let rc_open = unsafe {
+            RegCreateKeyExW(
+                HKEY_CURRENT_USER,
+                subkey.as_ptr(),
+                0,
+                std::ptr::null(),
+                0,
+                KEY_SET_VALUE,
+                std::ptr::null_mut(),
+                &mut hkey,
+                std::ptr::null_mut(),
+            )
+        };
+        if rc_open != ERROR_SUCCESS {
+            return Err(anyhow!(
+                "打开 Windows 开机自启注册表项失败 (code {})",
+                rc_open
+            ));
+        }
+        let byte_len = (wide_val.len() * std::mem::size_of::<u16>()) as u32;
+        let rc_set = unsafe {
+            RegSetValueExW(
+                hkey,
+                name.as_ptr(),
+                0,
+                REG_SZ,
+                wide_val.as_ptr().cast::<u8>(),
+                byte_len,
+            )
+        };
+        unsafe {
+            RegCloseKey(hkey);
+        }
+        if rc_set != ERROR_SUCCESS {
+            return Err(anyhow!(
+                "写入 Windows 开机自启注册表项失败 (code {})",
+                rc_set
+            ));
+        }
+        Ok(())
+    }
+
+    pub fn delete_run_value(value_name: &str) -> Result<()> {
+        let subkey = to_wide(RUN_SUBKEY);
+        let name = to_wide(value_name);
+        let mut hkey: HKEY = 0;
+        let rc_open = unsafe {
+            RegOpenKeyExW(
+                HKEY_CURRENT_USER,
+                subkey.as_ptr(),
+                0,
+                KEY_SET_VALUE,
+                &mut hkey,
+            )
+        };
+        if rc_open == ERROR_FILE_NOT_FOUND {
+            return Ok(());
+        }
+        if rc_open != ERROR_SUCCESS {
+            return Err(anyhow!(
+                "打开 Windows 开机自启注册表项失败 (code {})",
+                rc_open
+            ));
+        }
+        let rc_del = unsafe { RegDeleteValueW(hkey, name.as_ptr()) };
+        unsafe {
+            RegCloseKey(hkey);
+        }
+        if rc_del == ERROR_SUCCESS || rc_del == ERROR_FILE_NOT_FOUND {
+            Ok(())
+        } else {
+            Err(anyhow!(
+                "删除 Windows 开机自启注册表项失败 (code {})",
+                rc_del
+            ))
+        }
+    }
 }
 
 pub fn is_enabled() -> bool {
@@ -100,19 +340,66 @@ pub fn is_enabled() -> bool {
 
     #[cfg(target_os = "windows")]
     {
-        let cur = win_silent_reg()
-            .args(["query", WIN_RUN_KEY, "/v", WIN_RUN_VALUE])
-            .output()
-            .map(|o| o.status.success())
-            .unwrap_or(false);
-        if cur {
-            return true;
+        win_reg::read_run_value(win_reg::RUN_VALUE).is_some()
+            || win_reg::read_run_value(win_reg::RUN_LEGACY_VALUE).is_some()
+    }
+
+    #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
+    {
+        false
+    }
+}
+
+/// Reconciles persisted `launch_at_login` preference with the OS startup entry on boot.
+/// If the user enabled autostart in `config.json` but an installer upgrade cleared the
+/// OS entry or moved the executable path, this automatically restores and repairs it.
+pub fn reconcile_on_startup(configured_enabled: bool) -> bool {
+    if !configured_enabled {
+        return is_enabled();
+    }
+
+    #[cfg(target_os = "windows")]
+    {
+        let needs_repair = match std::env::current_exe() {
+            Ok(exe) => match win_reg::read_run_value(win_reg::RUN_VALUE) {
+                Some(val) => {
+                    !windows_run_value_matches_exe(&val, &exe)
+                        || win_reg::read_run_value(win_reg::RUN_LEGACY_VALUE).is_some()
+                }
+                None => true,
+            },
+            Err(_) => !is_enabled(),
+        };
+        if needs_repair {
+            let _ = set_enabled(true);
         }
-        win_silent_reg()
-            .args(["query", WIN_RUN_KEY, "/v", WIN_RUN_LEGACY_VALUE])
-            .output()
-            .map(|o| o.status.success())
-            .unwrap_or(false)
+        return is_enabled();
+    }
+
+    #[cfg(target_os = "linux")]
+    {
+        let needs_repair = match (linux_autostart_path(), linux_current_target()) {
+            (Ok(path), Ok(target)) => match std::fs::read_to_string(&path) {
+                Ok(content) => {
+                    let expected = escape_desktop_exec(&target.to_string_lossy());
+                    !desktop_entry_matches_exec(&content, &expected)
+                }
+                Err(_) => true,
+            },
+            _ => !is_enabled(),
+        };
+        if needs_repair {
+            let _ = set_enabled(true);
+        }
+        return is_enabled();
+    }
+
+    #[cfg(target_os = "macos")]
+    {
+        if !is_enabled() {
+            let _ = set_enabled(true);
+        }
+        return is_enabled();
     }
 
     #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
@@ -132,11 +419,7 @@ pub fn set_enabled(enable: bool) -> Result<()> {
                 Err(e) => return Err(e).context("移除开机自启配置失败"),
             }
         }
-        let target = std::env::var("APPIMAGE")
-            .ok()
-            .filter(|v| !v.trim().is_empty())
-            .map(PathBuf::from)
-            .unwrap_or(std::env::current_exe().context("无法获取当前客户端可执行文件路径")?);
+        let target = linux_current_target()?;
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent).context("创建 autostart 目录失败")?;
         }
@@ -211,12 +494,8 @@ pub fn set_enabled(enable: bool) -> Result<()> {
     #[cfg(target_os = "windows")]
     {
         if !enable {
-            let _ = win_silent_reg()
-                .args(["delete", WIN_RUN_KEY, "/v", WIN_RUN_VALUE, "/f"])
-                .status();
-            let _ = win_silent_reg()
-                .args(["delete", WIN_RUN_KEY, "/v", WIN_RUN_LEGACY_VALUE, "/f"])
-                .status();
+            win_reg::delete_run_value(win_reg::RUN_VALUE)?;
+            let _ = win_reg::delete_run_value(win_reg::RUN_LEGACY_VALUE);
             if is_enabled() {
                 return Err(anyhow!("关闭 Windows 开机自启失败"));
             }
@@ -224,30 +503,19 @@ pub fn set_enabled(enable: bool) -> Result<()> {
         }
         let exe = std::env::current_exe().context("无法获取当前客户端路径")?;
         let exe_str = exe.to_string_lossy();
-        if exe_str.contains('"') || exe_str.contains('\n') || exe_str.contains('\r') {
+        let clean_exe = if let Some(rest) = exe_str.strip_prefix(r"\\?\UNC\") {
+            format!(r"\\{}", rest)
+        } else if let Some(rest) = exe_str.strip_prefix(r"\\?\") {
+            rest.to_string()
+        } else {
+            exe_str.to_string()
+        };
+        if clean_exe.contains('"') || clean_exe.contains('\n') || clean_exe.contains('\r') {
             return Err(anyhow!("客户端路径包含非法字符，无法写入注册表"));
         }
-        let value = format!("\"{}\"", exe_str);
-        let st = win_silent_reg()
-            .args([
-                "add",
-                WIN_RUN_KEY,
-                "/v",
-                WIN_RUN_VALUE,
-                "/t",
-                "REG_SZ",
-                "/d",
-                &value,
-                "/f",
-            ])
-            .status()
-            .context("调用 reg.exe 写入开机自启失败")?;
-        if !st.success() {
-            return Err(anyhow!("写入 Windows 开机自启注册表项失败"));
-        }
-        let _ = win_silent_reg()
-            .args(["delete", WIN_RUN_KEY, "/v", WIN_RUN_LEGACY_VALUE, "/f"])
-            .status();
+        let value = format!("\"{}\"", clean_exe);
+        win_reg::write_run_value(win_reg::RUN_VALUE, &value)?;
+        let _ = win_reg::delete_run_value(win_reg::RUN_LEGACY_VALUE);
         Ok(())
     }
 
@@ -276,6 +544,31 @@ mod tests {
             "[Desktop Entry]\nX-GNOME-Autostart-enabled=false\n"
         ));
         assert!(!desktop_entry_is_active("[Desktop Entry]\nHidden=true\n"));
+        assert!(desktop_entry_matches_exec(
+            "[Desktop Entry]\nExec=/usr/bin/kaze\nX-GNOME-Autostart-enabled=true\n",
+            "/usr/bin/kaze"
+        ));
+        assert!(!desktop_entry_matches_exec(
+            "[Desktop Entry]\nExec=/old/path/kaze\nX-GNOME-Autostart-enabled=true\n",
+            "/usr/bin/kaze"
+        ));
+    }
+
+    #[test]
+    fn windows_run_target_matching_normalizes_quotes_case_and_verbatim() {
+        let exe = Path::new(r"C:\Users\Alice\AppData\Local\Mio\kaze.exe");
+        assert!(windows_run_value_matches_exe(
+            r#""C:\Users\Alice\AppData\Local\Mio\kaze.exe""#,
+            exe
+        ));
+        assert!(windows_run_value_matches_exe(
+            r"\\?\c:\users\alice\appdata\local\mio\kaze.exe",
+            exe
+        ));
+        assert!(!windows_run_value_matches_exe(
+            r#""C:\Program Files\Mio\kaze.exe""#,
+            exe
+        ));
     }
 
     #[test]

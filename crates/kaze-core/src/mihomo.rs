@@ -3,6 +3,7 @@ use crate::models::{
     AppConfig, ConnectionItem, ConnectionsSnapshot, CoreStatus, LogEntry, ProxiesOverview,
     ProxyGroupItem, ProxyNodeItem, SubscriptionTrafficInfo, TrafficSnapshot, TunPermissionInfo,
 };
+use crate::traffic_stats::{TrafficStatsSnapshot, TrafficStatsStore};
 use crate::{store, sub_fetch};
 use anyhow::{anyhow, Context, Result};
 use chrono::{Local, Utc};
@@ -204,6 +205,7 @@ pub struct MihomoManager {
     node_providers: Arc<Mutex<HashMap<String, String>>>,
     active_ctrl: Arc<Mutex<Option<(String, String, bool)>>>,
     conn_tracker: Arc<Mutex<ConnectionTracker>>,
+    traffic_stats: Arc<Mutex<TrafficStatsStore>>,
     tracker_task: std::sync::Mutex<Option<tokio::task::JoinHandle<()>>>,
     http: Client,
 }
@@ -237,6 +239,7 @@ impl MihomoManager {
             node_providers: Arc::new(Mutex::new(HashMap::new())),
             active_ctrl: Arc::new(Mutex::new(None)),
             conn_tracker: Arc::new(Mutex::new(ConnectionTracker::default())),
+            traffic_stats: Arc::new(Mutex::new(TrafficStatsStore::load_default())),
             tracker_task: std::sync::Mutex::new(None),
             http,
         }
@@ -620,18 +623,24 @@ impl MihomoManager {
 
     async fn start_connection_tracker(&self, base_url: String, auth_header: String) {
         self.abort_tracker_task();
-        // Skip background tracker on OpenWrt routers to preserve minimal RAM/CPU footprint
-        if is_openwrt_runtime() {
-            return;
-        }
+        let is_openwrt = is_openwrt_runtime();
         let http = self.http.clone();
         let tracker = self.conn_tracker.clone();
+        let stats = self.traffic_stats.clone();
         let weak_child = Arc::downgrade(&self.child);
         let url = format!("{}/connections", base_url);
         let handle = tokio::spawn(async move {
             let mut consecutive_errors: u32 = 0;
             loop {
-                let delay_ms = if consecutive_errors >= 6 { 1500 } else { 500 };
+                // Desktop: 500ms for smooth closed-connection history + stats;
+                // OpenWrt: 10s ultra-light stats-only polling to keep CPU/RAM/flash impact negligible.
+                let delay_ms = if is_openwrt {
+                    if consecutive_errors >= 3 { 20_000 } else { 10_000 }
+                } else if consecutive_errors >= 6 {
+                    1500
+                } else {
+                    500
+                };
                 tokio::time::sleep(Duration::from_millis(delay_ms)).await;
                 let Some(child_arc) = weak_child.upgrade() else {
                     break;
@@ -644,10 +653,15 @@ impl MihomoManager {
                     }
                 };
                 if !alive {
-                    tracker
-                        .lock()
-                        .await
-                        .flush_active_as_closed(Utc::now().timestamp_millis());
+                    if !is_openwrt {
+                        tracker
+                            .lock()
+                            .await
+                            .flush_active_as_closed(Utc::now().timestamp_millis());
+                    }
+                    let mut st = stats.lock().await;
+                    st.reset_active_watermarks();
+                    let _ = st.flush_now();
                     break;
                 }
                 let res = http
@@ -661,8 +675,13 @@ impl MihomoManager {
                         if let Ok(val) = resp.json::<Value>().await {
                             consecutive_errors = 0;
                             let (_, _, _, conns) = parse_connections_payload(&val);
-                            let now_ms = Utc::now().timestamp_millis();
-                            tracker.lock().await.ingest(&conns, now_ms);
+                            if !is_openwrt {
+                                let now_ms = Utc::now().timestamp_millis();
+                                tracker.lock().await.ingest(&conns, now_ms);
+                            }
+                            let mut st = stats.lock().await;
+                            st.ingest(&conns, is_openwrt);
+                            st.flush_if_due(is_openwrt);
                         } else {
                             consecutive_errors = consecutive_errors.saturating_add(1);
                         }
@@ -684,6 +703,18 @@ impl MihomoManager {
             .lock()
             .await
             .flush_active_as_closed(Utc::now().timestamp_millis());
+        let mut st = self.traffic_stats.lock().await;
+        st.reset_active_watermarks();
+        let _ = st.flush_now();
+    }
+
+    pub async fn get_traffic_stats(&self, days: usize) -> TrafficStatsSnapshot {
+        let is_openwrt = is_openwrt_runtime();
+        self.traffic_stats.lock().await.snapshot(days, is_openwrt)
+    }
+
+    pub async fn clear_traffic_stats(&self) -> Result<()> {
+        self.traffic_stats.lock().await.clear()
     }
 
     pub async fn stop(&self) -> Result<()> {

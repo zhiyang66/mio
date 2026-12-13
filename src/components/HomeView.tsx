@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   ArrowRight,
   Check,
@@ -10,7 +10,9 @@ import {
   SignalHigh,
   SignalLow,
   SignalMedium,
+  Trash2,
 } from "lucide-react";
+import { api } from "../lib/api";
 import { formatAxisRate, formatBytes, formatRate } from "../lib/format";
 import { SlidingTabs } from "./SlidingTabs";
 import {
@@ -30,6 +32,7 @@ import type {
   RuntimeMode,
   Subscription,
   TrafficSnapshot,
+  TrafficStatsSnapshot,
 } from "../types";
 
 interface HomeViewProps {
@@ -237,8 +240,58 @@ export function HomeView({
     label: formatAxisRate(niceMax * r),
   }));
 
-  const downCurve = buildSvgCurve(downHistory, niceMax, 68, 990, 20, 190);
-  const upCurve = buildSvgCurve(upHistory, niceMax, 68, 990, 20, 190);
+  const [statsDays, setStatsDays] = useState<7 | 30>(7);
+  const [statsRankTab, setStatsRankTab] = useState<"apps" | "nodes">("apps");
+  const [trafficStats, setTrafficStats] = useState<TrafficStatsSnapshot | null>(null);
+  const [clearingStats, setClearingStats] = useState(false);
+
+  const loadTrafficStats = useCallback(async (days: 7 | 30) => {
+    try {
+      const snap = await api.getTrafficStats(days);
+      setTrafficStats(snap);
+    } catch {
+      // Ignore transient poll errors
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadTrafficStats(statsDays);
+    const timer = window.setInterval(() => {
+      void loadTrafficStats(statsDays);
+    }, 30_000);
+    return () => window.clearInterval(timer);
+  }, [statsDays, loadTrafficStats]);
+
+  const handleClearStats = async () => {
+    if (clearingStats) return;
+    setClearingStats(true);
+    try {
+      await api.clearTrafficStats();
+      await loadTrafficStats(statsDays);
+    } finally {
+      setClearingStats(false);
+    }
+  };
+
+  const dailyBuckets = trafficStats?.daily ?? [];
+  const maxDailyTotal = useMemo(() => {
+    const m = dailyBuckets.reduce((acc, b) => Math.max(acc, b.download + b.upload), 0);
+    return Math.max(m, 1);
+  }, [dailyBuckets]);
+
+  const activeRankItems = useMemo(() => {
+    if (!trafficStats) return [];
+    const list = statsRankTab === "apps" ? trafficStats.topApps : trafficStats.topNodes;
+    return list.slice(0, 4);
+  }, [trafficStats, statsRankTab]);
+
+  const maxRankTotal = useMemo(() => {
+    const m = activeRankItems.reduce((acc, it) => Math.max(acc, it.download + it.upload), 0);
+    return Math.max(m, 1);
+  }, [activeRankItems]);
+
+  const downCurve = buildSvgCurve(downHistory, niceMax, 64, 590, 20, 190);
+  const upCurve = buildSvgCurve(upHistory, niceMax, 64, 590, 20, 190);
 
   return (
     <div className="workspace-inner">
@@ -446,30 +499,6 @@ export function HomeView({
           </div>
         </article>
 
-        <article
-          className="card kpi-card clickable"
-          onClick={() => onGoTab("subscriptions")}
-        >
-          <header className="kpi-head">
-            <span>本次累计流量</span>
-            <span className="mono" style={{ fontSize: 11, color: "var(--primary)" }}>
-              下行 {downRatio}%
-            </span>
-          </header>
-          <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-            <div style={{ display: "flex", alignItems: "baseline", gap: 6 }}>
-              <span className="kpi-value-lg mono">{formatBytes(totalTraffic)}</span>
-              <span className="kpi-sub mono">· {proxies.totalNodes} 节点</span>
-            </div>
-            <div className="progress-track">
-              <div
-                className="progress-fill"
-                style={{ width: `${Math.max(4, downRatio)}%` }}
-              />
-            </div>
-          </div>
-        </article>
-
         <article className="card kpi-card">
           <header className="kpi-head">
             <span style={{ whiteSpace: "nowrap" }}>本地入口</span>
@@ -500,120 +529,338 @@ export function HomeView({
             </div>
             <div className="kpi-sub">
               {settings.useClientRules
-                ? `多合一模式 · 已启用 ${enabledSubs.length} 个订阅`
-                : `单订阅独占 · 共 ${subscriptions.length} 个配置`}
+                ? `多合一模式 · ${enabledSubs.length} 订阅 · ${proxies.totalNodes} 节点`
+                : `单订阅独占 · ${subscriptions.length} 配置 · ${proxies.totalNodes} 节点`}
             </div>
           </div>
         </article>
       </section>
 
-      {/* Section 3: Full-Width Real-Time Traffic Speed Chart */}
-      <section
-        aria-label="实时流量速率曲线"
-        className="card card-pad"
-        style={{ display: "flex", flexDirection: "column", gap: 12 }}
-      >
-        <div className="section-head-row">
-          <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
-            <h2 className="section-title">实时流量速率</h2>
-            <span className="badge badge-neutral">实时监控 · 60 秒窗口</span>
+      {/* Section 3: Split Real-Time Traffic Speed + Historical Traffic Stats */}
+      <div className="traffic-panels-grid">
+        <section
+          aria-label="实时流量速率曲线"
+          className="card card-pad traffic-panel-card"
+        >
+          <div className="section-head-row">
+            <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+              <h2 className="section-title">实时流量速率</h2>
+              <span className="badge badge-neutral">60s 实时</span>
+            </div>
+            <div className="chart-legend" style={{ gap: 10, fontSize: 12 }}>
+              <span className="chart-legend-item">
+                <span className="legend-dot" style={{ background: "var(--download)" }} />
+                <span className="mono" style={{ color: "var(--download)", fontWeight: 500 }}>
+                  ↓ {formatRate(traffic.down)}
+                </span>
+              </span>
+              <span className="chart-legend-item">
+                <span className="legend-dot" style={{ background: "var(--upload)" }} />
+                <span className="mono" style={{ color: "var(--upload)", fontWeight: 500 }}>
+                  ↑ {formatRate(traffic.up)}
+                </span>
+              </span>
+              <span className="chart-legend-item" title="60 秒下载峰值">
+                <span style={{ color: "var(--text-sub)" }}>峰值</span>
+                <span className="mono" style={{ color: "var(--text)", fontWeight: 500 }}>
+                  {formatRate(peakDown)}
+                </span>
+              </span>
+            </div>
           </div>
-          <div className="chart-legend">
-            <span className="chart-legend-item">
-              <span className="legend-dot" style={{ background: "var(--download)" }} />
-              <span style={{ color: "var(--text-sub)" }}>下载:</span>
-              <span className="mono" style={{ color: "var(--download)", fontWeight: 500 }}>
-                {formatRate(traffic.down)}
-              </span>
-            </span>
-            <span className="chart-legend-item">
-              <span className="legend-dot" style={{ background: "var(--upload)" }} />
-              <span style={{ color: "var(--text-sub)" }}>上传:</span>
-              <span className="mono" style={{ color: "var(--upload)", fontWeight: 500 }}>
-                {formatRate(traffic.up)}
-              </span>
-            </span>
-            <span className="chart-legend-item">
-              <span style={{ color: "var(--text-sub)" }}>峰值:</span>
-              <span className="mono" style={{ color: "var(--text)", fontWeight: 500 }}>
-                {formatRate(peakDown)}
-              </span>
-            </span>
-          </div>
-        </div>
 
-        <div className="chart-svg-wrap">
-          <svg
-            viewBox="0 0 1000 220"
-            style={{ width: "100%", height: "100%", display: "block", overflow: "visible" }}
-            role="img"
-            aria-label="过去60秒实时上传与下载速率折线图"
-          >
-            <defs>
-              <linearGradient id="downloadGrad" x1="0" y1="0" x2="0" y2="1">
-                <stop offset="0%" stopColor="var(--download)" stopOpacity="0.22" />
-                <stop offset="100%" stopColor="var(--download)" stopOpacity="0.01" />
-              </linearGradient>
-              <linearGradient id="uploadGrad" x1="0" y1="0" x2="0" y2="1">
-                <stop offset="0%" stopColor="var(--upload)" stopOpacity="0.20" />
-                <stop offset="100%" stopColor="var(--upload)" stopOpacity="0.01" />
-              </linearGradient>
-            </defs>
+          <div className="chart-svg-wrap" style={{ flex: 1, minHeight: 196 }}>
+            <svg
+              viewBox="0 0 600 220"
+              style={{ width: "100%", height: "100%", display: "block", overflow: "visible" }}
+              role="img"
+              aria-label="过去60秒实时上传与下载速率折线图"
+            >
+              <defs>
+                <linearGradient id="downloadGrad" x1="0" y1="0" x2="0" y2="1">
+                  <stop offset="0%" stopColor="var(--download)" stopOpacity="0.22" />
+                  <stop offset="100%" stopColor="var(--download)" stopOpacity="0.01" />
+                </linearGradient>
+                <linearGradient id="uploadGrad" x1="0" y1="0" x2="0" y2="1">
+                  <stop offset="0%" stopColor="var(--upload)" stopOpacity="0.20" />
+                  <stop offset="100%" stopColor="var(--upload)" stopOpacity="0.01" />
+                </linearGradient>
+              </defs>
 
-            <g stroke="var(--border)" strokeWidth="1" strokeDasharray="3 3">
-              {yTicks.slice(0, 5).map((t) => (
-                <line key={t.y} x1="68" y1={t.y} x2="990" y2={t.y} />
-              ))}
-            </g>
-            <line x1="68" y1="190" x2="990" y2="190" stroke="var(--border)" strokeWidth="1" />
+              <g stroke="var(--border)" strokeWidth="1" strokeDasharray="3 3">
+                {yTicks.slice(0, 5).map((t) => (
+                  <line key={t.y} x1="64" y1={t.y} x2="590" y2={t.y} />
+                ))}
+              </g>
+              <line x1="64" y1="190" x2="590" y2="190" stroke="var(--border)" strokeWidth="1" />
 
-            <g stroke="var(--surface-container)" strokeWidth="1">
-              <line x1="298" y1="20" x2="298" y2="190" />
-              <line x1="529" y1="20" x2="529" y2="190" />
-              <line x1="760" y1="20" x2="760" y2="190" />
-              <line x1="990" y1="20" x2="990" y2="190" />
-            </g>
+              <g stroke="var(--surface-container)" strokeWidth="1">
+                <line x1="196" y1="20" x2="196" y2="190" />
+                <line x1="327" y1="20" x2="327" y2="190" />
+                <line x1="459" y1="20" x2="459" y2="190" />
+                <line x1="590" y1="20" x2="590" y2="190" />
+              </g>
 
-            <g fill="var(--text-sub)" fontFamily="var(--font-mono)" fontSize="11">
-              {yTicks.map((t) => (
-                <text key={t.y} x="60" y={t.y + 4} textAnchor="end">
-                  {t.label}
+              <g fill="var(--text-sub)" fontFamily="var(--font-mono)" fontSize="11">
+                {yTicks.map((t) => (
+                  <text key={t.y} x="58" y={t.y + 4} textAnchor="end">
+                    {t.label}
+                  </text>
+                ))}
+              </g>
+
+              <g fill="var(--text-sub)" fontFamily="var(--font-mono)" fontSize="11">
+                <text x="64" y="210" textAnchor="start">
+                  60s
                 </text>
-              ))}
-            </g>
+                <text x="327" y="210" textAnchor="middle">
+                  30s
+                </text>
+                <text x="590" y="210" textAnchor="end">
+                  0s (实时)
+                </text>
+              </g>
 
-            <g fill="var(--text-sub)" fontFamily="var(--font-mono)" fontSize="11">
-              <text x="68" y="210" textAnchor="start">
-                60s
-              </text>
-              <text x="529" y="210" textAnchor="middle">
-                30s
-              </text>
-              <text x="990" y="210" textAnchor="end">
-                0s (实时)
-              </text>
-            </g>
+              <path d={downCurve.area} fill="url(#downloadGrad)" />
+              <path
+                d={downCurve.line}
+                fill="none"
+                stroke="var(--download)"
+                strokeWidth="2.5"
+                strokeLinecap="round"
+              />
 
-            <path d={downCurve.area} fill="url(#downloadGrad)" />
-            <path
-              d={downCurve.line}
-              fill="none"
-              stroke="var(--download)"
-              strokeWidth="2.5"
-              strokeLinecap="round"
-            />
+              <path d={upCurve.area} fill="url(#uploadGrad)" />
+              <path
+                d={upCurve.line}
+                fill="none"
+                stroke="var(--upload)"
+                strokeWidth="2"
+                strokeLinecap="round"
+              />
+            </svg>
+          </div>
+        </section>
 
-            <path d={upCurve.area} fill="url(#uploadGrad)" />
-            <path
-              d={upCurve.line}
-              fill="none"
-              stroke="var(--upload)"
-              strokeWidth="2"
-              strokeLinecap="round"
-            />
-          </svg>
-        </div>
-      </section>
+        <section
+          aria-label="历史流量统计"
+          className="card card-pad traffic-panel-card"
+        >
+          <div className="section-head-row">
+            <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+              <h2 className="section-title">历史流量统计</h2>
+              <span className="badge badge-neutral">
+                近 {statsDays} 天
+              </span>
+            </div>
+            <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+              <div className="stats-rank-tabs" role="tablist" aria-label="统计周期">
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={statsDays === 7}
+                  className={`stats-rank-tab ${statsDays === 7 ? "active" : ""}`}
+                  onClick={() => setStatsDays(7)}
+                >
+                  7天
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={statsDays === 30}
+                  className={`stats-rank-tab ${statsDays === 30 ? "active" : ""}`}
+                  onClick={() => setStatsDays(30)}
+                >
+                  30天
+                </button>
+              </div>
+              <button
+                type="button"
+                className="btn btn-ghost btn-sm"
+                title="清空历史流量统计"
+                disabled={clearingStats}
+                onClick={() => void handleClearStats()}
+                style={{ padding: "4px 6px" }}
+              >
+                <Trash2 size={13} />
+              </button>
+            </div>
+          </div>
+
+          <div className="stats-summary-strip">
+            <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
+              <span title={`本次核心运行累计 · 下行占比 ${downRatio}%`}>
+                本次{" "}
+                <strong className="mono" style={{ color: "var(--text)" }}>
+                  {formatBytes(totalTraffic)}
+                </strong>
+              </span>
+              <span>
+                今日{" "}
+                <strong className="mono" style={{ color: "var(--primary)" }}>
+                  {formatBytes(
+                    (trafficStats?.todayDownload ?? 0) + (trafficStats?.todayUpload ?? 0)
+                  )}
+                </strong>
+              </span>
+              <span>
+                近{statsDays}天{" "}
+                <strong className="mono" style={{ color: "var(--text)" }}>
+                  {formatBytes(
+                    (trafficStats?.totalDownload ?? 0) + (trafficStats?.totalUpload ?? 0)
+                  )}
+                </strong>
+              </span>
+            </div>
+            <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+              <span className="mono" style={{ color: "var(--download)" }}>
+                ↓ {formatBytes(trafficStats?.totalDownload ?? 0)}
+              </span>
+              <span className="mono" style={{ color: "var(--upload)" }}>
+                ↑ {formatBytes(trafficStats?.totalUpload ?? 0)}
+              </span>
+            </div>
+          </div>
+
+          <div className="stats-bar-wrap">
+            <svg
+              viewBox="0 0 560 112"
+              style={{ width: "100%", height: "100%", display: "block" }}
+              role="img"
+              aria-label={`近 ${statsDays} 天每日流量柱状图`}
+            >
+              <line x1="6" y1="88" x2="554" y2="88" stroke="var(--border)" strokeWidth="1" />
+              {dailyBuckets.map((bucket, idx) => {
+                const count = Math.max(dailyBuckets.length, 1);
+                const plotW = 544;
+                const slotW = plotW / count;
+                const barW = Math.max(4, Math.min(28, slotW * 0.62));
+                const x = 8 + idx * slotW + (slotW - barW) / 2;
+                const total = bucket.download + bucket.upload;
+                const totalH = total > 0 ? Math.max(3, (total / maxDailyTotal) * 76) : 2;
+                const downH = total > 0 ? (bucket.download / total) * totalH : 0;
+                const upH = totalH - downH;
+                const yDown = 88 - downH;
+                const yUp = yDown - upH;
+                const showLabel =
+                  statsDays === 7 ||
+                  idx === 0 ||
+                  idx === dailyBuckets.length - 1 ||
+                  idx % 6 === 0;
+                const shortDate = bucket.date.slice(5);
+                return (
+                  <g key={bucket.date}>
+                    <title>
+                      {`${bucket.date}  总计 ${formatBytes(total)} (↓ ${formatBytes(bucket.download)} / ↑ ${formatBytes(bucket.upload)})`}
+                    </title>
+                    {total > 0 ? (
+                      <>
+                        <rect
+                          x={x}
+                          y={yDown}
+                          width={barW}
+                          height={Math.max(1, downH)}
+                          rx={2}
+                          fill="var(--download)"
+                          opacity="0.88"
+                        />
+                        {upH > 0.8 && (
+                          <rect
+                            x={x}
+                            y={yUp}
+                            width={barW}
+                            height={upH}
+                            rx={2}
+                            fill="var(--upload)"
+                            opacity="0.88"
+                          />
+                        )}
+                      </>
+                    ) : (
+                      <rect
+                        x={x}
+                        y={86}
+                        width={barW}
+                        height={2}
+                        rx={1}
+                        fill="var(--border)"
+                      />
+                    )}
+                    {showLabel && (
+                      <text
+                        x={x + barW / 2}
+                        y={104}
+                        textAnchor="middle"
+                        fill="var(--text-sub)"
+                        fontFamily="var(--font-mono)"
+                        fontSize="10"
+                      >
+                        {shortDate}
+                      </text>
+                    )}
+                  </g>
+                );
+              })}
+            </svg>
+          </div>
+
+          <div className="stats-rank-box">
+            <div className="stats-rank-head">
+              <div className="stats-rank-tabs" role="tablist" aria-label="流量排行维度">
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={statsRankTab === "apps"}
+                  className={`stats-rank-tab ${statsRankTab === "apps" ? "active" : ""}`}
+                  onClick={() => setStatsRankTab("apps")}
+                >
+                  {runtimeMode === "openwrt" || trafficStats?.isOpenwrt ? "Top 设备" : "Top 应用"}
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={statsRankTab === "nodes"}
+                  className={`stats-rank-tab ${statsRankTab === "nodes" ? "active" : ""}`}
+                  onClick={() => setStatsRankTab("nodes")}
+                >
+                  Top 节点
+                </button>
+              </div>
+              <span style={{ fontSize: 11, color: "var(--text-sub)" }}>
+                {trafficStats?.totalConnections ? `${trafficStats.totalConnections} 次连接` : "按流量排序"}
+              </span>
+            </div>
+
+            {activeRankItems.length === 0 ? (
+              <div style={{ fontSize: 12, color: "var(--text-sub)", padding: "6px 0" }}>
+                暂无历史流量记录，核心运行产生连接后将自动统计
+              </div>
+            ) : (
+              <div className="stats-rank-list">
+                {activeRankItems.map((item) => {
+                  const total = item.download + item.upload;
+                  const pct = Math.max(4, Math.round((total / maxRankTotal) * 100));
+                  const label =
+                    statsRankTab === "nodes" ? splitNodePrefix(item.name).label : item.name;
+                  return (
+                    <div key={item.name} className="stats-rank-row" title={item.name}>
+                      <div className="stats-rank-meta">
+                        <span className="stats-rank-name">{label}</span>
+                        <span className="mono" style={{ color: "var(--text-sub)", flexShrink: 0 }}>
+                          {formatBytes(total)}
+                        </span>
+                      </div>
+                      <div className="stats-rank-track">
+                        <div className="stats-rank-fill" style={{ width: `${pct}%` }} />
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        </section>
+      </div>
 
       {/* Section 4: Slim Quick Node Switcher (max 8 nodes + link to Proxies) */}
       <section

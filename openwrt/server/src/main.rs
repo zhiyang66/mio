@@ -19,6 +19,7 @@ use kaze_core::models::{
     TrafficSnapshot, TunPermissionInfo, WebDavSyncConfig, WebDavSyncResult, WebDavTestResult,
 };
 use kaze_core::service::{AppService, ServiceError};
+use kaze_core::traffic_stats::TrafficStatsSnapshot;
 use kaze_core::{config_gen, store, updater};
 use rust_embed::Embed;
 use serde::{Deserialize, Serialize};
@@ -967,6 +968,28 @@ async fn get_traffic(State(state): State<ServerState>) -> Json<TrafficSnapshot> 
     Json(state.service.get_traffic().await)
 }
 
+#[derive(Deserialize)]
+struct TrafficStatsQuery {
+    #[serde(default)]
+    days: Option<usize>,
+}
+
+async fn get_traffic_stats(
+    State(state): State<ServerState>,
+    Query(q): Query<TrafficStatsQuery>,
+) -> Json<TrafficStatsSnapshot> {
+    Json(state.service.get_traffic_stats(q.days.unwrap_or(7)).await)
+}
+
+async fn clear_traffic_stats(State(state): State<ServerState>) -> ApiResult<Value> {
+    state
+        .service
+        .clear_traffic_stats()
+        .await
+        .map_err(svc_err)?;
+    Ok(Json(json!({ "ok": true })))
+}
+
 async fn get_connections(State(state): State<ServerState>) -> ApiResult<ConnectionsSnapshot> {
     state
         .service
@@ -1705,6 +1728,8 @@ fn build_router(state: ServerState) -> Router {
         .route("/proxies/test-group", post(test_group_delay))
         .route("/proxies/test-node", post(test_proxy_delay))
         .route("/traffic", get(get_traffic))
+        .route("/traffic-stats", get(get_traffic_stats))
+        .route("/traffic-stats", delete(clear_traffic_stats))
         .route("/connections", get(get_connections))
         .route("/connections/{id}", delete(close_connection))
         .route("/connections", delete(close_all_connections))

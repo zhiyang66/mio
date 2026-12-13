@@ -13,4 +13,5 @@ pub mod sub_fetch;
 pub mod sync;
 #[cfg(feature = "desktop-tools")]
 pub mod sysproc;
+pub mod traffic_stats;
 pub mod updater;

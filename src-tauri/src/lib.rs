@@ -15,6 +15,7 @@ use kaze_core::models::{
     WebDavSyncResult, WebDavTestResult,
 };
 use kaze_core::service::AppService;
+use kaze_core::traffic_stats::TrafficStatsSnapshot;
 use kaze_core::{config_gen, store};
 use local_api::LocalApiManager;
 use std::collections::HashMap;
@@ -725,6 +726,23 @@ async fn test_proxy_delay(
 #[tauri::command]
 async fn get_traffic(state: State<'_, AppState>) -> Result<TrafficSnapshot, String> {
     Ok(state.service.get_traffic().await)
+}
+
+#[tauri::command]
+async fn get_traffic_stats(
+    state: State<'_, AppState>,
+    days: Option<usize>,
+) -> Result<TrafficStatsSnapshot, String> {
+    Ok(state.service.get_traffic_stats(days.unwrap_or(7)).await)
+}
+
+#[tauri::command]
+async fn clear_traffic_stats(state: State<'_, AppState>) -> Result<(), String> {
+    state
+        .service
+        .clear_traffic_stats()
+        .await
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -1661,6 +1679,8 @@ pub fn run() {
             test_group_delay,
             test_proxy_delay,
             get_traffic,
+            get_traffic_stats,
+            clear_traffic_stats,
             get_connections,
             get_system_processes,
             close_connection,

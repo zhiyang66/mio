@@ -15,6 +15,7 @@ use kaze_core::models::{
     Subscription, SubscriptionInspection, SubscriptionYamlPayload, TrafficSnapshot,
 };
 use kaze_core::service::{AppService, ServiceError};
+use kaze_core::traffic_stats::TrafficStatsSnapshot;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -976,6 +977,28 @@ async fn get_traffic(State(state): State<LocalApiState>) -> ApiResult<TrafficSna
     Ok(Json(state.service.get_traffic().await))
 }
 
+#[derive(Deserialize)]
+struct TrafficStatsQuery {
+    #[serde(default)]
+    days: Option<usize>,
+}
+
+async fn get_traffic_stats(
+    State(state): State<LocalApiState>,
+    Query(q): Query<TrafficStatsQuery>,
+) -> ApiResult<TrafficStatsSnapshot> {
+    Ok(Json(state.service.get_traffic_stats(q.days.unwrap_or(7)).await))
+}
+
+async fn clear_traffic_stats(State(state): State<LocalApiState>) -> ApiResult<Value> {
+    state
+        .service
+        .clear_traffic_stats()
+        .await
+        .map_err(from_service_err)?;
+    Ok(Json(json!({ "ok": true })))
+}
+
 async fn get_connections(State(state): State<LocalApiState>) -> ApiResult<ConnectionsSnapshot> {
     let c = state
         .service
@@ -1229,6 +1252,8 @@ fn build_router(state: LocalApiState) -> Router {
         .route("/proxies/test-group", post(test_group_delay))
         .route("/proxies/test-node", post(test_proxy_delay))
         .route("/traffic", get(get_traffic))
+        .route("/traffic-stats", get(get_traffic_stats))
+        .route("/traffic-stats", delete(clear_traffic_stats))
         .route("/connections", get(get_connections))
         .route("/connections/{id}", delete(close_connection))
         .route("/connections", delete(close_all_connections))

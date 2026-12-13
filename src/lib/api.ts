@@ -37,6 +37,7 @@ import type {
   SubscriptionYamlPayload,
   SystemAppProcess,
   TrafficSnapshot,
+  TrafficStatsSnapshot,
   WebDavSyncConfig,
   WebDavSyncResult,
   WebDavTestResult,
@@ -1609,6 +1610,57 @@ export const api = {
       up: Math.floor(220_000 + Math.random() * 1_400_000),
       down: Math.floor(3_400_000 + Math.random() * 12_000_000),
     };
+  },
+  async getTrafficStats(days = 7): Promise<TrafficStatsSnapshot> {
+    if (isTauri()) return invoke("get_traffic_stats", { days });
+    if (isOpenWrt()) {
+      return owrtFetch<TrafficStatsSnapshot>(`/api/traffic-stats?days=${encodeURIComponent(days)}`);
+    }
+    const clamped = Math.max(1, Math.min(30, days));
+    const now = new Date();
+    const daily = Array.from({ length: clamped }, (_, idx) => {
+      const d = new Date(now);
+      d.setDate(now.getDate() - (clamped - 1 - idx));
+      const date = d.toISOString().slice(0, 10);
+      const seed = (idx + 1) * 1.37;
+      const download = Math.floor((420 + ((Math.sin(seed) + 1) * 680)) * 1024 * 1024);
+      const upload = Math.floor(download * 0.14);
+      return { date, upload, download, connections: 180 + idx * 17 };
+    });
+    const totalDownload = daily.reduce((a, b) => a + b.download, 0);
+    const totalUpload = daily.reduce((a, b) => a + b.upload, 0);
+    const totalConnections = daily.reduce((a, b) => a + b.connections, 0);
+    const last = daily[daily.length - 1];
+    return {
+      days: clamped,
+      totalUpload,
+      totalDownload,
+      totalConnections,
+      todayUpload: last?.upload ?? 0,
+      todayDownload: last?.download ?? 0,
+      daily,
+      topApps: [
+        { name: "chrome", upload: 260_000_000, download: 2_850_000_000, connections: 412 },
+        { name: "Code", upload: 180_000_000, download: 1_120_000_000, connections: 225 },
+        { name: "curl", upload: 42_000_000, download: 390_000_000, connections: 96 },
+        { name: "Telegram", upload: 55_000_000, download: 280_000_000, connections: 64 },
+      ],
+      topNodes: [
+        { name: "🇯🇵 日本东京 01", upload: 310_000_000, download: 2_640_000_000, connections: 380 },
+        { name: "🇭🇰 香港 BGP 02", upload: 120_000_000, download: 1_240_000_000, connections: 210 },
+        { name: "DIRECT", upload: 95_000_000, download: 760_000_000, connections: 295 },
+        { name: "🇺🇸 美国圣何塞 03", upload: 48_000_000, download: 340_000_000, connections: 88 },
+      ],
+      isOpenwrt: false,
+      updatedAt: now.toISOString(),
+    };
+  },
+  async clearTrafficStats(): Promise<void> {
+    if (isTauri()) return invoke("clear_traffic_stats");
+    if (isOpenWrt()) {
+      await owrtFetch("/api/traffic-stats", { method: "DELETE" });
+      return;
+    }
   },
   async getConnections(): Promise<ConnectionsSnapshot> {
     if (isTauri()) return invoke("get_connections");

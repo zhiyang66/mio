@@ -536,3 +536,31 @@ export interface OpenWrtUpgradeResult {
   sha256Verified: boolean;
   message: string;
 }
+
+export interface TrafficRankItem {
+  name: string;
+  upload: number;
+  download: number;
+  connections: number;
+}
+
+export interface DailyTrafficBucket {
+  date: string;
+  upload: number;
+  download: number;
+  connections: number;
+}
+
+export interface TrafficStatsSnapshot {
+  days: number;
+  totalUpload: number;
+  totalDownload: number;
+  totalConnections: number;
+  todayUpload: number;
+  todayDownload: number;
+  daily: DailyTrafficBucket[];
+  topApps: TrafficRankItem[];
+  topNodes: TrafficRankItem[];
+  isOpenwrt: boolean;
+  updatedAt?: string | null;
+}

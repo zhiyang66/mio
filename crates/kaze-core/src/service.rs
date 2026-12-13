@@ -1,4 +1,5 @@
 use crate::mihomo::MihomoManager;
+use crate::traffic_stats::TrafficStatsSnapshot;
 use crate::models::{
     AppConfig, AppSettings, AppStateSnapshot, AppUpdateInfo, BackupExportResult,
     BackupInspectResult, BackupScopes, ConnectionsSnapshot, CoreUpdateInfo, CustomNode,
@@ -1383,6 +1384,17 @@ impl AppService {
     pub async fn get_traffic(&self) -> TrafficSnapshot {
         let cfg = self.config.lock().await.clone();
         self.core.get_traffic_once(&cfg).await
+    }
+
+    pub async fn get_traffic_stats(&self, days: usize) -> TrafficStatsSnapshot {
+        self.core.get_traffic_stats(days).await
+    }
+
+    pub async fn clear_traffic_stats(&self) -> ServiceResult<()> {
+        self.core
+            .clear_traffic_stats()
+            .await
+            .map_err(|e| ServiceError::internal(e.to_string()))
     }
 
     pub async fn get_connections(&self) -> ServiceResult<ConnectionsSnapshot> {

@@ -22,6 +22,10 @@ pub fn config_json_path() -> PathBuf {
     app_data_dir().join("config.json")
 }
 
+pub fn traffic_stats_path() -> PathBuf {
+    app_data_dir().join("traffic_stats.json")
+}
+
 pub fn runtime_dir() -> PathBuf {
     app_data_dir().join("runtime")
 }

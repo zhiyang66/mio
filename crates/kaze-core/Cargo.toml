@@ -1,6 +1,6 @@
 [package]
 name = "kaze-core"
-version = "1.2.0"
+version = "1.2.1"
 description = "Shared Mihomo configuration, lifecycle, subscription, and update core for Desktop and OpenWrt"
 authors = ["zhiyang"]
 edition = "2021"

@@ -1,5 +1,21 @@
 # 更新日志 (Changelog)
 
+## v1.2.1
+
+### Windows / macOS 连接漏显示与 TUN 稳定性专项修复
+- **TUN 严格路由 (`strict-route`) 与纯 IP 域名嗅探加固**：
+  - 在「设置 → 虚拟网卡 (TUN)」新增 **严格路由 (Strict Route)** 开关：**Windows 默认开启**，彻底阻止物理网卡 IPv6 逃逸与系统 SMHNR 多网卡 DNS 抢答导致的连接漏抓；Linux / macOS / OpenWrt 默认保持关闭，可按需开启。
+  - 桌面端开启严格路由时自动附加 `route-exclude-address`，排除常见局域网 NAS/RDP（`192.168/16`、`10/8`）、WSL2/Docker（`172.16/12`）、Tailscale（`100.64/10`）及 AirDrop/组播/链路本地网段（`169.254/16`、`224/4`、`fe80::/10`、`fc00::/7`、`ff00::/8`），同时保持 Fake-IP (`198.18.0.0/16`) 与公网全量接管。
+  - 补全 `sniffer` 的 `force-dns-mapping`、`parse-pure-ip` 与 `override-destination`，并在连接解析层补齐 `host -> sniffHost -> destinationIP` 及 `process -> processPath 文件名` 兜底，解决内置 DoH / 缓存 DNS 以纯 IP 进入 TUN 时域名丢失与漏命中问题。
+  - 停止或重启内核前通过 `PATCH /configs {"tun":{"enable":false}}` 先同步优雅卸载 Wintun / WFP 严格路由 / macOS `utunN` 与系统 DNS，避免 Windows 强杀进程遗留路由状态。
+- **Rust 后端常驻连接追踪与已关闭环形缓冲（彻底解决后台/托盘丢记录）**：
+  - 桌面端（Windows / macOS / Linux）在 Rust 后端内置 `500ms` 轻量后台连接追踪器与 `300` 条有界已关闭环形缓冲（OpenWrt 端跳过以保零额外占用），即使窗口最小化到托盘或被全屏应用遮挡，也能在**零 WebView2 / React 唤醒开销**下持续记录刚结束的连接；切回连接页即可完整回溯，同时内核异常退出或 `Drop` 时自动中止任务并刷出活跃连接。
+- **原生 Win32 进程/内存采集与 macOS 进程树补全**：
+  - Windows 端彻底替换每 6 秒拉起的 PowerShell/WMI 进程查询及每次查连接的 `tasklist.exe`，改为零外部进程开销的原生 `kernel32` FFI（`CreateToolhelp32Snapshot` + `OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION)` + `QueryFullProcessImageNameW` + `K32GetProcessMemoryInfo`），支持 `ppid` 进程树子进程折叠、非管理员模式下保留受保护进程名、保留 `curl`/`ssh`/`wsl`/`powershell`/`cmd`/`winget` 等命令行工具，并对齐 `QQNT`、`Windows Terminal`、`WSL`、`Claude`、`Cursor` 等应用归类。
+  - macOS 端同步补齐非 `.app` 子进程祖先折叠（保留终端下独立运行的 CLI 工具），并将三端「按进程」显示上限统一提升至 `200`。
+- **连接页默认噪音过滤收窄**：
+  - 移除 `isSystemNoise` 中对无进程名纯 IP 直连及无规则直连的一刀切隐藏，仅过滤 Mihomo 内核自身连接、`53/123/5353`（DNS/NTP/mDNS）、无进程名的内置 DoH 解析及无进程名局域网广播/组播/链路本地包，不再隐藏 Windows/macOS TUN 下的 QUIC/UDP、WSL2 或受保护进程真实连接。
+
 ## v1.2.0
 
 ### 路由分流诊断与单节点出口 / AI 解锁静默探测

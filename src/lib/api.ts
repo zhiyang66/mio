@@ -154,7 +154,7 @@ export async function initRuntime(): Promise<RuntimeInfo> {
     currentRuntimeMode = "desktop";
     currentRuntimeInfo = {
       runtime: "desktop",
-      version: "1.2.0",
+      version: "1.2.1",
       arch: "desktop",
       authRequired: false,
       authenticated: true,
@@ -191,7 +191,7 @@ export async function initRuntime(): Promise<RuntimeInfo> {
   currentRuntimeMode = "preview";
   currentRuntimeInfo = {
     runtime: "preview",
-    version: "1.2.0",
+    version: "1.2.1",
     arch: "preview",
     authRequired: false,
     authenticated: true,
@@ -513,7 +513,7 @@ let previewState: AppStateSnapshot = {
   core: {
     running: true,
     version: "v1.19.34",
-    appVersion: "1.2.0",
+    appVersion: "1.2.1",
     binaryPath: "src-tauri/binaries/mihomo-x86_64-unknown-linux-gnu",
     configPath: "~/.config/kaze/runtime/config.yaml",
     dataDir: "~/.config/kaze",
@@ -1697,27 +1697,25 @@ export const api = {
     if (isTauri()) return invoke("check_app_update");
     if (isOpenWrt()) return owrtFetch<AppUpdateInfo>("/api/updates/app");
     return {
-      currentVersion: "1.2.0",
-      latestVersion: "1.2.0",
+      currentVersion: "1.2.1",
+      latestVersion: "1.2.1",
       hasUpdate: false,
-      releaseName: "Mio v1.2.0",
+      releaseName: "Mio v1.2.1",
       releaseNotes: [
-        "### Mio v1.2.0 核心功能升级",
-        "- **路由分流诊断与单节点出口 / AI 解锁探测**：规则页支持输入域名/IP/进程实时模拟完整匹配路径；代理页与地图支持通过独立本地探针通道静默检测单节点出口 IP、归属地、ASN 及 OpenAI / Claude / Gemini / Netflix / Disney+ / YouTube 解锁状态，不打断当前上网线路。",
-        "- **加密配置备份与 WebDAV 跨端同步**：支持桌面端 ↔ OpenWrt 一键加密导出/导入及 WebDAV 云端同步（PBKDF2 + AES-256-GCM），可视化差异预览合并/覆盖，并自动隔离每台设备本机的 TUN/系统代理/监听端口/本地 API 开关。",
-        "- **OpenWrt 面板一键安全升级**：CI 自动生成 `SHA256SUMS` 校验清单，路由器面板支持在线下载、强制 SHA256 校验、`--version` 架构冒烟自检、原子二进制替换及 `setsid` 独立回滚看门狗。",
-        "- **小白友好链式代理 (`dialer-proxy`) 与独立节点导入**：订阅页新增「自建与链式节点」三步向导，支持直接挑选已有订阅节点或粘贴 `vless/vmess/trojan/ss/hy2/socks5/http` / 住宅代理 `ip:port:user:pass`，内置 30 秒链路示意图与场景预设，自动生成防环路隐藏中转组。",
-        "- **YAML 全局覆写（真内核预检）**：设置页新增全局覆写编辑器，支持多合一与单订阅双模式下的 Map 深度合并、7 个 `prepend/append` 列表操作符、受保护控制字段防锁死、防 Alias Bomb 与保存前 `mihomo -t` 真内核校验。",
-        "- **桌面端可选本地控制 API 与 AI 接入文档**：新增默认关闭的 `127.0.0.1:19198` 本地控制 API（Bearer 鉴权 + CSRF/Origin/DNS Rebinding 防护 + 敏感密码脱敏，与 OpenWrt `/api/*` 契约对齐），提供实时动态 Markdown 接口 `GET /api/ai-guide`（含 `?section=yaml` 覆写教程）、一键复制 AI 接入提示词以及仓库级 `docs/AI_GUIDE.md` 与 `llms.txt`。",
+        "### Mio v1.2.1 跨端连接与 TUN 专项修复",
+        "- **Windows / macOS TUN 严格路由与纯 IP 嗅探加固**：新增「严格路由 (Strict Route)」开关（Windows 默认开启，防止物理网卡 IPv6 与多网卡 DNS 逃逸；开启时自动排除局域网/WSL2/Docker/Tailscale/AirDrop 私有网段），同步补全纯 IP 域名嗅探与停核前优雅卸载 TUN。",
+        "- **Rust 后端常驻连接追踪与已关闭环形缓冲**：窗口隐藏、最小化到托盘或被全屏应用遮挡时，Rust 后端每 500ms 零 WebView2 开销持续记录最近 300 条已关闭连接，切回连接页不再丢记录。",
+        "- **原生 Win32 进程/内存采集与 macOS 进程树折叠**：Windows 彻底淘汰 PowerShell/WMI 与 `tasklist`，改用零外部进程开销的 `kernel32` 原生 API 并支持 `ppid` 子进程折叠与命令行工具可见性；macOS 同步补齐非 `.app` 子进程祖先折叠。",
+        "- **收窄连接页默认噪音过滤**：不再误杀无进程名的真实直连 IP（QUIC/UDP、WSL2、受保护进程等），仅过滤内核自身、DNS/NTP/mDNS 及局域网广播包。",
       ].join("\n"),
       publishedAt: new Date().toISOString(),
       htmlUrl: "https://github.com/zhiyang66/mio/releases",
-      assetName: "Mio_1.2.0_amd64.deb",
+      assetName: "Mio_1.2.1_amd64.deb",
       assetSize: 26_800_000,
       downloadUrl:
-        "https://github.com/zhiyang66/mio/releases/download/v1.2.0/Mio_1.2.0_amd64.deb",
+        "https://github.com/zhiyang66/mio/releases/download/v1.2.1/Mio_1.2.1_amd64.deb",
       repoUrl: "https://github.com/zhiyang66/mio",
-      message: "当前已是最新版本 v1.2.0",
+      message: "当前已是最新版本 v1.2.1",
     };
   },
   async downloadAppUpdate(
@@ -2010,7 +2008,7 @@ export const api = {
         encrypted: Boolean(passphrase),
         exportedAt: new Date().toISOString().slice(0, 19).replace("T", " "),
         sourcePlatform: "preview-web",
-        sourceAppVersion: "1.2.0",
+        sourceAppVersion: "1.2.1",
         scopes,
         payload: {
           subscriptions: scopes.subscriptions ? previewState.config.subscriptions : undefined,
@@ -2053,7 +2051,7 @@ export const api = {
       needsPassphrase: Boolean(parsed.encrypted && !passphrase),
       exportedAt: parsed.exportedAt || "刚刚",
       sourcePlatform: parsed.sourcePlatform || "linux-x86_64",
-      sourceAppVersion: parsed.sourceAppVersion || "1.2.0",
+      sourceAppVersion: parsed.sourceAppVersion || "1.2.1",
       availableScopes: parsed.scopes || {
         subscriptions: true,
         manualRules: true,

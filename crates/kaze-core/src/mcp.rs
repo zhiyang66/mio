@@ -10,11 +10,36 @@ pub struct McpRuntimeInfo {
     pub app_version: String,
     pub api_base_url: String,
     pub is_openwrt: bool,
+    pub tun_permission: TunPermissionInfo,
 }
 
-/// Handles a single MCP JSON-RPC 2.0 request/notification payload over Streamable HTTP (`POST /mcp`).
-/// Returns `None` for JSON-RPC notifications (no `id`), which the HTTP layer should answer with `202 Accepted`.
+/// Handles an MCP JSON-RPC 2.0 request, notification, or batch array over Streamable HTTP (`POST /mcp`).
+/// Returns `None` when all items are notifications (no `id`), which the HTTP layer should answer with `202 Accepted`.
 pub async fn handle_mcp_request(
+    service: &AppService,
+    runtime: &McpRuntimeInfo,
+    payload: Value,
+) -> Option<Value> {
+    if let Value::Array(items) = payload {
+        if items.is_empty() {
+            return Some(jsonrpc_err(Value::Null, -32600, "Invalid Request: empty batch"));
+        }
+        let mut responses = Vec::new();
+        for item in items {
+            if let Some(resp) = handle_single_mcp_object(service, runtime, item).await {
+                responses.push(resp);
+            }
+        }
+        return if responses.is_empty() {
+            None
+        } else {
+            Some(Value::Array(responses))
+        };
+    }
+    handle_single_mcp_object(service, runtime, payload).await
+}
+
+async fn handle_single_mcp_object(
     service: &AppService,
     runtime: &McpRuntimeInfo,
     payload: Value,
@@ -90,15 +115,6 @@ pub async fn handle_mcp_request(
             -32601,
             &format!("Method not found: {}", method),
         )),
-    }
-}
-
-fn default_tun_perm() -> TunPermissionInfo {
-    TunPermissionInfo {
-        ready: false,
-        platform: std::env::consts::OS.to_string(),
-        message: String::new(),
-        hint_command: None,
     }
 }
 
@@ -194,7 +210,7 @@ async fn read_resource(
             }))
         }
         "mio://state" => {
-            let mut snap = service.snapshot(default_tun_perm()).await;
+            let mut snap = service.snapshot(runtime.tun_permission.clone()).await;
             snap.config = snap.config.redacted_for_external_api();
             let text = serde_json::to_string_pretty(&snap).unwrap_or_else(|_| "{}".to_string());
             Ok(json!({
@@ -440,7 +456,7 @@ async fn call_tool(
 ) -> Value {
     match name {
         "get_state" => {
-            let mut snap = service.snapshot(default_tun_perm()).await;
+            let mut snap = service.snapshot(runtime.tun_permission.clone()).await;
             snap.config = snap.config.redacted_for_external_api();
             tool_json_ok(&serde_json::to_value(snap).unwrap_or_else(|_| json!({})))
         }
@@ -659,6 +675,12 @@ mod tests {
             app_version: "1.2.1".to_string(),
             api_base_url: "http://127.0.0.1:19198/api".to_string(),
             is_openwrt: false,
+            tun_permission: TunPermissionInfo {
+                ready: true,
+                platform: "linux".to_string(),
+                message: "ready".to_string(),
+                hint_command: None,
+            },
         };
         (service, rt)
     }

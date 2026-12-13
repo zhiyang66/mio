@@ -1209,10 +1209,13 @@ async fn post_mcp(
     State(state): State<LocalApiState>,
     Json(payload): Json<Value>,
 ) -> Response {
+    let bin = MihomoManager::find_binary();
+    let tun_permission = sysproxy::check_tun_permission(bin.as_deref());
     let runtime = McpRuntimeInfo {
         app_version: env!("CARGO_PKG_VERSION").to_string(),
         api_base_url: format!("http://127.0.0.1:{}/api", state.bind_port),
         is_openwrt: false,
+        tun_permission,
     };
     match handle_mcp_request(&state.service, &runtime, payload).await {
         Some(resp) => (StatusCode::OK, Json(resp)).into_response(),
@@ -1420,7 +1423,7 @@ mod tests {
             .await
             .unwrap();
         assert!(yaml_md.contains("Mio YAML 全局覆写编写教程"));
-        assert!(!yaml_md.contains("## 4. Mihomo External Controller"));
+        assert!(!yaml_md.contains("Mihomo External Controller"));
 
         // 9. POST /mcp requires auth & serves MCP initialize + resources/read
         let mcp_unauth = client

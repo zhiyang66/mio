@@ -199,7 +199,7 @@ pub fn render_full_ai_guide(cfg: &AppConfig, ctx: &AiGuideRuntimeContext) -> Str
 
     let core_section = if ctx.is_openwrt {
         format!(
-            r#"## 4. Mihomo External Controller (`127.0.0.1:{ctrl_port}`，仅路由器本机 SSH)
+            r#"## 5. Mihomo External Controller (`127.0.0.1:{ctrl_port}`，仅路由器本机 SSH)
 
 > **重要提醒**：OpenWrt 下 Mihomo 外部控制接口仅监听在路由器自身的 `127.0.0.1:{ctrl_port}`，**局域网电脑上的 AI 不能访问 `http://127.0.0.1:{ctrl_port}`**（否则会误连电脑本机）。请统一通过上方 OpenWrt Mio 控制 API (`{api_base}`) 观测与管理；仅当你在路由器 SSH 终端内排查时，才可直接调用：
 
@@ -214,7 +214,7 @@ curl -sS "http://127.0.0.1:{ctrl_port}/dns/query?name=chatgpt.com&type=A" \
         )
     } else {
         format!(
-            r#"## 4. Mihomo External Controller (`:{ctrl_port}`) 常用只读观测接口
+            r#"## 5. Mihomo External Controller (`:{ctrl_port}`) 常用只读观测接口
 
 > 认证头：`Authorization: Bearer <controllerSecret>`（可在 `设置 → 高级与调试 → Mihomo 外部控制接口` 查看，或从 `GET /api/state` 的 `config.settings.controllerSecret` 读取）。
 

@@ -1793,10 +1793,13 @@ async fn post_mcp_api(
         .get(header::HOST)
         .and_then(|v| v.to_str().ok())
         .unwrap_or("127.0.0.1:9098");
+    let bin = MihomoManager::find_binary();
+    let tun_permission = check_openwrt_tun_permission(bin.as_deref());
     let runtime = McpRuntimeInfo {
         app_version: env!("CARGO_PKG_VERSION").to_string(),
         api_base_url: format!("http://{}/api", host),
         is_openwrt: true,
+        tun_permission,
     };
     match handle_mcp_request(&state.service, &runtime, payload).await {
         Some(resp) => (StatusCode::OK, Json(resp)).into_response(),

@@ -244,6 +244,7 @@ export function HomeView({
   const [statsRankTab, setStatsRankTab] = useState<"apps" | "nodes">("apps");
   const [trafficStats, setTrafficStats] = useState<TrafficStatsSnapshot | null>(null);
   const [clearingStats, setClearingStats] = useState(false);
+  const [confirmClearStats, setConfirmClearStats] = useState(false);
 
   const loadTrafficStats = useCallback(async (days: 7 | 30) => {
     try {
@@ -262,8 +263,19 @@ export function HomeView({
     return () => window.clearInterval(timer);
   }, [statsDays, loadTrafficStats]);
 
+  useEffect(() => {
+    if (!confirmClearStats) return;
+    const t = window.setTimeout(() => setConfirmClearStats(false), 3000);
+    return () => window.clearTimeout(t);
+  }, [confirmClearStats]);
+
   const handleClearStats = async () => {
     if (clearingStats) return;
+    if (!confirmClearStats) {
+      setConfirmClearStats(true);
+      return;
+    }
+    setConfirmClearStats(false);
     setClearingStats(true);
     try {
       await api.clearTrafficStats();
@@ -676,13 +688,14 @@ export function HomeView({
               </div>
               <button
                 type="button"
-                className="btn btn-ghost btn-sm"
-                title="清空历史流量统计"
+                className={`btn btn-sm ${confirmClearStats ? "btn-danger" : "btn-ghost"}`}
+                title={confirmClearStats ? "再次点击确认清空近 30 天历史统计" : "清空历史流量统计"}
                 disabled={clearingStats}
                 onClick={() => void handleClearStats()}
-                style={{ padding: "4px 6px" }}
+                style={{ padding: confirmClearStats ? "3px 8px" : "4px 6px", fontSize: 11.5 }}
               >
-                <Trash2 size={13} />
+                <Trash2 size={12} />
+                {confirmClearStats && <span>确认清空</span>}
               </button>
             </div>
           </div>

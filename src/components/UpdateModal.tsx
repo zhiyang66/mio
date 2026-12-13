@@ -172,15 +172,10 @@ export function UpdateModal({
                     <Loader2 size={14} className="is-spinning" />
                     <span>下载中...</span>
                   </>
-                ) : installing ? (
-                  <>
-                    <Loader2 size={14} className="is-spinning" />
-                    <span>正在安装...</span>
-                  </>
                 ) : (
                   <>
                     <Download size={14} />
-                    <span>一键静默更新</span>
+                    <span>一键下载并更新</span>
                   </>
                 )}
               </button>
@@ -264,7 +259,7 @@ export function UpdateModal({
               {info.hasUpdate
                 ? runtimeMode === "openwrt"
                   ? "发现新版本，支持一键下载校验（SHA256 + 架构冒烟自检 + 失败自动回滚）并重启路由器面板"
-                  : "发现新版本，点击「一键静默更新」后将在后台下载、静默覆盖安装并自动重启"
+                  : "发现新版本，点击「一键下载并更新」后将在后台下载、自动覆盖安装并重启（部分系统可能需确认授权）"
                 : info.message}
             </div>
           </div>

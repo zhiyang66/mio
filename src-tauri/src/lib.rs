@@ -871,6 +871,7 @@ async fn install_app_update(
 
     match plan {
         desktop_updater::InstallPlan::Relaunch { program, args } => {
+            state.local_api.stop().await;
             let _ = state.service.core.stop().await;
             let mut cmd = Command::new(&program);
             cmd.args(&args)
@@ -887,11 +888,12 @@ async fn install_app_update(
             });
             Ok("更新安装完成，正在自动重启客户端...".to_string())
         }
-        desktop_updater::InstallPlan::ExitForInstaller => {
+        desktop_updater::InstallPlan::ExitForInstaller(msg) => {
             let cfg = state.service.config_clone().await;
             if cfg.settings.system_proxy {
                 let _ = sysproxy::apply_system_proxy(false, cfg.settings.mixed_port, &[]);
             }
+            state.local_api.stop().await;
             let _ = state.service.core.stop().await;
             state.skip_exit_cleanup.store(true, Ordering::SeqCst);
             let app_exit = app.clone();
@@ -899,7 +901,7 @@ async fn install_app_update(
                 tokio::time::sleep(std::time::Duration::from_millis(300)).await;
                 app_exit.exit(0);
             });
-            Ok("正在后台静默安装更新，完成后将自动重启客户端...".to_string())
+            Ok(msg)
         }
         desktop_updater::InstallPlan::OpenedFallback(msg) => Ok(msg),
     }

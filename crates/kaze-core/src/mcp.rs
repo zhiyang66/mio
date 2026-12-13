@@ -4,6 +4,7 @@ use serde_json::{json, Value};
 
 pub const MCP_PROTOCOL_LATEST: &str = "2025-03-26";
 pub const MCP_PROTOCOL_COMPAT: &str = "2024-11-05";
+pub const MCP_MAX_BATCH_SIZE: usize = 32;
 
 #[derive(Debug, Clone)]
 pub struct McpRuntimeInfo {
@@ -11,6 +12,36 @@ pub struct McpRuntimeInfo {
     pub api_base_url: String,
     pub is_openwrt: bool,
     pub tun_permission: TunPermissionInfo,
+}
+
+/// Checks whether an MCP payload invokes `get_state` or reads `mio://state`, allowing HTTP
+/// handlers to avoid expensive blocking OS TUN-permission probes on unrelated MCP calls.
+pub fn mcp_payload_needs_tun_permission(payload: &Value) -> bool {
+    match payload {
+        Value::Array(items) => items.iter().any(mcp_payload_needs_tun_permission),
+        Value::Object(obj) => {
+            let method = obj.get("method").and_then(|m| m.as_str()).unwrap_or("");
+            let params = obj.get("params");
+            if method == "tools/call" {
+                return params
+                    .and_then(|p| p.get("name"))
+                    .and_then(|v| v.as_str())
+                    == Some("get_state");
+            }
+            if method == "resources/read" {
+                return params
+                    .and_then(|p| p.get("uri"))
+                    .and_then(|v| v.as_str())
+                    == Some("mio://state");
+            }
+            false
+        }
+        _ => false,
+    }
+}
+
+pub fn jsonrpc_parse_error() -> Value {
+    jsonrpc_err(Value::Null, -32700, "Parse error: invalid JSON")
 }
 
 /// Handles an MCP JSON-RPC 2.0 request, notification, or batch array over Streamable HTTP (`POST /mcp`).
@@ -23,6 +54,25 @@ pub async fn handle_mcp_request(
     if let Value::Array(items) = payload {
         if items.is_empty() {
             return Some(jsonrpc_err(Value::Null, -32600, "Invalid Request: empty batch"));
+        }
+        if items.len() > MCP_MAX_BATCH_SIZE {
+            return Some(jsonrpc_err(
+                Value::Null,
+                -32600,
+                "Invalid Request: batch size exceeds limit (32)",
+            ));
+        }
+        if items.iter().any(|it| {
+            it.as_object()
+                .and_then(|o| o.get("method"))
+                .and_then(|m| m.as_str())
+                == Some("initialize")
+        }) {
+            return Some(jsonrpc_err(
+                Value::Null,
+                -32600,
+                "Invalid Request: initialize must not be batched",
+            ));
         }
         let mut responses = Vec::new();
         for item in items {
@@ -49,6 +99,23 @@ async fn handle_single_mcp_object(
     };
 
     let id = obj.get("id").cloned();
+    if let Some(ref raw_id) = id {
+        if !matches!(raw_id, Value::String(_) | Value::Number(_) | Value::Null) {
+            return Some(jsonrpc_err(
+                Value::Null,
+                -32600,
+                "Invalid Request: id must be string, number, or null",
+            ));
+        }
+    }
+    if obj.get("jsonrpc").and_then(|v| v.as_str()) != Some("2.0") {
+        return Some(jsonrpc_err(
+            id.unwrap_or(Value::Null),
+            -32600,
+            "Invalid Request: jsonrpc must be \"2.0\"",
+        ));
+    }
+
     let method = match obj.get("method").and_then(|m| m.as_str()) {
         Some(m) => m,
         None => {
@@ -105,10 +172,33 @@ async fn handle_single_mcp_object(
         }
         "tools/list" => Some(jsonrpc_ok(req_id, json!({ "tools": list_tools() }))),
         "tools/call" => {
-            let name = params.get("name").and_then(|v| v.as_str()).unwrap_or("");
-            let args = params.get("arguments").cloned().unwrap_or_else(|| json!({}));
-            let res = call_tool(service, runtime, name, args).await;
-            Some(jsonrpc_ok(req_id, res))
+            let Some(name) = params
+                .get("name")
+                .and_then(|v| v.as_str())
+                .map(|s| s.trim())
+                .filter(|s| !s.is_empty())
+            else {
+                return Some(jsonrpc_err(
+                    req_id,
+                    -32602,
+                    "Invalid params: missing tool name",
+                ));
+            };
+            let args = match params.get("arguments") {
+                None | Some(Value::Null) => json!({}),
+                Some(v @ Value::Object(_)) => v.clone(),
+                Some(_) => {
+                    return Some(jsonrpc_err(
+                        req_id,
+                        -32602,
+                        "Invalid params: arguments must be a JSON object",
+                    ));
+                }
+            };
+            match call_tool(service, runtime, name, args).await {
+                Ok(res) => Some(jsonrpc_ok(req_id, res)),
+                Err((code, msg)) => Some(jsonrpc_err(req_id, code, &msg)),
+            }
         }
         _ => Some(jsonrpc_err(
             req_id,
@@ -211,7 +301,7 @@ async fn read_resource(
         }
         "mio://state" => {
             let mut snap = service.snapshot(runtime.tun_permission.clone()).await;
-            snap.config = snap.config.redacted_for_external_api();
+            snap.config = snap.config.redacted_for_mcp();
             let text = serde_json::to_string_pretty(&snap).unwrap_or_else(|_| "{}".to_string());
             Ok(json!({
                 "uri": uri,
@@ -453,11 +543,11 @@ async fn call_tool(
     runtime: &McpRuntimeInfo,
     name: &str,
     args: Value,
-) -> Value {
-    match name {
+) -> Result<Value, (i64, String)> {
+    let out = match name {
         "get_state" => {
             let mut snap = service.snapshot(runtime.tun_permission.clone()).await;
-            snap.config = snap.config.redacted_for_external_api();
+            snap.config = snap.config.redacted_for_mcp();
             tool_json_ok(&serde_json::to_value(snap).unwrap_or_else(|_| json!({})))
         }
         "get_proxies" => match service.get_proxies().await {
@@ -512,7 +602,7 @@ async fn call_tool(
                 .trim()
                 .to_string();
             if target.is_empty() {
-                return tool_err("缺少必填参数 target");
+                return Ok(tool_err("缺少必填参数 target"));
             }
             let req = RouteTestRequest {
                 target,
@@ -537,7 +627,7 @@ async fn call_tool(
                 .unwrap_or("")
                 .trim();
             if node.is_empty() {
-                return tool_err("缺少必填参数 nodeName");
+                return Ok(tool_err("缺少必填参数 nodeName"));
             }
             match service.probe_node_exit(node).await {
                 Ok(r) => tool_json_ok(&serde_json::to_value(r).unwrap_or_else(|_| json!({}))),
@@ -561,7 +651,7 @@ async fn call_tool(
         "validate_global_override" => {
             let yaml = match args.get("yaml").and_then(|v| v.as_str()) {
                 Some(y) => y.to_string(),
-                None => return tool_err("缺少必填参数 yaml"),
+                None => return Ok(tool_err("缺少必填参数 yaml")),
             };
             let enabled = args.get("enabled").and_then(|v| v.as_bool()).unwrap_or(true);
             let res = service.validate_global_override(yaml, enabled).await;
@@ -570,16 +660,21 @@ async fn call_tool(
         "save_global_override" => {
             let yaml = match args.get("yaml").and_then(|v| v.as_str()) {
                 Some(y) => y.to_string(),
-                None => return tool_err("缺少必填参数 yaml"),
+                None => return Ok(tool_err("缺少必填参数 yaml")),
             };
-            let enabled = args.get("enabled").and_then(|v| v.as_bool()).unwrap_or(true);
+            let Some(enabled) = args.get("enabled").and_then(|v| v.as_bool()) else {
+                return Ok(tool_err("缺少必填布尔参数 enabled（true 或 false）"));
+            };
             match service.save_global_override(yaml, enabled).await {
                 Ok(res) => tool_json_ok(&serde_json::to_value(res).unwrap_or_else(|_| json!({}))),
                 Err(e) => tool_err(e.to_string()),
             }
         }
         "set_mode" => {
-            let mode = args.get("mode").and_then(|v| v.as_str()).unwrap_or("");
+            let mode = args.get("mode").and_then(|v| v.as_str()).unwrap_or("").trim();
+            if !matches!(mode, "rule" | "global" | "direct") {
+                return Ok(tool_err("参数 mode 必须为 rule、global 或 direct"));
+            }
             match service.set_mode(mode).await {
                 Ok(_) => tool_json_ok(&json!({ "ok": true, "mode": mode })),
                 Err(e) => tool_err(e.to_string()),
@@ -589,7 +684,7 @@ async fn call_tool(
             let group = args.get("group").and_then(|v| v.as_str()).unwrap_or("");
             let target = args.get("name").and_then(|v| v.as_str()).unwrap_or("");
             if group.is_empty() || target.is_empty() {
-                return tool_err("缺少必填参数 group 或 name");
+                return Ok(tool_err("缺少必填参数 group 或 name"));
             }
             match service.select_proxy(group, target).await {
                 Ok(_) => tool_json_ok(&json!({ "ok": true, "group": group, "selected": target })),
@@ -616,14 +711,21 @@ async fn call_tool(
                 .trim()
                 .to_string();
             if rule_type.is_empty() || payload.is_empty() || action.is_empty() {
-                return tool_err("缺少必填参数 ruleType、payload 或 action");
+                return Ok(tool_err("缺少必填参数 ruleType、payload 或 action"));
             }
+            let raw_id = args
+                .get("id")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            let final_id = if raw_id.is_empty() {
+                format!("rule-{}", &uuid::Uuid::new_v4().to_string()[..8])
+            } else {
+                raw_id
+            };
             let rule = CustomRule {
-                id: args
-                    .get("id")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("")
-                    .to_string(),
+                id: final_id.clone(),
                 rule_type,
                 payload,
                 action,
@@ -639,22 +741,32 @@ async fn call_tool(
                     .unwrap_or(false),
             };
             match service.save_rule(rule).await {
-                Ok(_) => tool_json_ok(&json!({ "ok": true })),
+                Ok(_) => tool_json_ok(&json!({ "ok": true, "id": final_id })),
                 Err(e) => tool_err(e.to_string()),
             }
         }
         "delete_rule" => {
             let id = args.get("id").and_then(|v| v.as_str()).unwrap_or("").trim();
             if id.is_empty() {
-                return tool_err("缺少必填参数 id");
+                return Ok(tool_err("缺少必填参数 id"));
+            }
+            let exists = service
+                .config_clone()
+                .await
+                .rules
+                .iter()
+                .any(|r| r.id == id);
+            if !exists {
+                return Ok(tool_err(format!("未找到指定 id 的规则: {}", id)));
             }
             match service.delete_rule(id).await {
                 Ok(_) => tool_json_ok(&json!({ "ok": true, "deletedId": id })),
                 Err(e) => tool_err(e.to_string()),
             }
         }
-        _ => tool_err(format!("未知的 MCP 工具: {}", name)),
-    }
+        _ => return Err((-32602, format!("Unknown tool: {}", name))),
+    };
+    Ok(out)
 }
 
 #[cfg(test)]
@@ -669,6 +781,19 @@ mod tests {
         let mut cfg = AppConfig::default();
         cfg.webdav.password = "secret-dav".to_string();
         cfg.settings.local_api_token = "secret-token".to_string();
+        cfg.settings.controller_secret = "secret-ctrl".to_string();
+        cfg.subscriptions.push(crate::models::Subscription {
+            id: "sub-1".into(),
+            name: "测试机场".into(),
+            kind: "http".into(),
+            url: "https://provider.example.com/sub?token=supersecret123".into(),
+            role: "primary".into(),
+            enabled: true,
+            interval: 3600,
+            prefix: String::new(),
+            updated_at: None,
+            traffic_info: None,
+        });
         cfg.proxy_groups = default_proxy_groups();
         let service = AppService::new(Arc::new(Mutex::new(cfg)), Arc::new(MihomoManager::new()));
         let rt = McpRuntimeInfo {
@@ -747,6 +872,38 @@ mod tests {
         let body_str = state_res["result"]["content"][0]["text"].as_str().unwrap();
         assert!(!body_str.contains("secret-dav"));
         assert!(!body_str.contains("secret-token"));
+        assert!(!body_str.contains("secret-ctrl"));
+        assert!(!body_str.contains("supersecret123"));
         assert!(body_str.contains("********"));
+
+        // Invalid mode must error instead of coercing to rule
+        let bad_mode = handle_mcp_request(
+            &svc,
+            &rt,
+            json!({
+                "jsonrpc": "2.0",
+                "id": 4,
+                "method": "tools/call",
+                "params": { "name": "set_mode", "arguments": { "mode": "Direct" } }
+            }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(bad_mode["result"]["isError"], true);
+
+        // Unknown tool must return JSON-RPC -32602
+        let unknown = handle_mcp_request(
+            &svc,
+            &rt,
+            json!({
+                "jsonrpc": "2.0",
+                "id": 5,
+                "method": "tools/call",
+                "params": { "name": "does_not_exist", "arguments": {} }
+            }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(unknown["error"]["code"], -32602);
     }
 }

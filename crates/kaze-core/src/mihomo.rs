@@ -674,13 +674,14 @@ impl MihomoManager {
                     Ok(resp) if resp.status().is_success() => {
                         if let Ok(val) = resp.json::<Value>().await {
                             consecutive_errors = 0;
-                            let (_, _, _, conns) = parse_connections_payload(&val);
+                            let (download_total, upload_total, _, conns) =
+                                parse_connections_payload(&val);
                             if !is_openwrt {
                                 let now_ms = Utc::now().timestamp_millis();
                                 tracker.lock().await.ingest(&conns, now_ms);
                             }
                             let mut st = stats.lock().await;
-                            st.ingest(&conns, is_openwrt);
+                            st.ingest(&conns, upload_total, download_total, is_openwrt);
                             st.flush_if_due(is_openwrt);
                         } else {
                             consecutive_errors = consecutive_errors.saturating_add(1);

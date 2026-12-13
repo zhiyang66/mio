@@ -879,6 +879,15 @@ let previewLogs: LogEntry[] = [
   { time: "15:10:05", level: "info", message: "Health check ok: Auto 自动测速 -> HK-01 香港专线 (24ms)" },
 ];
 
+let previewTrafficCleared = false;
+
+function formatLocalYmd(d: Date): string {
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, "0");
+  const day = String(d.getDate()).padStart(2, "0");
+  return `${y}-${m}-${day}`;
+}
+
 export const api = {
   async getAppState(): Promise<AppStateSnapshot> {
     if (isTauri()) return invoke("get_app_state");
@@ -1621,9 +1630,12 @@ export const api = {
     const daily = Array.from({ length: clamped }, (_, idx) => {
       const d = new Date(now);
       d.setDate(now.getDate() - (clamped - 1 - idx));
-      const date = d.toISOString().slice(0, 10);
+      const date = formatLocalYmd(d);
+      if (previewTrafficCleared) {
+        return { date, upload: 0, download: 0, connections: 0 };
+      }
       const seed = (idx + 1) * 1.37;
-      const download = Math.floor((420 + ((Math.sin(seed) + 1) * 680)) * 1024 * 1024);
+      const download = Math.floor((420 + (Math.sin(seed) + 1) * 680) * 1024 * 1024);
       const upload = Math.floor(download * 0.14);
       return { date, upload, download, connections: 180 + idx * 17 };
     });
@@ -1639,18 +1651,22 @@ export const api = {
       todayUpload: last?.upload ?? 0,
       todayDownload: last?.download ?? 0,
       daily,
-      topApps: [
-        { name: "chrome", upload: 260_000_000, download: 2_850_000_000, connections: 412 },
-        { name: "Code", upload: 180_000_000, download: 1_120_000_000, connections: 225 },
-        { name: "curl", upload: 42_000_000, download: 390_000_000, connections: 96 },
-        { name: "Telegram", upload: 55_000_000, download: 280_000_000, connections: 64 },
-      ],
-      topNodes: [
-        { name: "🇯🇵 日本东京 01", upload: 310_000_000, download: 2_640_000_000, connections: 380 },
-        { name: "🇭🇰 香港 BGP 02", upload: 120_000_000, download: 1_240_000_000, connections: 210 },
-        { name: "DIRECT", upload: 95_000_000, download: 760_000_000, connections: 295 },
-        { name: "🇺🇸 美国圣何塞 03", upload: 48_000_000, download: 340_000_000, connections: 88 },
-      ],
+      topApps: previewTrafficCleared
+        ? []
+        : [
+            { name: "chrome", upload: 260_000_000, download: 2_850_000_000, connections: 412 },
+            { name: "Code", upload: 180_000_000, download: 1_120_000_000, connections: 225 },
+            { name: "curl", upload: 42_000_000, download: 390_000_000, connections: 96 },
+            { name: "Telegram", upload: 55_000_000, download: 280_000_000, connections: 64 },
+          ],
+      topNodes: previewTrafficCleared
+        ? []
+        : [
+            { name: "🇯🇵 日本东京 01", upload: 310_000_000, download: 2_640_000_000, connections: 380 },
+            { name: "🇭🇰 香港 BGP 02", upload: 120_000_000, download: 1_240_000_000, connections: 210 },
+            { name: "DIRECT", upload: 95_000_000, download: 760_000_000, connections: 295 },
+            { name: "🇺🇸 美国圣何塞 03", upload: 48_000_000, download: 340_000_000, connections: 88 },
+          ],
       isOpenwrt: false,
       updatedAt: now.toISOString(),
     };
@@ -1661,6 +1677,7 @@ export const api = {
       await owrtFetch("/api/traffic-stats", { method: "DELETE" });
       return;
     }
+    previewTrafficCleared = true;
   },
   async getConnections(): Promise<ConnectionsSnapshot> {
     if (isTauri()) return invoke("get_connections");
@@ -1780,7 +1797,7 @@ export const api = {
       return { filePath: assetName, sizeBytes: 0 };
     }
     await new Promise((r) => window.setTimeout(r, 600));
-    return { filePath: `~/Downloads/${assetName}`, sizeBytes: 26_800_000 };
+    return { filePath: `~/.config/kaze/updates/${assetName}`, sizeBytes: 26_800_000 };
   },
   async installAppUpdate(filePath: string): Promise<string> {
     if (isTauri()) return invoke("install_app_update", { filePath });

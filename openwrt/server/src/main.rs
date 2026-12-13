@@ -1305,12 +1305,8 @@ struct AiGuideQuery {
     section: Option<String>,
 }
 
-async fn get_ai_guide_api(
-    State(state): State<ServerState>,
-    Query(q): Query<AiGuideQuery>,
-    headers: axum::http::HeaderMap,
-) -> impl IntoResponse {
-    let host = headers
+fn sanitize_host_header(headers: &axum::http::HeaderMap) -> Option<&str> {
+    headers
         .get(header::HOST)
         .and_then(|v| v.to_str().ok())
         .map(|s| s.trim())
@@ -1320,7 +1316,66 @@ async fn get_ai_guide_api(
                 && s.chars()
                     .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | ':' | '-' | '[' | ']'))
         })
-        .unwrap_or("<router-ip>:9098");
+}
+
+/// Validates that the `Host` header targets a loopback, private LAN, CGNAT, link-local,
+/// `.lan`/`.local`/`.home.arpa`, or single-label router hostname — rejecting public FQDNs
+/// to defeat DNS Rebinding attacks against OpenWrt `POST /mcp`.
+fn is_allowed_openwrt_mcp_host(raw_host: &str) -> bool {
+    let h = raw_host.trim();
+    if h.is_empty() || h.len() > 128 {
+        return false;
+    }
+    let host_only = if let Some(rest) = h.strip_prefix('[') {
+        match rest.split_once(']') {
+            Some((ip6, _)) => ip6,
+            None => return false,
+        }
+    } else {
+        match h.rsplit_once(':') {
+            Some((left, port)) if !left.contains(':') && port.chars().all(|c| c.is_ascii_digit()) => {
+                left
+            }
+            _ => h,
+        }
+    };
+    let low = host_only.to_ascii_lowercase();
+    if low == "localhost" {
+        return true;
+    }
+    if let Ok(ip) = low.parse::<std::net::IpAddr>() {
+        return match ip {
+            std::net::IpAddr::V4(v4) => {
+                let [a, b, _, _] = v4.octets();
+                v4.is_loopback()
+                    || v4.is_private()
+                    || v4.is_link_local()
+                    || (a == 100 && (64..=127).contains(&b))
+            }
+            std::net::IpAddr::V6(v6) => {
+                let seg0 = v6.segments()[0];
+                v6.is_loopback()
+                    || (seg0 & 0xfe00) == 0xfc00
+                    || (seg0 & 0xffc0) == 0xfe80
+            }
+        };
+    }
+    if low.ends_with(".lan") || low.ends_with(".local") || low.ends_with(".home.arpa") {
+        return true;
+    }
+    // Single-label local router hostname (e.g. "openwrt", "router", "kwrt")
+    !low.contains('.')
+        && low
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-')
+}
+
+async fn get_ai_guide_api(
+    State(state): State<ServerState>,
+    Query(q): Query<AiGuideQuery>,
+    headers: axum::http::HeaderMap,
+) -> impl IntoResponse {
+    let host = sanitize_host_header(&headers).unwrap_or("<router-ip>:9098");
     let api_base = format!("http://{}/api", host);
     let md = state
         .service
@@ -1640,7 +1695,7 @@ async fn upgrade_mihomo_core(State(state): State<ServerState>) -> ApiResult<Core
 
 async fn static_handler(req: Request) -> Response {
     let raw_path = req.uri().path().trim_start_matches('/');
-    if raw_path.starts_with("api/") || raw_path == "api" {
+    if raw_path.starts_with("api/") || raw_path == "api" || raw_path == "mcp" || raw_path.starts_with("mcp/") {
         return err_resp(StatusCode::NOT_FOUND, "API 路径不存在").into_response();
     }
 
@@ -1787,14 +1842,64 @@ fn build_router(state: ServerState) -> Router {
 async fn post_mcp_api(
     State(state): State<ServerState>,
     headers: axum::http::HeaderMap,
-    Json(payload): Json<serde_json::Value>,
+    body: axum::body::Bytes,
 ) -> Response {
-    let host = headers
-        .get(header::HOST)
-        .and_then(|v| v.to_str().ok())
-        .unwrap_or("127.0.0.1:9098");
-    let bin = MihomoManager::find_binary();
-    let tun_permission = check_openwrt_tun_permission(bin.as_deref());
+    // MCP Streamable HTTP (2025-03-26) security: reject browser Origin headers and DNS-rebinding public Host headers
+    if headers.contains_key(header::ORIGIN) {
+        return err_resp(StatusCode::FORBIDDEN, "MCP 端点禁止浏览器跨源请求").into_response();
+    }
+    let Some(host) = sanitize_host_header(&headers) else {
+        return err_resp(StatusCode::FORBIDDEN, "拒绝非法或缺失的 Host 请求头").into_response();
+    };
+    if !is_allowed_openwrt_mcp_host(host) {
+        return err_resp(
+            StatusCode::FORBIDDEN,
+            "拒绝非局域网地址或潜在 DNS Rebinding 的 Host 请求头",
+        )
+        .into_response();
+    }
+
+    let mcp_headers = [
+        (header::CACHE_CONTROL, "no-store"),
+        (
+            header::HeaderName::from_static("mcp-protocol-version"),
+            kaze_core::mcp::MCP_PROTOCOL_LATEST,
+        ),
+    ];
+
+    let payload: serde_json::Value = match serde_json::from_slice(&body) {
+        Ok(v) => v,
+        Err(_) => {
+            return (
+                StatusCode::OK,
+                mcp_headers,
+                Json(kaze_core::mcp::jsonrpc_parse_error()),
+            )
+                .into_response();
+        }
+    };
+
+    let tun_permission = if kaze_core::mcp::mcp_payload_needs_tun_permission(&payload) {
+        tokio::task::spawn_blocking(|| {
+            let bin = MihomoManager::find_binary();
+            check_openwrt_tun_permission(bin.as_deref())
+        })
+        .await
+        .unwrap_or_else(|_| kaze_core::models::TunPermissionInfo {
+            ready: false,
+            platform: "openwrt".to_string(),
+            message: String::new(),
+            hint_command: None,
+        })
+    } else {
+        kaze_core::models::TunPermissionInfo {
+            ready: false,
+            platform: "openwrt".to_string(),
+            message: String::new(),
+            hint_command: None,
+        }
+    };
+
     let runtime = McpRuntimeInfo {
         app_version: env!("CARGO_PKG_VERSION").to_string(),
         api_base_url: format!("http://{}/api", host),
@@ -1802,8 +1907,8 @@ async fn post_mcp_api(
         tun_permission,
     };
     match handle_mcp_request(&state.service, &runtime, payload).await {
-        Some(resp) => (StatusCode::OK, Json(resp)).into_response(),
-        None => StatusCode::ACCEPTED.into_response(),
+        Some(resp) => (StatusCode::OK, mcp_headers, Json(resp)).into_response(),
+        None => (StatusCode::ACCEPTED, mcp_headers).into_response(),
     }
 }
 

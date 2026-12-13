@@ -202,7 +202,10 @@ mod win_reg {
                 &mut byte_len,
             )
         };
-        if rc_size != ERROR_SUCCESS || byte_len == 0 || (val_type != REG_SZ && val_type != REG_EXPAND_SZ)
+        if rc_size != ERROR_SUCCESS
+            || byte_len == 0
+            || byte_len > 65536
+            || (val_type != REG_SZ && val_type != REG_EXPAND_SZ)
         {
             unsafe {
                 RegCloseKey(hkey);
@@ -223,10 +226,10 @@ mod win_reg {
         unsafe {
             RegCloseKey(hkey);
         }
-        if rc_read != ERROR_SUCCESS {
+        if rc_read != ERROR_SUCCESS || (val_type != REG_SZ && val_type != REG_EXPAND_SZ) {
             return None;
         }
-        let u16_len = (byte_len as usize) / 2;
+        let u16_len = ((byte_len as usize).min(buf.len())) / 2;
         let mut wide = Vec::with_capacity(u16_len);
         for chunk in buf[..u16_len * 2].chunks_exact(2) {
             wide.push(u16::from_le_bytes([chunk[0], chunk[1]]));
@@ -234,7 +237,78 @@ mod win_reg {
         while wide.last() == Some(&0) {
             wide.pop();
         }
-        Some(String::from_utf16_lossy(&wide))
+        let decoded = String::from_utf16_lossy(&wide);
+        if decoded.trim().is_empty() {
+            None
+        } else {
+            Some(decoded)
+        }
+    }
+
+    const STARTUP_APPROVED_SUBKEY: &str =
+        r"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run";
+    const REG_BINARY: u32 = 3;
+
+    /// Returns `true` if Windows 10/11 Task Manager explicitly disabled this Run entry.
+    pub fn is_startup_approved_disabled(value_name: &str) -> bool {
+        let subkey = to_wide(STARTUP_APPROVED_SUBKEY);
+        let name = to_wide(value_name);
+        let mut hkey: HKEY = 0;
+        let rc = unsafe {
+            RegOpenKeyExW(
+                HKEY_CURRENT_USER,
+                subkey.as_ptr(),
+                0,
+                KEY_QUERY_VALUE,
+                &mut hkey,
+            )
+        };
+        if rc != ERROR_SUCCESS {
+            return false;
+        }
+        let mut val_type: u32 = 0;
+        let mut buf = [0u8; 32];
+        let mut byte_len: u32 = buf.len() as u32;
+        let rc_read = unsafe {
+            RegQueryValueExW(
+                hkey,
+                name.as_ptr(),
+                std::ptr::null_mut(),
+                &mut val_type,
+                buf.as_mut_ptr(),
+                &mut byte_len,
+            )
+        };
+        unsafe {
+            RegCloseKey(hkey);
+        }
+        if rc_read != ERROR_SUCCESS || val_type != REG_BINARY || byte_len == 0 {
+            return false;
+        }
+        // Windows marks enabled entries with leading byte 0x02 or 0x06; odd values (e.g. 0x03) are disabled
+        !matches!(buf[0], 0x02 | 0x06)
+    }
+
+    /// Clears any Task Manager StartupApproved override so enabling autostart actually takes effect.
+    pub fn clear_startup_approved(value_name: &str) {
+        let subkey = to_wide(STARTUP_APPROVED_SUBKEY);
+        let name = to_wide(value_name);
+        let mut hkey: HKEY = 0;
+        let rc_open = unsafe {
+            RegOpenKeyExW(
+                HKEY_CURRENT_USER,
+                subkey.as_ptr(),
+                0,
+                KEY_SET_VALUE,
+                &mut hkey,
+            )
+        };
+        if rc_open == ERROR_SUCCESS {
+            unsafe {
+                let _ = RegDeleteValueW(hkey, name.as_ptr());
+                RegCloseKey(hkey);
+            }
+        }
     }
 
     pub fn write_run_value(value_name: &str, value: &str) -> Result<()> {
@@ -340,8 +414,11 @@ pub fn is_enabled() -> bool {
 
     #[cfg(target_os = "windows")]
     {
-        win_reg::read_run_value(win_reg::RUN_VALUE).is_some()
-            || win_reg::read_run_value(win_reg::RUN_LEGACY_VALUE).is_some()
+        let has_current = win_reg::read_run_value(win_reg::RUN_VALUE).is_some()
+            && !win_reg::is_startup_approved_disabled(win_reg::RUN_VALUE);
+        let has_legacy = win_reg::read_run_value(win_reg::RUN_LEGACY_VALUE).is_some()
+            && !win_reg::is_startup_approved_disabled(win_reg::RUN_LEGACY_VALUE);
+        has_current || has_legacy
     }
 
     #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
@@ -364,6 +441,7 @@ pub fn reconcile_on_startup(configured_enabled: bool) -> bool {
             Ok(exe) => match win_reg::read_run_value(win_reg::RUN_VALUE) {
                 Some(val) => {
                     !windows_run_value_matches_exe(&val, &exe)
+                        || win_reg::is_startup_approved_disabled(win_reg::RUN_VALUE)
                         || win_reg::read_run_value(win_reg::RUN_LEGACY_VALUE).is_some()
                 }
                 None => true,
@@ -396,7 +474,18 @@ pub fn reconcile_on_startup(configured_enabled: bool) -> bool {
 
     #[cfg(target_os = "macos")]
     {
-        if !is_enabled() {
+        let needs_repair = match (macos_plist_path(), std::env::current_exe()) {
+            (Ok(path), Ok(exe)) => match std::fs::read_to_string(&path) {
+                Ok(content) => {
+                    let expected_target = extract_macos_app_bundle(&exe).unwrap_or(exe);
+                    let expected_xml = format!("<string>{}</string>", xml_escape(&expected_target.to_string_lossy()));
+                    !content.contains(&expected_xml)
+                }
+                Err(_) => true,
+            },
+            _ => !is_enabled(),
+        };
+        if needs_repair {
             let _ = set_enabled(true);
         }
         return is_enabled();
@@ -515,7 +604,9 @@ pub fn set_enabled(enable: bool) -> Result<()> {
         }
         let value = format!("\"{}\"", clean_exe);
         win_reg::write_run_value(win_reg::RUN_VALUE, &value)?;
+        win_reg::clear_startup_approved(win_reg::RUN_VALUE);
         let _ = win_reg::delete_run_value(win_reg::RUN_LEGACY_VALUE);
+        win_reg::clear_startup_approved(win_reg::RUN_LEGACY_VALUE);
         Ok(())
     }
 

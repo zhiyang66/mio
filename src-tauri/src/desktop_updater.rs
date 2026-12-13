@@ -75,7 +75,7 @@ pub fn open_external_target(target: &str) -> Result<()> {
 #[allow(dead_code)]
 pub enum InstallPlan {
     Relaunch { program: PathBuf, args: Vec<String> },
-    ExitForInstaller,
+    ExitForInstaller(String),
     OpenedFallback(String),
 }
 
@@ -151,6 +151,24 @@ fn build_windows_silent_update_script(
     } else {
         r#"$proc = Start-Process -FilePath $installer -ArgumentList '/S' -Wait -PassThru"#.to_string()
     };
+    let relaunch_list = if ext == "msi" {
+        r#"    $candidates = @(
+      $relaunchExe,
+      (Join-Path $env:ProgramFiles 'Mio\kaze.exe'),
+      (Join-Path $env:ProgramFiles 'Mio\Mio.exe'),
+      (Join-Path $env:LOCALAPPDATA 'Mio\kaze.exe'),
+      (Join-Path $env:LOCALAPPDATA 'Mio\Mio.exe')
+    )"#
+    } else {
+        // NSIS per-user installs into %LOCALAPPDATA%\Mio\; check it first if previous install was under Program Files
+        r#"    $candidates = @(
+      (Join-Path $env:LOCALAPPDATA 'Mio\kaze.exe'),
+      (Join-Path $env:LOCALAPPDATA 'Mio\Mio.exe'),
+      $relaunchExe,
+      (Join-Path $env:ProgramFiles 'Mio\kaze.exe'),
+      (Join-Path $env:ProgramFiles 'Mio\Mio.exe')
+    )"#
+    };
     format!(
         r#"$ErrorActionPreference = 'SilentlyContinue'
 $targetPid = {pid}
@@ -161,22 +179,18 @@ try {{
     if (-not (Get-Process -Id $targetPid -ErrorAction SilentlyContinue)) {{ break }}
     Start-Sleep -Milliseconds 500
   }}
+  Start-Sleep -Milliseconds 800
   {run_stmt}
-  if ($proc -and $proc.ExitCode -eq 0) {{
-    $candidates = @(
-      $relaunchExe,
-      (Join-Path $env:LOCALAPPDATA 'Mio\kaze.exe'),
-      (Join-Path $env:LOCALAPPDATA 'Mio\Mio.exe'),
-      (Join-Path $env:ProgramFiles 'Mio\kaze.exe'),
-      (Join-Path $env:ProgramFiles 'Mio\Mio.exe')
-    )
+  $code = if ($proc) {{ $proc.ExitCode }} else {{ -1 }}
+  if ($code -eq 0 -or $code -eq 3010) {{
+{relaunch_list}
     foreach ($cand in $candidates) {{
       if ($cand -and (Test-Path -LiteralPath $cand)) {{
         Start-Process -FilePath $cand
         break
       }}
     }}
-  }} else {{
+  }} elseif ($code -ne 1602 -and $code -ne 1223 -and $code -ne 2) {{
     Start-Process -FilePath $installer
   }}
 }} finally {{
@@ -189,6 +203,7 @@ try {{
         installer_q = installer_q,
         relaunch_q = relaunch_q,
         run_stmt = run_stmt,
+        relaunch_list = relaunch_list,
     )
 }
 
@@ -218,7 +233,7 @@ pub fn install_downloaded_update(file_path: &str) -> Result<InstallPlan> {
                     "for c in /usr/sbin/setcap /sbin/setcap /usr/bin/setcap; do [ -z \"$SETCAP\" ] && [ -x \"$c\" ] && SETCAP=\"$c\"; done; ",
                     "HAD_CAP=0; ",
                     "if [ -n \"$GETCAP\" ] && \"$GETCAP\" /usr/bin/mihomo 2>/dev/null | grep -q cap_net_admin; then HAD_CAP=1; fi; ",
-                    "if [ -f /etc/polkit-1/rules.d/49-mihomo-tun-resolved.rules ]; then HAD_CAP=1; fi; ",
+                    "if [ -f /etc/polkit-1/rules.d/49-mihomo-tun-resolved.rules ] || [ -f /etc/mio-tun-authorized ]; then HAD_CAP=1; fi; ",
                     "if dpkg -s mihomo >/dev/null 2>&1; then dpkg --remove --force-depends mihomo 2>/dev/null || true; fi; ",
                     "DEBIAN_FRONTEND=noninteractive apt-get install -y --reinstall -- \"$1\"; ",
                     "if [ \"$HAD_CAP\" = \"1\" ] && [ -f /usr/bin/mihomo ] && [ -n \"$SETCAP\" ]; then ",
@@ -240,7 +255,7 @@ pub fn install_downloaded_update(file_path: &str) -> Result<InstallPlan> {
                         || detail.contains("Not authorized")
                         || out.status.code() == Some(126)
                     {
-                        return Err(anyhow!("已取消管理员授权，安装包仍已保留在下载目录"));
+                        return Err(anyhow!("已取消管理员授权，安装包仍已保留在更新缓存目录"));
                     }
                     return Err(anyhow!("安装 .deb 失败: {}", detail));
                 }
@@ -264,7 +279,7 @@ pub fn install_downloaded_update(file_path: &str) -> Result<InstallPlan> {
                     "for c in /usr/sbin/setcap /sbin/setcap /usr/bin/setcap; do [ -z \"$SETCAP\" ] && [ -x \"$c\" ] && SETCAP=\"$c\"; done; ",
                     "HAD_CAP=0; ",
                     "if [ -n \"$GETCAP\" ] && \"$GETCAP\" /usr/bin/mihomo 2>/dev/null | grep -q cap_net_admin; then HAD_CAP=1; fi; ",
-                    "if [ -f /etc/polkit-1/rules.d/49-mihomo-tun-resolved.rules ]; then HAD_CAP=1; fi; ",
+                    "if [ -f /etc/polkit-1/rules.d/49-mihomo-tun-resolved.rules ] || [ -f /etc/mio-tun-authorized ]; then HAD_CAP=1; fi; ",
                     "if rpm -q Mihomo >/dev/null 2>&1; then rpm -e --nodeps Mihomo 2>/dev/null || true; fi; ",
                     "if rpm -q mihomo >/dev/null 2>&1; then rpm -e --nodeps mihomo 2>/dev/null || true; fi; ",
                     "if command -v dnf >/dev/null 2>&1; then dnf install -y -- \"$1\"; else rpm -Uvh --replacepkgs -- \"$1\"; fi; ",
@@ -279,12 +294,14 @@ pub fn install_downloaded_update(file_path: &str) -> Result<InstallPlan> {
                     .output()
                     .context("调用系统提权窗口 (pkexec) 失败")?;
                 if !out.status.success() {
-                    let detail = String::from_utf8_lossy(&out.stderr).trim().to_string();
+                    let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+                    let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
+                    let detail = if !stderr.is_empty() { stderr } else { stdout };
                     if detail.contains("dismissed")
                         || detail.contains("Not authorized")
                         || out.status.code() == Some(126)
                     {
-                        return Err(anyhow!("已取消管理员授权，安装包仍已保留在下载目录"));
+                        return Err(anyhow!("已取消管理员授权，安装包仍已保留在更新缓存目录"));
                     }
                     return Err(anyhow!("安装 .rpm 失败: {}", detail));
                 }
@@ -473,7 +490,7 @@ pub fn install_downloaded_update(file_path: &str) -> Result<InstallPlan> {
                 });
             }
             return Err(anyhow!(
-                "已取消管理员授权或替换应用程序失败，安装包仍保留在下载目录"
+                "已取消管理员授权或替换应用程序失败，安装包仍保留在更新缓存目录"
             ));
         }
         open_external_target(&canonical.display().to_string())?;
@@ -484,7 +501,11 @@ pub fn install_downloaded_update(file_path: &str) -> Result<InstallPlan> {
     {
         use std::os::windows::process::CommandExt;
         const CREATE_NO_WINDOW: u32 = 0x08000000;
-        const DETACHED_PROCESS: u32 = 0x00000008;
+        const CREATE_NEW_PROCESS_GROUP: u32 = 0x00000200;
+
+        if !matches!(ext.as_str(), "exe" | "msi") {
+            return Err(anyhow!("Windows 不支持自动安装 .{} 类型文件", ext));
+        }
 
         let path_str = strip_windows_verbatim_prefix(&canonical.to_string_lossy());
         let relaunch_exe = std::env::current_exe()
@@ -499,7 +520,19 @@ pub fn install_downloaded_update(file_path: &str) -> Result<InstallPlan> {
         bom_bytes.extend_from_slice(script_content.as_bytes());
         fs::write(&script_path, bom_bytes).context("写入 Windows 静默更新脚本失败")?;
 
-        let spawned = Command::new("powershell.exe")
+        let ps_exe = std::env::var("SystemRoot")
+            .ok()
+            .map(|root| {
+                PathBuf::from(root)
+                    .join("System32")
+                    .join("WindowsPowerShell")
+                    .join("v1.0")
+                    .join("powershell.exe")
+            })
+            .filter(|p| p.is_file())
+            .unwrap_or_else(|| PathBuf::from("powershell.exe"));
+
+        let spawned = Command::new(&ps_exe)
             .args([
                 "-NoProfile",
                 "-NonInteractive",
@@ -510,7 +543,7 @@ pub fn install_downloaded_update(file_path: &str) -> Result<InstallPlan> {
                 "-File",
             ])
             .arg(&script_path)
-            .creation_flags(CREATE_NO_WINDOW | DETACHED_PROCESS)
+            .creation_flags(CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP)
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
@@ -519,8 +552,13 @@ pub fn install_downloaded_update(file_path: &str) -> Result<InstallPlan> {
         if spawned.is_err() {
             let _ = fs::remove_file(&script_path);
             open_external_target(&path_str)?;
+            return Ok(InstallPlan::ExitForInstaller(
+                "已打开系统安装向导，客户端即将退出，请按提示完成覆盖安装...".to_string(),
+            ));
         }
-        return Ok(InstallPlan::ExitForInstaller);
+        return Ok(InstallPlan::ExitForInstaller(
+            "正在后台静默安装更新，完成后将自动重启客户端...".to_string(),
+        ));
     }
 
     #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]

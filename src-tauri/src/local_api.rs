@@ -1207,19 +1207,87 @@ async fn export_backup_api(
 
 async fn post_mcp(
     State(state): State<LocalApiState>,
-    Json(payload): Json<Value>,
+    headers: axum::http::HeaderMap,
+    body: axum::body::Bytes,
 ) -> Response {
-    let bin = MihomoManager::find_binary();
-    let tun_permission = sysproxy::check_tun_permission(bin.as_deref());
+    let payload: Value = match serde_json::from_slice(&body) {
+        Ok(v) => v,
+        Err(_) => {
+            return (
+                StatusCode::OK,
+                [
+                    (header::CACHE_CONTROL, "no-store"),
+                    (
+                        header::HeaderName::from_static("mcp-protocol-version"),
+                        kaze_core::mcp::MCP_PROTOCOL_LATEST,
+                    ),
+                ],
+                Json(kaze_core::mcp::jsonrpc_parse_error()),
+            )
+                .into_response();
+        }
+    };
+
+    let tun_permission = if kaze_core::mcp::mcp_payload_needs_tun_permission(&payload) {
+        tokio::task::spawn_blocking(|| {
+            let bin = MihomoManager::find_binary();
+            sysproxy::check_tun_permission(bin.as_deref())
+        })
+        .await
+        .unwrap_or_else(|_| kaze_core::models::TunPermissionInfo {
+            ready: false,
+            platform: std::env::consts::OS.to_string(),
+            message: String::new(),
+            hint_command: None,
+        })
+    } else {
+        kaze_core::models::TunPermissionInfo {
+            ready: false,
+            platform: std::env::consts::OS.to_string(),
+            message: String::new(),
+            hint_command: None,
+        }
+    };
+
+    let allow_lan = state
+        .service
+        .config_clone()
+        .await
+        .settings
+        .local_api_allow_lan;
+    let host_part = if allow_lan {
+        headers
+            .get(header::HOST)
+            .and_then(|v| v.to_str().ok())
+            .map(|s| s.trim())
+            .filter(|s| {
+                !s.is_empty()
+                    && s.len() <= 128
+                    && s.chars()
+                        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | ':' | '-' | '[' | ']'))
+            })
+            .map(|s| s.to_string())
+            .unwrap_or_else(|| format!("127.0.0.1:{}", state.bind_port))
+    } else {
+        format!("127.0.0.1:{}", state.bind_port)
+    };
+
     let runtime = McpRuntimeInfo {
         app_version: env!("CARGO_PKG_VERSION").to_string(),
-        api_base_url: format!("http://127.0.0.1:{}/api", state.bind_port),
+        api_base_url: format!("http://{}/api", host_part),
         is_openwrt: false,
         tun_permission,
     };
+    let mcp_headers = [
+        (header::CACHE_CONTROL, "no-store"),
+        (
+            header::HeaderName::from_static("mcp-protocol-version"),
+            kaze_core::mcp::MCP_PROTOCOL_LATEST,
+        ),
+    ];
     match handle_mcp_request(&state.service, &runtime, payload).await {
-        Some(resp) => (StatusCode::OK, Json(resp)).into_response(),
-        None => StatusCode::ACCEPTED.into_response(),
+        Some(resp) => (StatusCode::OK, mcp_headers, Json(resp)).into_response(),
+        None => (StatusCode::ACCEPTED, mcp_headers).into_response(),
     }
 }
 

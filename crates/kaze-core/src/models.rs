@@ -866,6 +866,31 @@ impl AppConfig {
         }
         cloned
     }
+
+    /// Returns a strictly redacted copy safe to expose to AI agents via MCP (`get_state` / `mio://state`),
+    /// additionally masking Mihomo `controllerSecret`, private subscription URLs, and raw custom-node URIs.
+    pub fn redacted_for_mcp(&self) -> Self {
+        let mut cloned = self.redacted_for_external_api();
+        if !cloned.settings.controller_secret.is_empty() {
+            cloned.settings.controller_secret = "********".to_string();
+        }
+        for sub in &mut cloned.subscriptions {
+            if sub.kind == "http" && !sub.url.is_empty() {
+                sub.url = match url::Url::parse(&sub.url) {
+                    Ok(u) if u.host_str().is_some() => {
+                        format!("{}://{}/***", u.scheme(), u.host_str().unwrap_or_default())
+                    }
+                    _ => "********".to_string(),
+                };
+            }
+        }
+        for node in &mut cloned.custom_nodes {
+            if !node.uri.is_empty() {
+                node.uri = "********".to_string();
+            }
+        }
+        cloned
+    }
 }
 
 impl Default for AppConfig {

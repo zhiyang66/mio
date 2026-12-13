@@ -210,7 +210,6 @@ curl -sS "http://127.0.0.1:{ctrl_port}/dns/query?name=chatgpt.com&type=A" \
 ```"#,
             ctrl_port = s.controller_port,
             api_base = ctx.api_base_url,
-        mcp_url = mcp_url,
         )
     } else {
         format!(

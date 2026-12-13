@@ -820,10 +820,19 @@ fn pick_app_asset<'a>(assets: &'a [GithubAsset], os: &str, arch: &str) -> Option
                 }
             }
             "windows" => {
-                if l.ends_with("-setup.exe") || l.ends_with(".exe") {
-                    100
-                } else if l.ends_with(".msi") {
-                    90
+                let prefer_msi = cfg!(target_os = "windows")
+                    && std::env::current_exe()
+                        .ok()
+                        .map(|p| {
+                            let low = p.to_string_lossy().to_ascii_lowercase();
+                            low.contains("\\program files\\")
+                                || low.contains("\\program files (x86)\\")
+                        })
+                        .unwrap_or(false);
+                if l.ends_with(".msi") {
+                    if prefer_msi { 110 } else { 90 }
+                } else if l.ends_with("-setup.exe") || l.ends_with(".exe") {
+                    if prefer_msi { 95 } else { 100 }
                 } else {
                     -10
                 }

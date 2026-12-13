@@ -25,7 +25,7 @@ import {
   Terminal,
   X,
 } from "lucide-react";
-import { api } from "../lib/api";
+import { api, getRuntimeInfo } from "../lib/api";
 import { normalizeTheme, THEME_OPTIONS } from "../lib/themes";
 import { formatCoreVersion } from "../lib/format";
 import type {
@@ -318,13 +318,13 @@ export function SettingsView({
       type: "http",
       url,
     };
-    if (!isOpenWrt && localApiToken) {
+    if (!isOpenWrt) {
       serverCfg.headers = {
-        Authorization: `Bearer ${localApiToken}`,
+        Authorization: `Bearer ${localApiToken || "YOUR_LOCAL_API_TOKEN"}`,
       };
-    } else if (isOpenWrt) {
+    } else if (getRuntimeInfo()?.authRequired) {
       serverCfg.headers = {
-        Authorization: "Bearer <如已设路由器密码请填入登录Token，未设密码可删除headers>",
+        Authorization: "Bearer YOUR_OPENWRT_LOGIN_TOKEN",
       };
     }
     return JSON.stringify(
@@ -371,13 +371,13 @@ export function SettingsView({
       intro,
       ``,
       `## 一、接入地址与双端口分工`,
-      `1. **Mio 控制 API（持久化配置与诊断，推荐首选）**：\`${apiBase}\``,
+      `1. **Mio 控制 API 与原生 MCP（持久化配置与诊断，推荐首选）**：REST \`${apiBase}\` · MCP \`${getMcpEndpointUrl()}\``,
       authBlock,
-      `- 实时完整 Markdown 手册：**优先先调用 \`GET ${apiBase}/ai-guide\`**（加 \`?section=yaml\` 仅拉取 YAML 全局覆写教程），可拿到当前真实策略组名、端口与完整接口文档。`,
+      `- 实时完整 Markdown 手册：**优先先调用 \`GET ${apiBase}/ai-guide\`**（加 \`?section=yaml\` 仅拉取 YAML 全局覆写教程），或通过 MCP 读取资源 \`mio://guide/yaml\` / \`mio://guide/full\`。`,
       coreBlock,
       ``,
       `## 二、Mio 控制 API 核心接口速查`,
-      `- 状态与诊断：\`GET /state\`、\`GET /proxies\`、\`GET /connections\`、\`GET /logs\`、\`GET /generated-yaml\`（返回 \`{"yaml":"..."}\`）`,
+      `- 状态与诊断：\`GET /state\`、\`GET /proxies\`、\`GET /connections\`、\`GET /traffic-stats?days=7\`（\`DELETE /traffic-stats\` 清空）、\`GET /logs\`、\`GET /generated-yaml\`（返回 \`{"yaml":"..."}\`）`,
       `- 路由模拟：\`POST /diagnostics/route-test\` \`{"target":"chatgpt.com","processName":"","sourceIp":""}\``,
       `- 节点出口与 AI 解锁检测：\`POST /diagnostics/probe-node\` \`{"nodeName":"节点名"}\``,
       `- 策略与规则：\`POST /mode\` \`{"mode":"rule"}\`（支持 rule/global/direct）、\`POST /proxies/select\` \`{"group":"组名","proxy":"节点名"}\`、\`POST /rules/save\`、\`POST /custom-nodes\``,
@@ -1577,7 +1577,7 @@ export function SettingsView({
                             <span className="badge badge-primary">含接口 + YAML 教程</span>
                           </div>
                           <div className="setting-desc">
-                            复制包含本地 API 地址、Token、核心接口、YAML 覆写规范与 /api/ai-guide 文档地址的提示词（仅粘贴给可信的本地 AI 工具）
+                            支持复制原生 MCP 配置 JSON（Streamable HTTP）或完整 AI 接入提示词（含本地 Token、核心接口与 YAML 覆写规范，仅粘贴给可信本地 AI 工具）
                           </div>
                         </div>
                         <div className="setting-dev-actions">
@@ -1585,10 +1585,16 @@ export function SettingsView({
                             <button
                               type="button"
                               className="btn btn-primary btn-sm"
+                              disabled={Boolean(localApiStatus && !localApiStatus.running)}
+                              title={
+                                localApiStatus && !localApiStatus.running
+                                  ? "本地控制 API 暂未启动，请先解决端口冲突"
+                                  : "复制含本机 Bearer Token 的 MCP 配置 JSON"
+                              }
                               onClick={() =>
                                 onCopyText(
                                   buildMcpConfigJson(),
-                                  "已复制 MCP 配置 JSON（可直接粘贴到 Cursor / Claude / Antigravity）"
+                                  "已复制 MCP 配置 JSON（含本机 Bearer Token，可粘贴到 Claude Code / Cursor / Antigravity）"
                                 )
                               }
                             >
@@ -1645,7 +1651,9 @@ export function SettingsView({
                         onClick={() =>
                           onCopyText(
                             buildMcpConfigJson(),
-                            "已复制 OpenWrt MCP 配置 JSON（可直接粘贴到 Cursor / Claude / Antigravity）"
+                            getRuntimeInfo()?.authRequired
+                              ? "已复制 OpenWrt MCP 配置 JSON（请先通过 POST /api/auth/login 获取 Token 替换 YOUR_OPENWRT_LOGIN_TOKEN）"
+                              : "已复制 OpenWrt MCP 配置 JSON（无需密码，可直接粘贴到 Claude Code / Cursor / Antigravity）"
                           )
                         }
                       >

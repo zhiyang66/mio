@@ -542,7 +542,7 @@ polkit.addRule(function(action, subject) {{\n\
                 user = username
             );
             let script = format!(
-                "set -e\n\"$1\" \"cap_net_admin,cap_net_bind_service=+ep\" \"$2\"\ncat <<'EOF' > \"{rule_path}\"\n{rule}EOF\nchmod 644 \"{rule_path}\"\n",
+                "set -e\n\"$1\" \"cap_net_admin,cap_net_bind_service=+ep\" \"$2\"\ncat <<'EOF' > \"{rule_path}\"\n{rule}EOF\nchmod 644 \"{rule_path}\"\ntouch /etc/mio-tun-authorized && chmod 644 /etc/mio-tun-authorized\n",
                 rule_path = POLKIT_RESOLVED_RULE_PATH,
                 rule = polkit_rule
             );
@@ -555,10 +555,14 @@ polkit.addRule(function(action, subject) {{\n\
                 .arg(&bin_str)
                 .output()?
         } else {
+            let script = "set -e\n\"$1\" \"cap_net_admin,cap_net_bind_service=+ep\" \"$2\"\ntouch /etc/mio-tun-authorized && chmod 644 /etc/mio-tun-authorized\n";
             Command::new(&pkexec)
+                .arg("/bin/sh")
+                .arg("-c")
+                .arg(script)
+                .arg("_")
                 .arg(&setcap)
-                .arg("cap_net_admin,cap_net_bind_service=+ep")
-                .arg(&target_bin)
+                .arg(&bin_str)
                 .output()?
         };
 

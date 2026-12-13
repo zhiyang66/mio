@@ -17,8 +17,8 @@ case "${1:-configure}" in
     fi
 
     # Restore TUN capability automatically on package upgrade when the user has
-    # previously authorized TUN (indicated by Mio's installed polkit rule).
-    if [ -n "$SETCAP" ] && [ -f /usr/bin/mihomo ] && [ -f /etc/polkit-1/rules.d/49-mihomo-tun-resolved.rules ]; then
+    # previously authorized TUN (indicated by Mio's marker or polkit rule).
+    if [ -n "$SETCAP" ] && [ -f /usr/bin/mihomo ] && { [ -f /etc/mio-tun-authorized ] || [ -f /etc/polkit-1/rules.d/49-mihomo-tun-resolved.rules ]; }; then
       "$SETCAP" cap_net_admin,cap_net_bind_service=+ep /usr/bin/mihomo 2>/dev/null || true
     fi
 

@@ -958,15 +958,21 @@ export function App() {
   const handleInstallDownloadedUpdate = async (filePath: string) => {
     setInstallingAppUpdate(true);
     setInstallAppError(null);
+    let keepLocked = false;
     try {
       const msg = await api.installAppUpdate(filePath);
       notify(msg);
+      if (msg.includes("自动重启") || msg.includes("即将退出")) {
+        keepLocked = true;
+      }
     } catch (err) {
       const msg = String(err);
       setInstallAppError(msg);
       notify(msg, true);
     } finally {
-      setInstallingAppUpdate(false);
+      if (!keepLocked) {
+        setInstallingAppUpdate(false);
+      }
     }
   };
 
@@ -1301,6 +1307,8 @@ export function App() {
               searchQuery={searchQuery}
               busyTun={busyTun}
               runtimeMode={runtimeMode}
+              windowVisible={windowVisible}
+              deviceNameByIp={deviceNameByIp}
               upgradingCore={upgradingCore}
               testingNodes={testingNodes}
               groupTestProgress={groupTestProgress}
@@ -1328,6 +1336,8 @@ export function App() {
                     : `export http_proxy=http://${host}:${port} https_proxy=http://${host}:${port} all_proxy=socks5://${host}:${port}`;
                 return handleCopyText(cmd, "已复制终端代理环境变量命令");
               }}
+              onToast={(msg) => notify(msg)}
+              onNotifyError={(msg) => notify(msg, true)}
               onGoTab={navigateTab}
             />
           )}

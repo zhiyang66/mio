@@ -185,6 +185,11 @@ impl AppService {
             let mut guard = self.config.lock().await;
             let prev = guard.clone();
             let old = guard.settings.clone();
+            if settings.controller_secret.trim().is_empty()
+                || settings.controller_secret.trim() == "********"
+            {
+                settings.controller_secret = old.controller_secret.clone();
+            }
             if settings.local_api_token.trim().is_empty()
                 || settings.local_api_token.trim() == "********"
             {

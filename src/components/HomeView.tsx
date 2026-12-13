@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowRight,
   Check,
@@ -48,6 +48,8 @@ interface HomeViewProps {
   searchQuery: string;
   busyTun: boolean;
   runtimeMode?: RuntimeMode;
+  windowVisible?: boolean;
+  deviceNameByIp?: Record<string, string>;
   upgradingCore?: boolean;
   testingNodes: Set<string>;
   groupTestProgress: Record<string, { done: number; total: number }>;
@@ -60,6 +62,8 @@ interface HomeViewProps {
   onRequestRestartCore: () => void;
   onBootstrapCore?: () => void;
   onCopyProxyCmd?: () => Promise<boolean>;
+  onToast?: (message: string) => void;
+  onNotifyError?: (message: string) => void;
   onGoTab: (tab: "subscriptions" | "proxies" | "connections") => void;
 }
 
@@ -109,6 +113,8 @@ export function HomeView({
   searchQuery,
   busyTun,
   runtimeMode = "desktop",
+  windowVisible = true,
+  deviceNameByIp,
   upgradingCore = false,
   testingNodes,
   groupTestProgress,
@@ -121,6 +127,8 @@ export function HomeView({
   onRequestRestartCore,
   onBootstrapCore,
   onCopyProxyCmd,
+  onToast,
+  onNotifyError,
   onGoTab,
 }: HomeViewProps) {
   const [copiedCmd, setCopiedCmd] = useState(false);
@@ -245,23 +253,36 @@ export function HomeView({
   const [trafficStats, setTrafficStats] = useState<TrafficStatsSnapshot | null>(null);
   const [clearingStats, setClearingStats] = useState(false);
   const [confirmClearStats, setConfirmClearStats] = useState(false);
+  const statsReqSeqRef = useRef(0);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   const loadTrafficStats = useCallback(async (days: 7 | 30) => {
+    const seq = ++statsReqSeqRef.current;
     try {
       const snap = await api.getTrafficStats(days);
-      setTrafficStats(snap);
+      if (mountedRef.current && seq === statsReqSeqRef.current) {
+        setTrafficStats(snap);
+      }
     } catch {
       // Ignore transient poll errors
     }
   }, []);
 
   useEffect(() => {
+    if (!windowVisible) return;
     void loadTrafficStats(statsDays);
     const timer = window.setInterval(() => {
       void loadTrafficStats(statsDays);
     }, 30_000);
     return () => window.clearInterval(timer);
-  }, [statsDays, loadTrafficStats]);
+  }, [statsDays, windowVisible, loadTrafficStats]);
 
   useEffect(() => {
     if (!confirmClearStats) return;
@@ -277,11 +298,17 @@ export function HomeView({
     }
     setConfirmClearStats(false);
     setClearingStats(true);
+    statsReqSeqRef.current += 1;
     try {
       await api.clearTrafficStats();
       await loadTrafficStats(statsDays);
+      onToast?.("已清空历史流量统计");
+    } catch (err) {
+      onNotifyError?.(`清空历史流量统计失败：${String(err)}`);
     } finally {
-      setClearingStats(false);
+      if (mountedRef.current) {
+        setClearingStats(false);
+      }
     }
   };
 
@@ -688,7 +715,8 @@ export function HomeView({
               </div>
               <button
                 type="button"
-                className={`btn btn-sm ${confirmClearStats ? "btn-danger" : "btn-ghost"}`}
+                className={`btn btn-xs ${confirmClearStats ? "btn-danger" : "btn-ghost"}`}
+                aria-label={confirmClearStats ? "确认清空历史流量统计" : "清空历史流量统计"}
                 title={confirmClearStats ? "再次点击确认清空近 30 天历史统计" : "清空历史流量统计"}
                 disabled={clearingStats}
                 onClick={() => void handleClearStats()}
@@ -702,35 +730,35 @@ export function HomeView({
 
           <div className="stats-summary-strip">
             <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
-              <span title={`本次核心运行累计 · 下行占比 ${downRatio}%`}>
+              <span style={{ whiteSpace: "nowrap" }} title={`本次核心运行累计 · 下行占比 ${downRatio}%`}>
                 本次{" "}
                 <strong className="mono" style={{ color: "var(--text)" }}>
                   {formatBytes(totalTraffic)}
                 </strong>
               </span>
-              <span>
+              <span style={{ whiteSpace: "nowrap" }}>
                 今日{" "}
                 <strong className="mono" style={{ color: "var(--primary)" }}>
-                  {formatBytes(
-                    (trafficStats?.todayDownload ?? 0) + (trafficStats?.todayUpload ?? 0)
-                  )}
+                  {trafficStats
+                    ? formatBytes(trafficStats.todayDownload + trafficStats.todayUpload)
+                    : "—"}
                 </strong>
               </span>
-              <span>
+              <span style={{ whiteSpace: "nowrap" }}>
                 近{statsDays}天{" "}
                 <strong className="mono" style={{ color: "var(--text)" }}>
-                  {formatBytes(
-                    (trafficStats?.totalDownload ?? 0) + (trafficStats?.totalUpload ?? 0)
-                  )}
+                  {trafficStats
+                    ? formatBytes(trafficStats.totalDownload + trafficStats.totalUpload)
+                    : "—"}
                 </strong>
               </span>
             </div>
             <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-              <span className="mono" style={{ color: "var(--download)" }}>
-                ↓ {formatBytes(trafficStats?.totalDownload ?? 0)}
+              <span className="mono" style={{ color: "var(--download)", whiteSpace: "nowrap" }}>
+                ↓ {trafficStats ? formatBytes(trafficStats.totalDownload) : "—"}
               </span>
-              <span className="mono" style={{ color: "var(--upload)" }}>
-                ↑ {formatBytes(trafficStats?.totalUpload ?? 0)}
+              <span className="mono" style={{ color: "var(--upload)", whiteSpace: "nowrap" }}>
+                ↑ {trafficStats ? formatBytes(trafficStats.totalUpload) : "—"}
               </span>
             </div>
           </div>
@@ -738,11 +766,11 @@ export function HomeView({
           <div className="stats-bar-wrap">
             <svg
               viewBox="0 0 560 112"
-              style={{ width: "100%", height: "100%", display: "block" }}
+              style={{ width: "100%", height: "100%", display: "block", overflow: "visible" }}
               role="img"
               aria-label={`近 ${statsDays} 天每日流量柱状图`}
             >
-              <line x1="6" y1="88" x2="554" y2="88" stroke="var(--border)" strokeWidth="1" />
+              <line x1="6" y1="88" x2="554" y2="88" stroke="var(--divider)" strokeWidth="1" />
               {dailyBuckets.map((bucket, idx) => {
                 const count = Math.max(dailyBuckets.length, 1);
                 const plotW = 544;
@@ -751,15 +779,19 @@ export function HomeView({
                 const x = 8 + idx * slotW + (slotW - barW) / 2;
                 const total = bucket.download + bucket.upload;
                 const totalH = total > 0 ? Math.max(3, (total / maxDailyTotal) * 76) : 2;
-                const downH = total > 0 ? (bucket.download / total) * totalH : 0;
-                const upH = totalH - downH;
-                const yDown = 88 - downH;
-                const yUp = yDown - upH;
+                const rawDownH = total > 0 ? (bucket.download / total) * totalH : 0;
+                const renderedDownH = bucket.download > 0 ? Math.max(1.5, rawDownH) : 0;
+                const renderedUpH =
+                  bucket.upload > 0
+                    ? Math.max(1.5, Math.min(totalH - renderedDownH, totalH))
+                    : 0;
+                const yDown = 88 - renderedDownH;
+                const yUp = yDown - renderedUpH;
                 const showLabel =
-                  statsDays === 7 ||
+                  dailyBuckets.length <= 7 ||
                   idx === 0 ||
                   idx === dailyBuckets.length - 1 ||
-                  idx % 6 === 0;
+                  (idx % 6 === 0 && dailyBuckets.length - 1 - idx >= 3);
                 const shortDate = bucket.date.slice(5);
                 return (
                   <g key={bucket.date}>
@@ -768,21 +800,23 @@ export function HomeView({
                     </title>
                     {total > 0 ? (
                       <>
-                        <rect
-                          x={x}
-                          y={yDown}
-                          width={barW}
-                          height={Math.max(1, downH)}
-                          rx={2}
-                          fill="var(--download)"
-                          opacity="0.88"
-                        />
-                        {upH > 0.8 && (
+                        {renderedDownH > 0 && (
+                          <rect
+                            x={x}
+                            y={yDown}
+                            width={barW}
+                            height={renderedDownH}
+                            rx={2}
+                            fill="var(--download)"
+                            opacity="0.88"
+                          />
+                        )}
+                        {renderedUpH > 0 && (
                           <rect
                             x={x}
                             y={yUp}
                             width={barW}
-                            height={upH}
+                            height={renderedUpH}
                             rx={2}
                             fill="var(--upload)"
                             opacity="0.88"
@@ -796,7 +830,7 @@ export function HomeView({
                         width={barW}
                         height={2}
                         rx={1}
-                        fill="var(--border)"
+                        fill="var(--divider)"
                       />
                     )}
                     {showLabel && (
@@ -853,8 +887,15 @@ export function HomeView({
                 {activeRankItems.map((item) => {
                   const total = item.download + item.upload;
                   const pct = Math.max(4, Math.round((total / maxRankTotal) * 100));
+                  const isOwrtStats = runtimeMode === "openwrt" || Boolean(trafficStats?.isOpenwrt);
+                  const deviceRemark =
+                    statsRankTab === "apps" && isOwrtStats ? deviceNameByIp?.[item.name] : undefined;
                   const label =
-                    statsRankTab === "nodes" ? splitNodePrefix(item.name).label : item.name;
+                    statsRankTab === "nodes"
+                      ? splitNodePrefix(item.name).label
+                      : deviceRemark
+                        ? `${deviceRemark} (${item.name})`
+                        : item.name;
                   return (
                     <div key={item.name} className="stats-rank-row" title={item.name}>
                       <div className="stats-rank-meta">

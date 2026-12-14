@@ -1517,6 +1517,7 @@ export function App() {
               onQuickCreateRule={handleQuickCreateRule}
               onQuickCreateProcessRule={handleQuickCreateProcessRule}
               onQuickSetDevicePolicy={handleQuickSetDevicePolicy}
+              onProbeNode={(n) => setProbeNodeName(n)}
               onRequestCloseAll={() =>
                 setDangerDialog({
                   title: "确认断开全部活跃连接？",
@@ -1631,6 +1632,7 @@ export function App() {
                   },
                 })
               }
+              onProbeNode={(n) => setProbeNodeName(n)}
               onToggleRule={(id, en) =>
                 void api
                   .toggleRule(id, en)

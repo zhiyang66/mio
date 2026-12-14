@@ -12,12 +12,14 @@ import {
   Pause,
   Play,
   Plus,
+  GitFork,
   PlusCircle,
   X,
 } from "lucide-react";
 import { formatBytes, formatDuration, formatRate } from "../lib/format";
 import { resolveTopLevelApp } from "../lib/processGroup";
 import { Modal } from "./Modal";
+import { RoutePipeline, buildConnectionPipelineStages } from "./RoutePipeline";
 import { SlidingTabs } from "./SlidingTabs";
 import type {
   ConnectionItem,
@@ -56,6 +58,7 @@ interface ConnectionsViewProps {
   onQuickCreateProcessRule?: (process: string, currentlyDirect: boolean) => void;
   onQuickSetDevicePolicy?: (sourceIp: string) => void;
   onRequestCloseAll: () => void;
+  onProbeNode?: (nodeName: string) => void;
 }
 
 interface ProcessGroupRow {
@@ -257,6 +260,7 @@ export function ConnectionsView({
   onQuickCreateProcessRule,
   onQuickSetDevicePolicy,
   onRequestCloseAll,
+  onProbeNode,
 }: ConnectionsViewProps) {
   const [tab, setTab] = useState<ConnTab>("active");
   const [routeFilter, setRouteFilter] = useState<RouteFilter>("all");
@@ -265,6 +269,7 @@ export function ConnectionsView({
   const [sortBy, setSortBy] = useState<SortBy>("newest");
   const [processSortBy, setProcessSortBy] = useState<ProcessSortBy>("count");
   const [selectedProcessKey, setSelectedProcessKey] = useState<string | null>(null);
+  const [pipelineConn, setPipelineConn] = useState<ClosedConnectionItem | null>(null);
   const selectedProcessFallbackRef = useRef<ProcessGroupRow | null>(null);
   const [quickMenu, setQuickMenu] = useState<QuickMenuState | null>(null);
   const quickMenuRef = useRef<HTMLDivElement>(null);
@@ -1539,6 +1544,18 @@ export function ConnectionsView({
 
                         <td style={{ textAlign: "right" }}>
                           <div className="conn-row-actions">
+                            <button
+                              type="button"
+                              className="win-btn"
+                              title="查看路由链路流水线"
+                              aria-label="查看路由链路流水线"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                setPipelineConn(c);
+                              }}
+                            >
+                              <GitFork size={14} />
+                            </button>
                             {(() => {
                               const hasHost = Boolean(onQuickCreateRule && c.host.trim());
                               const hasProcess = Boolean(
@@ -1637,6 +1654,73 @@ export function ConnectionsView({
           </div>
         )}
       </section>
+
+      {/* Per-Connection Route Pipeline Modal */}
+      <Modal
+        open={Boolean(pipelineConn)}
+        title="连接路由链路流水线"
+        subtitle={
+          pipelineConn
+            ? `${pipelineConn.host}${pipelineConn.dstPort ? `:${pipelineConn.dstPort}` : ""} · ${pipelineConn.network.toUpperCase()}${pipelineConn.connType ? ` (${pipelineConn.connType})` : ""}`
+            : undefined
+        }
+        icon={<GitFork size={16} />}
+        size="wide"
+        onClose={() => setPipelineConn(null)}
+        footer={
+          <button
+            type="button"
+            className="btn btn-secondary btn-sm"
+            onClick={() => setPipelineConn(null)}
+          >
+            关闭
+          </button>
+        }
+      >
+        {pipelineConn && (
+          <RoutePipeline
+            stages={buildConnectionPipelineStages(pipelineConn, {
+              deviceLabel:
+                pipelineConn.sourceIp && deviceNameByIp?.[pipelineConn.sourceIp]
+                  ? `${deviceNameByIp[pipelineConn.sourceIp]} (${pipelineConn.sourceIp})`
+                  : undefined,
+              isOpenWrt,
+            })}
+            note={
+              pipelineConn.processPath
+                ? `进程路径：${pipelineConn.processPath}`
+                : pipelineConn.sourceIp
+                  ? `来源地址：${pipelineConn.sourceIp}`
+                  : undefined
+            }
+            onProbeNode={
+              onProbeNode
+                ? (nodeName) => {
+                    setPipelineConn(null);
+                    onProbeNode(nodeName);
+                  }
+                : undefined
+            }
+            actions={
+              onQuickCreateRule && pipelineConn.host ? (
+                <button
+                  type="button"
+                  className="btn btn-tint btn-xs"
+                  onClick={() => {
+                    const out = parseOutbound(pipelineConn.chains);
+                    const host = pipelineConn.host;
+                    setPipelineConn(null);
+                    onQuickCreateRule(host, out.isDirect);
+                  }}
+                >
+                  <PlusCircle size={12} />
+                  <span>为该域名建规则</span>
+                </button>
+              ) : undefined
+            }
+          />
+        )}
+      </Modal>
 
       {/* Process / Device Connections Detail Modal */}
       <Modal

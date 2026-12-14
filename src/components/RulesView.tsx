@@ -6,7 +6,6 @@ import {
   Compass,
   Database,
   Eye,
-  GitFork,
   Loader2,
   MonitorSmartphone,
   Pencil,
@@ -40,6 +39,7 @@ import {
   findExistingManualRule,
 } from "./RuleSetViewerModal";
 import { SelectMenu } from "./SelectMenu";
+import { RoutePipeline, buildRouteTestPipelineStages } from "./RoutePipeline";
 
 interface RulesViewProps {
   runtimeMode?: RuntimeMode;
@@ -62,6 +62,7 @@ interface RulesViewProps {
   onEditRule: (rule: CustomRule) => void;
   onDeleteRule?: (rule: CustomRule) => void;
   onToggleRule: (id: string, enabled: boolean) => void;
+  onProbeNode?: (nodeName: string) => void;
 }
 
 type RulesSubTab = "manual" | "builtin" | "providers";
@@ -184,6 +185,7 @@ export function RulesView({
   onEditRule,
   onDeleteRule,
   onToggleRule,
+  onProbeNode,
 }: RulesViewProps) {
   const [subTab, setSubTab] = useState<RulesSubTab>("manual");
   const [manualFilter, setManualFilter] = useState<string>("ALL");
@@ -662,67 +664,44 @@ export function RulesView({
 
           {routeResult && (
             <div className="route-result-box">
-              <div className="route-result-flow">
-                <span className="badge badge-primary">{routeResult.matchedStageLabel}</span>
-                <ArrowRight size={13} style={{ opacity: 0.45 }} />
-                <span className="route-result-rule mono">
-                  {routeResult.matchedRuleType}
-                  {routeResult.matchedPayload !== "*" ? `,${routeResult.matchedPayload}` : ""}
-                  {routeResult.matchedEntry ? ` (${routeResult.matchedEntry})` : ""}
-                </span>
-                <ArrowRight size={13} style={{ opacity: 0.45 }} />
-                <span className="badge badge-success">{routeResult.action}</span>
-                {routeResult.finalNode && routeResult.finalNode !== routeResult.action && (
-                  <>
-                    <ArrowRight size={13} style={{ opacity: 0.45 }} />
-                    <span className="route-result-node">
-                      <span>{routeResult.finalNode}</span>
-                      {routeResult.finalDelay != null && (
-                        <span className="mono" style={{ opacity: 0.78 }}>
-                          · {routeResult.finalDelay}ms
-                        </span>
-                      )}
-                    </span>
-                  </>
-                )}
-                {routeResult.dialerProxy && (
-                  <span className="badge badge-primary" title="该出口节点为链式代理">
-                    <GitFork size={11} />
-                    <span>经 {routeResult.dialerProxy} 中转</span>
-                  </span>
-                )}
-              </div>
-
-              <div className="route-result-foot">
-                <span style={{ fontSize: 12, color: "var(--text-sub)" }}>
-                  {routeResult.matchedComment || `目标：${routeResult.normalizedTarget}`}
-                  {routeResult.notes.length > 0 ? ` · ${routeResult.notes[0]}` : ""}
-                </span>
-                <button
-                  type="button"
-                  className="btn btn-tint btn-xs"
-                  onClick={() => {
-                    const isV4 = routeResult.targetKind === "ipv4";
-                    const isV6 = routeResult.targetKind === "ipv6";
-                    onMigrateRulesetEntry({
-                      id: "",
-                      ruleType: isV4 ? "IP-CIDR" : isV6 ? "IP-CIDR6" : "DOMAIN-SUFFIX",
-                      payload: isV4
-                        ? `${routeResult.normalizedTarget}/32`
-                        : isV6
-                          ? `${routeResult.normalizedTarget}/128`
-                          : routeResult.normalizedTarget,
-                      action: routeResult.action === "DIRECT" ? defaultFallbackTarget : "DIRECT",
-                      enabled: true,
-                      comment: `从分流诊断覆写（原命中 ${routeResult.action}）`,
-                      noResolve: isV4 || isV6,
-                    });
-                  }}
-                >
-                  <Plus size={12} />
-                  <span>覆写为我的规则</span>
-                </button>
-              </div>
+              <RoutePipeline
+                stages={buildRouteTestPipelineStages(routeResult, routeContext, isOpenWrt)}
+                note={
+                  [
+                    routeResult.matchedComment || `目标：${routeResult.normalizedTarget}`,
+                    routeResult.notes.length > 0 ? routeResult.notes[0] : "",
+                  ]
+                    .filter(Boolean)
+                    .join(" · ")
+                }
+                onProbeNode={onProbeNode}
+                actions={
+                  <button
+                    type="button"
+                    className="btn btn-tint btn-xs"
+                    onClick={() => {
+                      const isV4 = routeResult.targetKind === "ipv4";
+                      const isV6 = routeResult.targetKind === "ipv6";
+                      onMigrateRulesetEntry({
+                        id: "",
+                        ruleType: isV4 ? "IP-CIDR" : isV6 ? "IP-CIDR6" : "DOMAIN-SUFFIX",
+                        payload: isV4
+                          ? `${routeResult.normalizedTarget}/32`
+                          : isV6
+                            ? `${routeResult.normalizedTarget}/128`
+                            : routeResult.normalizedTarget,
+                        action: routeResult.action === "DIRECT" ? defaultFallbackTarget : "DIRECT",
+                        enabled: true,
+                        comment: `从分流诊断覆写（原命中 ${routeResult.action}）`,
+                        noResolve: isV4 || isV6,
+                      });
+                    }}
+                  >
+                    <Plus size={12} />
+                    <span>覆写为我的规则</span>
+                  </button>
+                }
+              />
             </div>
           )}
         </section>

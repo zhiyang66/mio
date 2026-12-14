@@ -512,13 +512,6 @@
   flex-wrap: wrap;
 }
 
-.health-region-pills {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  flex-wrap: wrap;
-}
-
 .health-region-pill {
   height: 26px;
   padding: 0 10px;
@@ -1933,8 +1926,7 @@
 }
 
 @media (max-width: 1080px) {
-  .sub-grid,
-  .health-node-grid {
+  .sub-grid {
     grid-template-columns: 1fr;
   }
 }
@@ -3107,10 +3099,6 @@
   flex-shrink: 0;
 }
 
-.globe-live-sep {
-  color: var(--text-muted);
-}
-
 .globe-controls {
   display: inline-flex;
   align-items: center;
@@ -3438,7 +3426,13 @@
   justify-content: center;
   white-space: nowrap;
   overflow: hidden;
+}
+
+.globe-hud-action > span {
+  min-width: 0;
+  overflow: hidden;
   text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .globe-side-toolbar {
@@ -3559,9 +3553,14 @@
   font-size: 12px;
   font-weight: 500;
   color: var(--text);
-  white-space: nowrap;
+  overflow: hidden;
+}
+
+.globe-node-name > span:last-child {
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .globe-node-flag {
@@ -3613,7 +3612,13 @@
   cursor: not-allowed;
 }
 
-@media (max-width: 960px) {
+@media (max-width: 1120px) {
+  .globe-cockpit {
+    grid-template-columns: minmax(0, 1fr) 272px;
+  }
+}
+
+@media (max-width: 1040px) {
   .globe-cockpit {
     grid-template-columns: minmax(0, 1fr);
     height: auto;
@@ -3626,17 +3631,57 @@
 
   .globe-canvas-box {
     flex: none;
-    height: 390px;
+    height: 410px;
   }
 
   .globe-side-card {
     height: auto;
     max-height: 440px;
   }
+
+  .app-shell.luci-embed .globe-cockpit:not(.side-collapsed) {
+    grid-template-columns: minmax(0, 1fr) 268px;
+    height: clamp(520px, calc(100vh - 150px), 760px);
+    min-height: 520px;
+  }
+
+  .app-shell.luci-embed .globe-cockpit:not(.side-collapsed) .globe-stage-card,
+  .app-shell.luci-embed .globe-cockpit:not(.side-collapsed) .globe-side-card {
+    height: 100%;
+    max-height: none;
+  }
+
+  .app-shell.luci-embed .globe-cockpit:not(.side-collapsed) .globe-canvas-box {
+    flex: 1;
+    height: auto;
+  }
+}
+
+@media (max-width: 860px) {
+  .app-shell.luci-embed .globe-cockpit:not(.side-collapsed) {
+    grid-template-columns: minmax(0, 1fr);
+    height: auto;
+    min-height: 0;
+  }
+
+  .app-shell.luci-embed .globe-cockpit:not(.side-collapsed) .globe-stage-card {
+    height: auto;
+  }
+
+  .app-shell.luci-embed .globe-cockpit:not(.side-collapsed) .globe-canvas-box {
+    flex: none;
+    height: 390px;
+  }
+
+  .app-shell.luci-embed .globe-cockpit:not(.side-collapsed) .globe-side-card {
+    height: auto;
+    max-height: 440px;
+  }
 }
 
 @media (max-width: 780px) {
-  .globe-canvas-box {
+  .globe-canvas-box,
+  .app-shell.luci-embed .globe-cockpit:not(.side-collapsed) .globe-canvas-box {
     height: 320px;
   }
 

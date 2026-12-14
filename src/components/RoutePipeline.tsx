@@ -65,7 +65,8 @@ function isRealOutboundNode(name?: string | null): boolean {
 export function buildRouteTestPipelineStages(
   res: RouteTestResult,
   sourceContext?: string,
-  isOpenWrt?: boolean
+  isOpenWrt?: boolean,
+  groupNames?: ReadonlySet<string>
 ): PipelineStage[] {
   const stages: PipelineStage[] = [];
   const ctxLabel = sourceContext?.trim()
@@ -128,14 +129,19 @@ export function buildRouteTestPipelineStages(
   const finalKind = resolvedFinal ? classifyBuiltinOutbound(resolvedFinal) : actionKind;
   const isDirect = finalKind === "direct";
   const isReject = finalKind === "reject";
+  const finalIsGroup = Boolean(
+    resolvedFinal && !isDirect && !isReject && groupNames?.has(resolvedFinal)
+  );
 
-  // Check whether the policy group resolved to a distinct leaf node
-  const hasResolvedDistinctNode = Boolean(resolvedFinal && resolvedFinal !== res.action.trim());
+  // Check whether the policy group resolved to a distinct physical leaf node
+  const hasResolvedDistinctNode = Boolean(
+    resolvedFinal && resolvedFinal !== res.action.trim() && !finalIsGroup
+  );
   const isActionGroup = actionKind === "other";
 
   // Policy group stage (shown whenever the rule targets a policy group)
   const chainGroups = res.resolvedChain.filter(
-    (item) => item && item !== resolvedFinal
+    (item) => item && (finalIsGroup || item !== resolvedFinal)
   );
   if (isActionGroup) {
     stages.push({
@@ -148,7 +154,9 @@ export function buildRouteTestPipelineStages(
           ? chainGroups.join(" → ")
           : hasResolvedDistinctNode
             ? "按策略组当前选中项转发"
-            : "内核未运行或暂未解析到具体节点",
+            : finalIsGroup
+              ? "由子策略组动态调度出站"
+              : "内核未运行或暂未解析到具体节点",
       tone: "default",
       icon: "group",
     });
@@ -199,7 +207,7 @@ export function buildRouteTestPipelineStages(
 
 export function buildConnectionPipelineStages(
   conn: ConnectionItem,
-  opts?: { deviceLabel?: string; isOpenWrt?: boolean }
+  opts?: { deviceLabel?: string; isOpenWrt?: boolean; groupNames?: ReadonlySet<string> }
 ): PipelineStage[] {
   const stages: PipelineStage[] = [];
   const hostTarget = formatEndpointHostPort(conn.host, conn.dstPort);
@@ -213,7 +221,7 @@ export function buildConnectionPipelineStages(
     title: "发起连接",
     primary: hostTarget || "未知目标",
     secondary: sourceDesc,
-    badge: `${conn.network.toUpperCase()}${conn.connType ? ` · ${conn.connType}` : ""}`,
+    badge: `${(conn.network || "TCP").toUpperCase()}${conn.connType ? ` · ${conn.connType}` : ""}`,
     tone: "default",
     icon: "source",
   });
@@ -254,7 +262,8 @@ export function buildConnectionPipelineStages(
   }
 
   const exitParsed = splitNodePrefix(leafNode);
-  const canProbe = !isDirect && !isReject && isRealOutboundNode(leafNode);
+  const leafIsGroup = Boolean(opts?.groupNames?.has(leafNode));
+  const canProbe = !isDirect && !isReject && !leafIsGroup && isRealOutboundNode(leafNode);
 
   stages.push({
     id: "exit",
@@ -265,7 +274,9 @@ export function buildConnectionPipelineStages(
       ? "连接已被规则阻断"
       : isDirect
         ? "本地网络直接出站"
-        : exitParsed.source || "出站代理节点",
+        : leafIsGroup
+          ? "策略分组出站"
+          : exitParsed.source || "出站代理节点",
     tone: isReject ? "danger" : isDirect ? "default" : "success",
     icon: "exit",
     probeNodeName: canProbe ? leafNode : null,

@@ -873,13 +873,13 @@ export function GlobeView({
 
   // Build region clusters from scoped physical nodes + worldId map for country highlighting
   const { clusters, clusterByWorldId, activeExitName } = useMemo(() => {
+    const fallbackSelector =
+      candidateGroups.find((g) => g.groupType.toLowerCase() === "selector") ??
+      candidateGroups[0] ??
+      proxies.groups[0];
     const currentExit = activeGroup
       ? activeGroup.resolvedNow || activeGroup.now || null
-      : proxies.groups.find((g) => g.groupType.toLowerCase() === "selector")
-          ?.resolvedNow ||
-        proxies.groups[0]?.resolvedNow ||
-        proxies.groups[0]?.now ||
-        null;
+      : fallbackSelector?.resolvedNow || fallbackSelector?.now || null;
 
     const map = new Map<string, RegionCluster>();
 
@@ -965,9 +965,9 @@ export function GlobeView({
       clusterByWorldId: byWorldId,
       activeExitName: currentExit,
     };
-  }, [activeGroup, physicalNodes, proxies.groups, activeConnStats]);
+  }, [activeGroup, candidateGroups, physicalNodes, proxies.groups, activeConnStats]);
 
-  // Clear selected region if it disappeared after group switch
+  // Clear selected or hovered region if it disappeared after group switch
   useEffect(() => {
     if (
       selectedRegionCode &&
@@ -975,7 +975,13 @@ export function GlobeView({
     ) {
       setSelectedRegionCode(null);
     }
-  }, [clusters, selectedRegionCode]);
+    if (
+      hoveredRegionCode &&
+      !clusters.some((c) => c.region.code === hoveredRegionCode)
+    ) {
+      setHoveredRegionCode(null);
+    }
+  }, [clusters, selectedRegionCode, hoveredRegionCode]);
 
   const inspectedCluster = useMemo(() => {
     const code = selectedRegionCode ?? hoveredRegionCode;
@@ -1067,6 +1073,7 @@ export function GlobeView({
   }, [scopedListBaseNodes, statusFilter, sortMode, activeExitName]);
 
   const isTestingAll = Boolean(healthTestProgress);
+  const hasNodes = subscriptions.length > 0 && allPhysicalNodes.length > 0;
 
   // Mutable camera & render refs (zero React re-renders per frame)
   const camRef = useRef({
@@ -1080,6 +1087,8 @@ export function GlobeView({
     targetZoom: 1,
     dragging: false,
     dragMoved: false,
+    downX: 0,
+    downY: 0,
     lastX: 0,
     lastY: 0,
     pinchDist: 0,
@@ -1147,8 +1156,9 @@ export function GlobeView({
     );
   };
 
-  // Main Canvas 3D Vector Earth loop — strictly active ONLY while mounted & visible
+  // Main Canvas 3D Vector Earth loop — strictly active ONLY while mounted, visible & has nodes
   useEffect(() => {
+    if (!hasNodes) return;
     const canvas = canvasRef.current;
     const canvasBox = canvasBoxRef.current;
     if (!canvas || !canvasBox) return;
@@ -1881,7 +1891,7 @@ export function GlobeView({
           radius: Math.max(15, basePinR + 11),
         });
 
-        if (z > 0.28) {
+        if (z > 0.28 && sx >= 4 && sx <= width - 4 && sy >= 4 && sy <= height - 4) {
           labelCandidates.push({
             cluster,
             sx,
@@ -2061,8 +2071,14 @@ export function GlobeView({
       const isPinch = e.ctrlKey || e.metaKey;
       if (!isPinch && Math.abs(e.deltaX) > Math.abs(e.deltaY)) return;
 
+      const deltaPx =
+        e.deltaMode === 1
+          ? e.deltaY * 28
+          : e.deltaMode === 2
+            ? e.deltaY * 320
+            : e.deltaY;
       const factor = isPinch ? 0.0085 : 0.0016;
-      const rawStep = -e.deltaY * factor;
+      const rawStep = -deltaPx * factor;
       const clampedStep = Math.max(-0.22, Math.min(0.22, rawStep));
       const cur = camRef.current.targetZoom;
       const next = Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, cur + clampedStep));
@@ -2088,7 +2104,7 @@ export function GlobeView({
       resizeObserver.disconnect();
       themeObserver.disconnect();
     };
-  }, []);
+  }, [hasNodes]);
 
   // Pointer hit-testing: supports clicking/hovering Pill Text Labels, Radar Pins, AND Highlighted Country Landmasses
   const findRegionAt = (clientX: number, clientY: number): string | null => {
@@ -2161,6 +2177,8 @@ export function GlobeView({
 
     cam.dragging = true;
     cam.dragMoved = false;
+    cam.downX = e.clientX;
+    cam.downY = e.clientY;
     cam.lastX = e.clientX;
     cam.lastY = e.clientY;
     setIsDragging(true);
@@ -2192,7 +2210,7 @@ export function GlobeView({
     if (cam.dragging) {
       const dx = e.clientX - cam.lastX;
       const dy = e.clientY - cam.lastY;
-      if (Math.abs(dx) > 2 || Math.abs(dy) > 2) {
+      if (Math.hypot(e.clientX - cam.downX, e.clientY - cam.downY) > 5) {
         cam.dragMoved = true;
       }
       const sensitivity = 0.34 / cam.zoom;
@@ -2235,7 +2253,7 @@ export function GlobeView({
     cam.dragging = false;
     setIsDragging(false);
 
-    if (wasClick) {
+    if (wasClick && e.type !== "pointercancel") {
       const hit = findRegionAt(e.clientX, e.clientY);
       if (hit) {
         setSelectedRegionCode(hit);
@@ -2253,7 +2271,7 @@ export function GlobeView({
     }
   };
 
-  if (subscriptions.length === 0 || allPhysicalNodes.length === 0) {
+  if (!hasNodes) {
     return (
       <section className="card empty-state-box">
         <span className="empty-state-icon">
@@ -2359,6 +2377,7 @@ export function GlobeView({
                 type="button"
                 className="globe-icon-btn"
                 title={autoRotate ? "暂停自转" : "开启自转"}
+                aria-label={autoRotate ? "暂停自转" : "开启自转"}
                 onClick={() => setAutoRotate((v) => !v)}
               >
                 {autoRotate ? <Pause size={14} /> : <Play size={14} />}
@@ -2367,6 +2386,7 @@ export function GlobeView({
                 type="button"
                 className="globe-icon-btn"
                 title="放大"
+                aria-label="放大"
                 onClick={() => handleZoomStep(0.18)}
               >
                 <ZoomIn size={14} />
@@ -2375,6 +2395,7 @@ export function GlobeView({
                 type="button"
                 className="globe-icon-btn"
                 title="缩小"
+                aria-label="缩小"
                 onClick={() => handleZoomStep(-0.18)}
               >
                 <ZoomOut size={14} />
@@ -2383,6 +2404,7 @@ export function GlobeView({
                 type="button"
                 className="globe-icon-btn"
                 title="重置视角"
+                aria-label="重置视角"
                 onClick={handleResetView}
               >
                 <RotateCcw size={14} />
@@ -2534,6 +2556,7 @@ export function GlobeView({
                 <button
                   type="button"
                   className="btn btn-primary btn-sm globe-hud-action"
+                  title={`切换最优：${splitNodePrefix(inspectedCluster.bestNode.name).label}`}
                   disabled={!running}
                   onClick={() =>
                     onSelectProxy(
@@ -2751,6 +2774,7 @@ export function GlobeView({
                   onKeyDown={
                     clickable
                       ? (e) => {
+                          if (e.target !== e.currentTarget) return;
                           if (e.key === "Enter" || e.key === " ") {
                             e.preventDefault();
                             onSelectProxy(activeGroup!.name, node.name);
@@ -2789,6 +2813,7 @@ export function GlobeView({
                         type="button"
                         className="globe-mini-btn"
                         title="测速"
+                        aria-label={`测速 ${label}`}
                         disabled={!running || isTesting}
                         onClick={(e) => {
                           e.stopPropagation();
@@ -2802,6 +2827,7 @@ export function GlobeView({
                           type="button"
                           className="globe-mini-btn"
                           title="探测出口与解锁"
+                          aria-label={`探测 ${label} 出口与解锁`}
                           disabled={!running}
                           onClick={(e) => {
                             e.stopPropagation();

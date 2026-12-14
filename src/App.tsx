@@ -1094,6 +1094,13 @@ export function App() {
     return proxies.groups.map((g) => g.name);
   }, [state, proxies.groups]);
 
+  const allProxyGroupNames = useMemo(() => {
+    const names = new Set<string>();
+    for (const g of proxies.groups) names.add(g.name);
+    for (const g of state?.config.proxyGroups ?? []) names.add(g.name);
+    return names;
+  }, [proxies.groups, state]);
+
   // Complete deduplicated physical node pool for GroupModal explicit node picker
   const allAvailableNodes = useMemo(() => {
     if (proxies.allNodes && proxies.allNodes.length > 0) {
@@ -1480,6 +1487,7 @@ export function App() {
               paused={connPaused}
               searchQuery={searchQuery}
               deviceNameByIp={deviceNameByIp}
+              proxyGroupNames={allProxyGroupNames}
               onGoHome={() => navigateTab("home")}
               onTogglePause={() => setConnPaused((v) => !v)}
               onCloseOne={(id) =>
@@ -1588,6 +1596,7 @@ export function App() {
               subscriptions={subscriptions}
               activeSingleSubId={settings.activeSingleSubId}
               proxyGroups={proxyGroups}
+              proxyGroupNames={allProxyGroupNames}
               rules={rules}
               devicePolicies={state.config.devicePolicies ?? []}
               ruleProviders={ruleProviders}
@@ -1635,7 +1644,7 @@ export function App() {
                   },
                 })
               }
-              onProbeNode={(n) => setProbeNodeName(n)}
+              onProbeNode={state.core.running ? (n) => setProbeNodeName(n) : undefined}
               onToggleRule={(id, en) =>
                 void api
                   .toggleRule(id, en)

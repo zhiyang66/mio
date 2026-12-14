@@ -607,9 +607,6 @@ code,
   .group-pick-check.checked,
   .group-filter-bar,
   .proxy-node-scroll,
-  .world-arc-flow,
-  .world-hud-pill.muted,
-  .world-hud-action,
   .health-region-pill.active,
   .is-spinning {
     animation: none !important;

@@ -143,7 +143,7 @@ export function useCorePolling({
     return () => window.clearInterval(id);
   }, [hasState, coreRunning, hasBootError, hasBinary, windowVisible]);
 
-  // Poll live traffic ONLY when window is visible and user is on Home or Connections
+  // Poll live traffic ONLY when window is visible and user is on Home, Connections, or active 3D Global Node Radar
   useEffect(() => {
     if (!coreRunning) {
       setTraffic({ up: 0, down: 0 });

@@ -47,6 +47,7 @@ interface RulesViewProps {
   subscriptions: Subscription[];
   activeSingleSubId?: string | null;
   proxyGroups: CustomProxyGroup[];
+  proxyGroupNames?: ReadonlySet<string>;
   rules: CustomRule[];
   devicePolicies?: DevicePolicy[];
   ruleProviders: RuleProviderItem[];
@@ -170,6 +171,7 @@ export function RulesView({
   subscriptions,
   activeSingleSubId,
   proxyGroups,
+  proxyGroupNames,
   rules,
   devicePolicies = [],
   ruleProviders,
@@ -191,6 +193,10 @@ export function RulesView({
   const [manualFilter, setManualFilter] = useState<string>("ALL");
   const isOpenWrt = runtimeMode === "openwrt";
   const canInspectRulesets = !isOpenWrt;
+  const effectiveGroupNames = useMemo(() => {
+    if (proxyGroupNames && proxyGroupNames.size > 0) return proxyGroupNames;
+    return new Set(proxyGroups.map((g) => g.name));
+  }, [proxyGroupNames, proxyGroups]);
 
   const [selectedSubId, setSelectedSubId] = useState<string>(
     activeSingleSubId || subscriptions[0]?.id || ""
@@ -667,7 +673,12 @@ export function RulesView({
           {routeResult && (
             <div className="route-result-box">
               <RoutePipeline
-                stages={buildRouteTestPipelineStages(routeResult, testedContext, isOpenWrt)}
+                stages={buildRouteTestPipelineStages(
+                  routeResult,
+                  testedContext,
+                  isOpenWrt,
+                  effectiveGroupNames
+                )}
                 note={
                   [
                     routeResult.matchedComment || `目标：${routeResult.normalizedTarget}`,

@@ -1,52 +1,9 @@
-// Exact Natural Earth I projection matching scripts/generate-world-map.mjs
-// so every country/city radar pin lands with sub-pixel accuracy on src/data/worldCountries.json.
-
-const A0 = 0.8707;
-const A1 = -0.131979;
-const A2 = -0.013791;
-const A3 = 0.003971;
-const A4 = -0.001529;
-const B0 = 1.007226;
-const B1 = 0.015085;
-const B2 = -0.044475;
-const B3 = 0.028874;
-const B4 = -0.005916;
-
-export const WORLD_MAP_WIDTH = 1000;
-export const WORLD_MAP_HEIGHT = 480;
-const LAT_MIN = -58;
-const LAT_MAX = 83;
-
-function rawProject(lonDeg: number, latDeg: number): [number, number] {
-  const lam = (lonDeg * Math.PI) / 180;
-  const phi = (Math.max(LAT_MIN, Math.min(LAT_MAX, latDeg)) * Math.PI) / 180;
-  const p2 = phi * phi;
-  const p4 = p2 * p2;
-  const x = lam * (A0 + p2 * (A1 + p2 * (A2 + p4 * (A3 + p2 * A4))));
-  const y = phi * (B0 + p2 * (B1 + p4 * (B2 + p2 * (B3 + p2 * B4))));
-  return [x, y];
-}
-
-const [, RAW_Y_MAX] = rawProject(0, LAT_MAX);
-const [, RAW_Y_MIN] = rawProject(0, LAT_MIN);
-const [RAW_X_MAX] = rawProject(180, 0);
-const SCALE_X = (WORLD_MAP_WIDTH - 24) / (2 * RAW_X_MAX);
-const SCALE_Y = (WORLD_MAP_HEIGHT - 20) / (RAW_Y_MAX - RAW_Y_MIN);
-const SCALE = Math.min(SCALE_X, SCALE_Y);
-const X_OFFSET = WORLD_MAP_WIDTH / 2;
-const Y_OFFSET = 10 + RAW_Y_MAX * SCALE;
-
-export function projectLonLat(lon: number, lat: number): [number, number] {
-  const [rx, ry] = rawProject(lon, lat);
-  return [
-    Math.round((X_OFFSET + rx * SCALE) * 10) / 10,
-    Math.round((Y_OFFSET - ry * SCALE) * 10) / 10,
-  ];
-}
+// Geographic country/region detection catalog with lon/lat coordinates
+// matching src/data/worldGlobeGeo.json (ISO 3166-1 numeric worldId) for the 3D Global Node Radar.
 
 export interface GeoRegionSpec {
   code: string; // ISO-2 code (e.g. "HK", "JP", "US")
-  worldId?: string; // ISO 3166-1 numeric code matching worldCountries.json
+  worldId?: string; // ISO 3166-1 numeric code matching worldGlobeGeo.json
   nameZh: string;
   nameEn: string;
   flag: string;
@@ -501,13 +458,6 @@ export const GEO_REGIONS: GeoRegionSpec[] = [
   },
 ];
 
-const REGION_BY_CODE = new Map<string, GeoRegionSpec>(
-  GEO_REGIONS.map((r) => [r.code, r])
-);
-const REGION_BY_WORLD_ID = new Map<string, GeoRegionSpec>(
-  GEO_REGIONS.filter((r) => r.worldId).map((r) => [r.worldId!, r])
-);
-
 // Precompile strict word-boundary uppercase regexes for ISO codes so "US" never matches "PLUS" or lowercase English words
 const CODE_REGEXES: { region: GeoRegionSpec; re: RegExp }[] = [];
 for (const region of GEO_REGIONS) {
@@ -517,14 +467,6 @@ for (const region of GEO_REGIONS) {
     region,
     re: new RegExp(`(?:^|[^A-Za-z])(?:${pattern})(?:\\d|[^A-Za-z]|$)`),
   });
-}
-
-export function getGeoRegionByCode(code: string): GeoRegionSpec | undefined {
-  return REGION_BY_CODE.get(code);
-}
-
-export function getGeoRegionByWorldId(worldId: string): GeoRegionSpec | undefined {
-  return REGION_BY_WORLD_ID.get(worldId);
 }
 
 export function stripNodeSubPrefix(raw: string): { source?: string; label: string } {
@@ -570,7 +512,3 @@ export function detectNodeGeoRegion(rawName: string): GeoRegionSpec | null {
 
   return null;
 }
-
-export const WORLD_COUNTRY_NAME_ZH: Record<string, string> = Object.fromEntries(
-  GEO_REGIONS.filter((r) => r.worldId).map((r) => [r.worldId!, r.nameZh])
-);

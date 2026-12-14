@@ -1,7 +1,7 @@
 import { useCallback, useRef, useState } from "react";
 import { api } from "../lib/api";
 import { isPhysicalNode, isTestableNode } from "../lib/proxyNodes";
-import type { ProxiesOverview } from "../types";
+import type { ProxiesOverview, ProxyNodeItem } from "../types";
 
 interface UseDelayTestOptions {
   proxiesRef: React.MutableRefObject<ProxiesOverview>;
@@ -56,7 +56,24 @@ export function useDelayTest({
           anyChanged = true;
           return { ...g, nodes };
         });
-        return anyChanged ? { ...prev, groups } : prev;
+        let allNodes = prev.allNodes;
+        if (prev.allNodes) {
+          let allChanged = false;
+          const nextAllNodes = prev.allNodes.map((n) => {
+            if (n.name !== nodeName) return n;
+            allChanged = true;
+            return {
+              ...n,
+              delay,
+              alive: delay !== null && delay > 0,
+            };
+          });
+          if (allChanged) {
+            allNodes = nextAllNodes;
+            anyChanged = true;
+          }
+        }
+        return anyChanged ? { ...prev, groups, allNodes } : prev;
       });
     },
     [setProxies]
@@ -186,6 +203,10 @@ export function useDelayTest({
           break;
         }
       }
+      if (!matchedType && proxiesRef.current.allNodes) {
+        const found = proxiesRef.current.allNodes.find((n) => n.name === name);
+        if (found) matchedType = found.nodeType;
+      }
       if (!isTestableNode(name, matchedType)) {
         notify(`${name} 为内置本地策略，无需测速`);
         return;
@@ -211,14 +232,18 @@ export function useDelayTest({
         targetNames && targetNames.length > 0 ? new Set(targetNames) : null;
       const seen = new Set<string>();
       const queue: string[] = [];
+      const enqueuePhysical = (n: ProxyNodeItem) => {
+        if (allowSet && !allowSet.has(n.name)) return;
+        if (!isPhysicalNode(n)) return;
+        if (seen.has(n.name)) return;
+        seen.add(n.name);
+        queue.push(n.name);
+      };
       for (const g of proxiesRef.current.groups) {
-        for (const n of g.nodes) {
-          if (allowSet && !allowSet.has(n.name)) continue;
-          if (!isPhysicalNode(n)) continue;
-          if (seen.has(n.name)) continue;
-          seen.add(n.name);
-          queue.push(n.name);
-        }
+        for (const n of g.nodes) enqueuePhysical(n);
+      }
+      for (const n of proxiesRef.current.allNodes ?? []) {
+        enqueuePhysical(n);
       }
       if (queue.length === 0) {
         notify("当前条件下没有可检测的物理节点");

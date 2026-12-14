@@ -50,6 +50,7 @@ interface ConnectionsViewProps {
   paused: boolean;
   searchQuery: string;
   deviceNameByIp?: Record<string, string>;
+  proxyGroupNames?: ReadonlySet<string>;
   onGoHome?: () => void;
   onTogglePause: () => void;
   onCloseOne: (id: string) => void;
@@ -252,6 +253,7 @@ export function ConnectionsView({
   paused,
   searchQuery,
   deviceNameByIp,
+  proxyGroupNames,
   onGoHome,
   onTogglePause,
   onCloseOne,
@@ -1661,7 +1663,7 @@ export function ConnectionsView({
         title="连接路由链路流水线"
         subtitle={
           pipelineConn
-            ? `${formatHostPort(pipelineConn.host, pipelineConn.dstPort)} · ${pipelineConn.network.toUpperCase()}${pipelineConn.connType ? ` (${pipelineConn.connType})` : ""}`
+            ? `${formatHostPort(pipelineConn.host, pipelineConn.dstPort)} · ${(pipelineConn.network || "TCP").toUpperCase()}${pipelineConn.connType ? ` (${pipelineConn.connType})` : ""}`
             : undefined
         }
         icon={<GitFork size={16} />}
@@ -1685,6 +1687,7 @@ export function ConnectionsView({
                   ? `${deviceNameByIp[pipelineConn.sourceIp]} (${pipelineConn.sourceIp})`
                   : undefined,
               isOpenWrt,
+              groupNames: proxyGroupNames,
             })}
             note={
               pipelineConn.processPath
@@ -1694,7 +1697,7 @@ export function ConnectionsView({
                   : undefined
             }
             onProbeNode={
-              onProbeNode
+              coreRunning && onProbeNode
                 ? (nodeName) => {
                     setPipelineConn(null);
                     onProbeNode(nodeName);
@@ -1714,7 +1717,9 @@ export function ConnectionsView({
                   }}
                 >
                   <PlusCircle size={12} />
-                  <span>为该域名建规则</span>
+                  <span>
+                    {isIpLiteral(pipelineConn.host) ? "为该 IP 建规则" : "为该域名建规则"}
+                  </span>
                 </button>
               ) : undefined
             }

@@ -33,6 +33,22 @@ interface RoutePipelineProps {
   actions?: React.ReactNode;
 }
 
+function formatEndpointHostPort(host: string, dstPort: string): string {
+  const h = host.trim();
+  const p = dstPort.trim();
+  if (!h) return "";
+  if (!p) return h;
+  if (h.includes(":") && !h.startsWith("[")) return `[${h}]:${p}`;
+  return `${h}:${p}`;
+}
+
+function classifyBuiltinOutbound(name?: string | null): "direct" | "reject" | "other" {
+  const upper = (name || "").trim().toUpperCase();
+  if (upper === "DIRECT") return "direct";
+  if (upper === "REJECT" || upper === "REJECT-DROP") return "reject";
+  return "other";
+}
+
 function isRealOutboundNode(name?: string | null): boolean {
   if (!name) return false;
   const upper = name.trim().toUpperCase();
@@ -106,24 +122,32 @@ export function buildRouteTestPipelineStages(
     icon: "rule",
   });
 
-  const upperAction = res.action.trim().toUpperCase();
-  const isDirect = upperAction === "DIRECT";
-  const isReject = upperAction === "REJECT" || upperAction === "REJECT-DROP";
+  const actionKind = classifyBuiltinOutbound(res.action);
+  const resolvedFinal = (res.finalNode || "").trim();
+  const finalKind = resolvedFinal ? classifyBuiltinOutbound(resolvedFinal) : actionKind;
+  const isDirect = finalKind === "direct";
+  const isReject = finalKind === "reject";
 
-  // Policy group chain (exclude leaf node if already shown in exit stage)
+  // Check whether the policy group resolved to a distinct leaf node
+  const hasResolvedDistinctNode = Boolean(resolvedFinal && resolvedFinal !== res.action.trim());
+  const isActionGroup = actionKind === "other";
+
+  // Policy group stage (shown whenever the rule targets a policy group)
   const chainGroups = res.resolvedChain.filter(
-    (item) => item && item !== res.finalNode
+    (item) => item && item !== resolvedFinal
   );
-  if (!isDirect && !isReject) {
+  if (isActionGroup) {
     stages.push({
       id: "group",
-      step: "04",
+      step: String(stages.length + 1).padStart(2, "0"),
       title: "策略组选择",
       primary: res.action,
       secondary:
         chainGroups.length > 1
           ? chainGroups.join(" → ")
-          : "按策略组当前选中项转发",
+          : hasResolvedDistinctNode
+            ? "按策略组当前选中项转发"
+            : "内核未运行或暂未解析到具体节点",
       tone: "default",
       icon: "group",
     });
@@ -142,28 +166,32 @@ export function buildRouteTestPipelineStages(
     });
   }
 
-  const exitName = res.finalNode || res.action;
-  const exitParsed = splitNodePrefix(exitName);
-  const canProbe = isRealOutboundNode(exitName);
+  // Only emit a separate exit stage when it's DIRECT/REJECT, or when resolved to a real leaf node
+  // (prevents duplicating the same unresolved group name in stages 04 & 05 and avoids broken probe button)
+  if (isDirect || isReject || hasResolvedDistinctNode) {
+    const exitName = resolvedFinal || res.action;
+    const exitParsed = splitNodePrefix(exitName);
+    const canProbe = !isDirect && !isReject && hasResolvedDistinctNode && isRealOutboundNode(exitName);
 
-  stages.push({
-    id: "exit",
-    step: String(stages.length + 1).padStart(2, "0"),
-    title: isReject ? "拦截动作" : isDirect ? "直连出口" : "最终出口",
-    primary: isReject ? "REJECT 拦截" : isDirect ? "DIRECT 直连" : exitParsed.label,
-    secondary: isReject
-      ? "连接已按策略阻断"
-      : isDirect
-        ? "不经过代理服务器"
-        : exitParsed.source || (res.dialerProxy ? "链式落地节点" : "物理代理节点"),
-    badge:
-      res.finalDelay != null && !isDirect && !isReject
-        ? `${res.finalDelay} ms`
-        : undefined,
-    tone: isReject ? "danger" : isDirect ? "default" : "success",
-    icon: "exit",
-    probeNodeName: canProbe ? exitName : null,
-  });
+    stages.push({
+      id: "exit",
+      step: String(stages.length + 1).padStart(2, "0"),
+      title: isReject ? "拦截动作" : isDirect ? "直连出口" : "最终出口",
+      primary: isReject ? "REJECT 拦截" : isDirect ? "DIRECT 直连" : exitParsed.label,
+      secondary: isReject
+        ? "连接已按策略阻断"
+        : isDirect
+          ? "不经过代理服务器"
+          : exitParsed.source || (res.dialerProxy ? "链式落地节点" : "物理代理节点"),
+      badge:
+        res.finalDelay != null && !isDirect && !isReject
+          ? `${res.finalDelay} ms`
+          : undefined,
+      tone: isReject ? "danger" : isDirect ? "default" : "success",
+      icon: "exit",
+      probeNodeName: canProbe ? exitName : null,
+    });
+  }
 
   return stages;
 }
@@ -173,7 +201,7 @@ export function buildConnectionPipelineStages(
   opts?: { deviceLabel?: string; isOpenWrt?: boolean }
 ): PipelineStage[] {
   const stages: PipelineStage[] = [];
-  const hostTarget = conn.dstPort ? `${conn.host}:${conn.dstPort}` : conn.host;
+  const hostTarget = formatEndpointHostPort(conn.host, conn.dstPort);
   const sourceDesc = opts?.isOpenWrt
     ? opts.deviceLabel || conn.sourceIp || "局域网设备"
     : conn.process || conn.sourceIp || "系统连接";
@@ -204,18 +232,18 @@ export function buildConnectionPipelineStages(
     icon: "rule",
   });
 
-  // Mihomo chains are ordered [leaf_node, ..., top_group]
-  const ordered = [...conn.chains].reverse().filter(Boolean);
+  // Backend `mihomo.rs` already reversed Mihomo's raw chains into [top_group, ..., actual_exit_node]
+  const ordered = conn.chains.map((s) => s.trim()).filter(Boolean);
   const leafNode = ordered.length > 0 ? ordered[ordered.length - 1] : "DIRECT";
   const groups = ordered.length > 1 ? ordered.slice(0, -1) : [];
-  const upperLeaf = leafNode.trim().toUpperCase();
-  const isDirect = upperLeaf === "DIRECT";
-  const isReject = upperLeaf === "REJECT" || upperLeaf === "REJECT-DROP";
+  const leafKind = classifyBuiltinOutbound(leafNode);
+  const isDirect = leafKind === "direct";
+  const isReject = leafKind === "reject";
 
   if (groups.length > 0) {
     stages.push({
       id: "group",
-      step: "03",
+      step: String(stages.length + 1).padStart(2, "0"),
       title: "策略链路",
       primary: groups[0],
       secondary: groups.length > 1 ? groups.join(" → ") : "命中的策略分组",
@@ -225,7 +253,7 @@ export function buildConnectionPipelineStages(
   }
 
   const exitParsed = splitNodePrefix(leafNode);
-  const canProbe = isRealOutboundNode(leafNode);
+  const canProbe = !isDirect && !isReject && isRealOutboundNode(leafNode);
 
   stages.push({
     id: "exit",

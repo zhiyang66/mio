@@ -1661,7 +1661,7 @@ export function ConnectionsView({
         title="连接路由链路流水线"
         subtitle={
           pipelineConn
-            ? `${pipelineConn.host}${pipelineConn.dstPort ? `:${pipelineConn.dstPort}` : ""} · ${pipelineConn.network.toUpperCase()}${pipelineConn.connType ? ` (${pipelineConn.connType})` : ""}`
+            ? `${formatHostPort(pipelineConn.host, pipelineConn.dstPort)} · ${pipelineConn.network.toUpperCase()}${pipelineConn.connType ? ` (${pipelineConn.connType})` : ""}`
             : undefined
         }
         icon={<GitFork size={16} />}
@@ -1952,6 +1952,18 @@ export function ConnectionsView({
                         </td>
                         <td style={{ textAlign: "right" }}>
                           <div className="conn-row-actions">
+                            <button
+                              type="button"
+                              className="win-btn"
+                              title="查看路由链路流水线"
+                              aria-label="查看路由链路流水线"
+                              onClick={() => {
+                                setSelectedProcessKey(null);
+                                setPipelineConn(c);
+                              }}
+                            >
+                              <GitFork size={13.5} />
+                            </button>
                             {onQuickCreateRule && c.host.trim() && (
                               <button
                                 type="button"

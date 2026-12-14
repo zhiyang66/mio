@@ -211,6 +211,7 @@ export function RulesView({
   const [routeContext, setRouteContext] = useState("");
   const [routeTesting, setRouteTesting] = useState(false);
   const [routeResult, setRouteResult] = useState<RouteTestResult | null>(null);
+  const [testedContext, setTestedContext] = useState<string>("");
   const [routeError, setRouteError] = useState<string | null>(null);
   const routeSeqRef = useRef(0);
 
@@ -229,6 +230,7 @@ export function RulesView({
         sourceIp: isOpenWrt && routeContext.trim() ? routeContext.trim() : null,
       });
       if (routeSeqRef.current !== seq) return;
+      setTestedContext(routeContext.trim());
       setRouteResult(res);
     } catch (e) {
       if (routeSeqRef.current !== seq) return;
@@ -665,7 +667,7 @@ export function RulesView({
           {routeResult && (
             <div className="route-result-box">
               <RoutePipeline
-                stages={buildRouteTestPipelineStages(routeResult, routeContext, isOpenWrt)}
+                stages={buildRouteTestPipelineStages(routeResult, testedContext, isOpenWrt)}
                 note={
                   [
                     routeResult.matchedComment || `目标：${routeResult.normalizedTarget}`,

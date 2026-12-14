@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
   Activity,
-  Compass,
+  Check,
   Globe2,
   Loader2,
   Pause,
@@ -9,7 +9,6 @@ import {
   RotateCcw,
   Rss,
   ShieldCheck,
-  Sparkles,
   Zap,
   ZoomIn,
   ZoomOut,
@@ -28,7 +27,6 @@ import {
   type NodeHealthStatus,
 } from "../lib/proxyNodes";
 import { SelectMenu, type SelectOption } from "./SelectMenu";
-import { SlidingTabs } from "./SlidingTabs";
 import type {
   ConnectionsSnapshot,
   ProxiesOverview,
@@ -57,7 +55,6 @@ export interface GlobeViewProps {
   onGoSubscriptions: () => void;
 }
 
-type GlobeMode = "flow" | "distribution";
 type StatusFilter = "all" | NodeHealthStatus;
 type SortMode = "delay" | "status" | "name";
 
@@ -638,7 +635,7 @@ export function GlobeView({
   onProbeNode,
   onGoSubscriptions,
 }: GlobeViewProps) {
-  const [mode, setMode] = useState<GlobeMode>("flow");
+  const [showFlow, setShowFlow] = useState<boolean>(true);
   const [selectedGroupName, setSelectedGroupName] = useState<string>("");
   const [selectedRegionCode, setSelectedRegionCode] = useState<string | null>(
     null,
@@ -1018,7 +1015,7 @@ export function GlobeView({
   const renderDataRef = useRef({
     clusters,
     clusterByWorldId,
-    mode,
+    showFlow,
     autoRotate,
     selectedRegionCode,
     hoveredRegionCode,
@@ -1028,7 +1025,7 @@ export function GlobeView({
   renderDataRef.current = {
     clusters,
     clusterByWorldId,
-    mode,
+    showFlow,
     autoRotate,
     selectedRegionCode,
     hoveredRegionCode,
@@ -1213,10 +1210,10 @@ export function GlobeView({
       ctx.scale(dpr, dpr);
       ctx.clearRect(0, 0, width, height);
 
-      const isWide = width > 740;
-      const cx = isWide ? width * 0.43 : width * 0.5;
-      const cy = height * 0.485;
-      const baseRadius = Math.min(width * 0.325, height * 0.382);
+      // Dedicated left stage has no right HUD overlap: center globe & enlarge generously
+      const cx = width * 0.5;
+      const cy = height * 0.502;
+      const baseRadius = Math.min(width * 0.425, height * 0.395);
       const radius = baseRadius * cam.zoom;
 
       const lonRad = cam.rotLon * DEG2RAD;
@@ -1470,14 +1467,11 @@ export function GlobeView({
           cluster.region.code === data.hoveredRegionCode;
         const isFlowActive = cluster.activeConnections > 0;
 
-        const shouldDrawArc =
-          data.mode === "flow"
-            ? isFlowActive ||
-              isHighlighted ||
-              (!hasAnyFlow && cluster.hasSelectedNode)
-            : cluster.hasSelectedNode ||
-              isHighlighted ||
-              data.clusters.length <= 16;
+        const shouldDrawArc = data.showFlow
+          ? isFlowActive ||
+            isHighlighted ||
+            (!hasAnyFlow && cluster.hasSelectedNode)
+          : isHighlighted;
 
         if (!shouldDrawArc) continue;
 
@@ -1499,7 +1493,7 @@ export function GlobeView({
         const arcPeak = 0.08 + Math.min(0.28, (angDist / Math.PI) * 0.34);
 
         const arcRgb =
-          data.mode === "flow" && isFlowActive
+          data.showFlow && isFlowActive
             ? themeRgbs.download
             : parseColorRgb(tierColor(cluster.tier));
 
@@ -1572,11 +1566,10 @@ export function GlobeView({
         ctx.lineCap = "round";
         ctx.stroke();
 
-        // Traveling luminous pulse comet
+        // Traveling luminous pulse comet (active when 实时流向 is checked)
         const animateParticles =
-          (data.mode === "flow" && (isFlowActive || cluster.hasSelectedNode)) ||
-          isHighlighted ||
-          cluster.hasSelectedNode;
+          data.showFlow &&
+          (isFlowActive || isHighlighted || cluster.hasSelectedNode);
         if (animateParticles) {
           const particleCount = isFlowActive
             ? Math.min(3, 1 + Math.floor(cluster.activeConnections / 4))
@@ -1719,7 +1712,7 @@ export function GlobeView({
       projectedList.sort((a, b) => a.z - b.z);
 
       const hitList: ProjectedBeacon[] = [];
-      const hudSafeRight = isWide ? width - 274 : width - 14;
+      const hudSafeRight = width - 12;
       const labelCandidates: Array<{
         cluster: RegionCluster;
         sx: number;
@@ -1846,7 +1839,7 @@ export function GlobeView({
       for (const cand of labelCandidates) {
         const { cluster, sx, sy, basePinR, pinRgb, isSelected, isHovered } = cand;
         const forceShow = isSelected || isHovered;
-        if (!forceShow && placedRegionLabels >= 6) continue;
+        if (!forceShow && placedRegionLabels >= 8) continue;
 
         const shortName = cluster.region.nameZh.replace(/^中国/, "");
         const text = `${shortName} ${cluster.nodes.length}`;
@@ -2147,39 +2140,12 @@ export function GlobeView({
   }
 
   return (
-    <div className="globe-view-root">
-      {/* Main 3D Studio Globe Radar Card */}
+    <div className="globe-cockpit">
+      {/* Left: Enlarged 3D Vector Earth Stage */}
       <section className="card globe-stage-card" aria-label="全球节点雷达">
         {/* Top Floating Overlay Bar */}
         <div className="globe-top-bar">
           <div className="globe-top-left">
-            <div
-              className="globe-mode-switch"
-              role="tablist"
-              aria-label="雷达显示模式"
-            >
-              <button
-                type="button"
-                role="tab"
-                aria-selected={mode === "flow"}
-                className={`globe-mode-btn ${mode === "flow" ? "active" : ""}`}
-                onClick={() => setMode("flow")}
-              >
-                <Sparkles size={13} />
-                <span>实时流向</span>
-              </button>
-              <button
-                type="button"
-                role="tab"
-                aria-selected={mode === "distribution"}
-                className={`globe-mode-btn ${mode === "distribution" ? "active" : ""}`}
-                onClick={() => setMode("distribution")}
-              >
-                <Compass size={13} />
-                <span>全球分布</span>
-              </button>
-            </div>
-
             {groupOptions.length > 0 && (
               <div className="globe-group-select">
                 <SelectMenu
@@ -2194,6 +2160,20 @@ export function GlobeView({
                 />
               </div>
             )}
+
+            <button
+              type="button"
+              role="checkbox"
+              aria-checked={showFlow}
+              className={`globe-flow-toggle ${showFlow ? "checked" : ""}`}
+              onClick={() => setShowFlow((v) => !v)}
+              title="显示实时代理流量大圆飞线与流向光粒"
+            >
+              <span className="globe-flow-checkbox" aria-hidden="true">
+                {showFlow && <Check size={10.5} strokeWidth={3} />}
+              </span>
+              <span>实时流向</span>
+            </button>
 
             <button
               type="button"
@@ -2235,14 +2215,6 @@ export function GlobeView({
           </div>
 
           <div className="globe-top-right">
-            {running && traffic && (
-              <div className="globe-live-pill mono" title="当前全局实时速率">
-                <span className="globe-live-dot" />
-                <span>↓ {formatRate(traffic.down, true)}</span>
-                <span className="globe-live-sep">·</span>
-                <span>↑ {formatRate(traffic.up, true)}</span>
-              </div>
-            )}
             <div className="globe-controls">
               <button
                 type="button"
@@ -2280,7 +2252,7 @@ export function GlobeView({
           </div>
         </div>
 
-        {/* Interactive 3D Vector Earth Stage */}
+        {/* Full-Stage Interactive 3D Vector Earth */}
         <div className="globe-canvas-wrap">
           <div className="globe-canvas-box" ref={canvasBoxRef}>
             <canvas
@@ -2294,313 +2266,291 @@ export function GlobeView({
             />
           </div>
 
-          {/* Floating Frosted Glass HUD Card */}
-          <aside className="globe-hud-card" aria-label="区域与健康态势">
-            {inspectedCluster ? (
-              <>
-                <div className="globe-hud-head">
-                  <div className="globe-hud-title">
-                    <span className="globe-hud-flag">
-                      {inspectedCluster.region.flag}
-                    </span>
-                    <span>{inspectedCluster.region.nameZh}</span>
-                    <span className="badge badge-neutral mono">
-                      {inspectedCluster.region.code}
-                    </span>
-                  </div>
-                  {selectedRegionCode && (
-                    <button
-                      type="button"
-                      className="globe-hud-clear"
-                      onClick={() => setSelectedRegionCode(null)}
-                    >
-                      全球
-                    </button>
-                  )}
-                </div>
-
-                <div className="globe-hud-stats">
-                  <div className="globe-hud-stat">
-                    <span className="globe-hud-label">可用 / 总数</span>
-                    <span className="globe-hud-val mono">
-                      {inspectedCluster.aliveCount}/{inspectedCluster.nodes.length}
-                    </span>
-                  </div>
-                  <div className="globe-hud-stat">
-                    <span className="globe-hud-label">最优延迟</span>
-                    <span
-                      className="globe-hud-val mono"
-                      style={{ color: tierColor(inspectedCluster.tier) }}
-                    >
-                      {inspectedCluster.bestDelay
-                        ? `${inspectedCluster.bestDelay} ms`
-                        : inspectedCluster.unhealthyCount > 0
-                          ? "超时"
-                          : "未测速"}
-                    </span>
-                  </div>
-                  <div className="globe-hud-stat">
-                    <span className="globe-hud-label">活跃连接</span>
-                    <span className="globe-hud-val mono">
-                      {inspectedCluster.activeConnections}
-                    </span>
-                  </div>
-                  <div className="globe-hud-stat">
-                    <span className="globe-hud-label">累计流量</span>
-                    <span className="globe-hud-val mono">
-                      {formatBytes(inspectedCluster.activeBytes)}
-                    </span>
-                  </div>
-                </div>
-
-                {canSelectInGroup && activeGroup && inspectedCluster.bestNode && (
-                  <button
-                    type="button"
-                    className="btn btn-primary btn-sm globe-hud-action"
-                    disabled={!running}
-                    onClick={() =>
-                      onSelectProxy(
-                        activeGroup.name,
-                        inspectedCluster.bestNode!.name,
-                      )
-                    }
-                  >
-                    <Zap size={13} />
-                    <span>
-                      切换最优：
-                      {splitNodePrefix(inspectedCluster.bestNode.name).label}
-                    </span>
-                  </button>
-                )}
-              </>
-            ) : (
-              <>
-                <div className="globe-hud-head">
-                  <div className="globe-hud-title">
-                    <Activity size={14} style={{ color: "var(--primary)" }} />
-                    <span>全球节点雷达</span>
-                  </div>
-                  <span className="badge badge-neutral mono">
-                    {clusters.length} 地区
-                  </span>
-                </div>
-
-                <div className="globe-hud-stats">
-                  <div className="globe-hud-stat">
-                    <span className="globe-hud-label">可用 / 总节点</span>
-                    <span className="globe-hud-val mono">
-                      {healthSummary.healthy}/{healthSummary.total}
-                    </span>
-                  </div>
-                  <div className="globe-hud-stat">
-                    <span className="globe-hud-label">最快延迟</span>
-                    <span
-                      className="globe-hud-val mono"
-                      style={{
-                        color:
-                          healthSummary.fastestDelay !== null
-                            ? tierColor(
-                                clusterLatencyTier(
-                                  healthSummary.fastestDelay,
-                                  healthSummary.healthy,
-                                  healthSummary.unhealthy,
-                                ),
-                              )
-                            : undefined,
-                      }}
-                    >
-                      {healthSummary.fastestDelay !== null
-                        ? `${healthSummary.fastestDelay} ms`
-                        : "待测"}
-                    </span>
-                  </div>
-                  <div className="globe-hud-stat">
-                    <span className="globe-hud-label">
-                      {activeGroup ? "分组连接" : "代理连接"}
-                    </span>
-                    <span
-                      className="globe-hud-val mono"
-                      title={
-                        activeGroup &&
-                        activeConnStats.totalProxyConns !==
-                          activeConnStats.scopedProxyConns
-                          ? `全局代理连接：${activeConnStats.totalProxyConns}`
-                          : undefined
-                      }
-                    >
-                      {activeConnStats.scopedProxyConns}
-                    </span>
-                  </div>
-                  <div className="globe-hud-stat">
-                    <span className="globe-hud-label">离线 / 超时</span>
-                    <span
-                      className="globe-hud-val mono"
-                      style={{
-                        color:
-                          healthSummary.unhealthy > 0
-                            ? "var(--error-fg)"
-                            : undefined,
-                      }}
-                    >
-                      {healthSummary.unhealthy}
-                    </span>
-                  </div>
-                </div>
-
-                {activeExitName && (
-                  <div className="globe-hud-current">
-                    <span className="globe-hud-label">当前出口</span>
-                    <span className="globe-hud-exit" title={activeExitName}>
-                      {splitNodePrefix(activeExitName).label}
-                    </span>
-                  </div>
-                )}
-
-                <div className="globe-hud-legend">
-                  <span>
-                    <i style={{ background: "#10b981" }} />
-                    ≤120ms
-                  </span>
-                  <span>
-                    <i style={{ background: "#3b82f6" }} />
-                    ≤300ms
-                  </span>
-                  <span>
-                    <i style={{ background: "#f59e0b" }} />
-                    ≤600ms
-                  </span>
-                  <span>
-                    <i style={{ background: "#ef4444" }} />
-                    超时
-                  </span>
-                </div>
-
-                <div className="globe-hud-hint">
-                  拖拽旋转 · 滚轮/双指缩放 · 点击光点聚焦
-                </div>
-              </>
-            )}
-          </aside>
-
-          {/* Bottom-left Quick Region Chips */}
+          {/* Bottom Single-Row Region Focus Strip */}
           {clusters.length > 0 && (
-            <div className="globe-region-chips" aria-label="快捷区域聚焦">
-              {clusters.slice(0, 9).map((c) => {
-                const active = selectedRegionCode === c.region.code;
-                return (
-                  <button
-                    key={c.region.code}
-                    type="button"
-                    className={`globe-region-chip ${active ? "active" : ""}`}
-                    onClick={() => {
-                      if (active) {
-                        setSelectedRegionCode(null);
-                      } else {
-                        setSelectedRegionCode(c.region.code);
-                        focusRegion(c);
-                      }
-                    }}
-                  >
-                    <span
-                      className="globe-chip-dot"
-                      style={{ background: tierColor(c.tier) }}
-                    />
-                    <span>{c.region.flag}</span>
-                    <span>{c.region.nameZh.replace(/^中国/, "")}</span>
-                    <span className="mono" style={{ opacity: 0.72 }}>
-                      {c.nodes.length}
-                    </span>
-                  </button>
-                );
-              })}
+            <div className="globe-bottom-bar">
+              <div className="globe-region-chips" aria-label="快捷区域聚焦">
+                {clusters.slice(0, 12).map((c) => {
+                  const active = selectedRegionCode === c.region.code;
+                  return (
+                    <button
+                      key={c.region.code}
+                      type="button"
+                      className={`globe-region-chip ${active ? "active" : ""}`}
+                      onClick={() => {
+                        if (active) {
+                          setSelectedRegionCode(null);
+                        } else {
+                          setSelectedRegionCode(c.region.code);
+                          focusRegion(c);
+                        }
+                      }}
+                    >
+                      <span
+                        className="globe-chip-dot"
+                        style={{ background: tierColor(c.tier) }}
+                      />
+                      <span>{c.region.flag}</span>
+                      <span>{c.region.nameZh.replace(/^中国/, "")}</span>
+                      <span className="mono" style={{ opacity: 0.72 }}>
+                        {c.nodes.length}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
             </div>
           )}
         </div>
       </section>
 
-      {/* Bottom Filtered Node List & Health Matrix */}
-      <section className="card globe-nodes-card" aria-label="全球节点健康明细">
-        <div className="globe-nodes-head">
-          <div className="globe-nodes-title">
-            <span>
-              {selectedCluster
-                ? `${selectedCluster.region.flag} ${selectedCluster.region.nameZh} 节点`
-                : `${activeGroup?.name || "全部"} 物理节点`}
-            </span>
-            <span className="badge badge-neutral mono">
-              {displayedNodes.length}
-            </span>
-            {activeGroup && !canSelectInGroup && (
-              <span className="badge badge-neutral">
-                {activeGroup.groupType} 自动调度
-              </span>
-            )}
-          </div>
+      {/* Right: Integrated Telemetry + Scrollable Node List Panel */}
+      <aside className="card globe-side-card" aria-label="全球节点态势与列表">
+        {/* Top Compact Telemetry Summary */}
+        <div className="globe-side-summary">
+          {inspectedCluster ? (
+            <>
+              <div className="globe-hud-head">
+                <div className="globe-hud-title">
+                  <span className="globe-hud-flag">
+                    {inspectedCluster.region.flag}
+                  </span>
+                  <span>{inspectedCluster.region.nameZh}</span>
+                  <span className="badge badge-neutral mono">
+                    {inspectedCluster.region.code}
+                  </span>
+                </div>
+                {selectedRegionCode && (
+                  <button
+                    type="button"
+                    className="globe-hud-clear"
+                    onClick={() => setSelectedRegionCode(null)}
+                  >
+                    查看全球
+                  </button>
+                )}
+              </div>
 
-          <div className="globe-nodes-controls">
-            <SlidingTabs
-              activeKey={statusFilter}
-              syncKey={`${healthSummary.total}-${healthSummary.healthy}-${healthSummary.unhealthy}-${healthSummary.untested}`}
-              role="tablist"
-              aria-label="健康状态筛选"
-              className="seg-tabs"
-            >
-              {(
-                [
-                  ["all", `全部 (${healthSummary.total})`],
-                  ["healthy", `可用 (${healthSummary.healthy})`],
-                  ["unhealthy", `不可用 (${healthSummary.unhealthy})`],
-                  ["untested", `待测 (${healthSummary.untested})`],
-                ] as const
-              ).map(([val, label]) => (
+              <div className="globe-side-metrics">
+                <div className="globe-hud-stat">
+                  <span className="globe-hud-label">可用 / 总数</span>
+                  <span className="globe-hud-val mono">
+                    {inspectedCluster.aliveCount}/{inspectedCluster.nodes.length}
+                  </span>
+                </div>
+                <div className="globe-hud-stat">
+                  <span className="globe-hud-label">最优延迟</span>
+                  <span
+                    className="globe-hud-val mono"
+                    style={{ color: tierColor(inspectedCluster.tier) }}
+                  >
+                    {inspectedCluster.bestDelay
+                      ? `${inspectedCluster.bestDelay} ms`
+                      : inspectedCluster.unhealthyCount > 0
+                        ? "超时"
+                        : "未测"}
+                  </span>
+                </div>
+                <div className="globe-hud-stat">
+                  <span className="globe-hud-label">连接 / 流量</span>
+                  <span
+                    className="globe-hud-val mono"
+                    title={`累计流量 ${formatBytes(inspectedCluster.activeBytes)}`}
+                  >
+                    {inspectedCluster.activeConnections}
+                  </span>
+                </div>
+              </div>
+
+              {canSelectInGroup && activeGroup && inspectedCluster.bestNode && (
                 <button
-                  key={val}
                   type="button"
-                  role="tab"
-                  aria-selected={statusFilter === val}
-                  className={`seg-btn compact ${statusFilter === val ? "active-white" : ""}`}
-                  onClick={() => setStatusFilter(val)}
+                  className="btn btn-primary btn-sm globe-hud-action"
+                  disabled={!running}
+                  onClick={() =>
+                    onSelectProxy(
+                      activeGroup.name,
+                      inspectedCluster.bestNode!.name,
+                    )
+                  }
                 >
-                  {label}
+                  <Zap size={13} />
+                  <span>
+                    切换最优：
+                    {splitNodePrefix(inspectedCluster.bestNode.name).label}
+                  </span>
                 </button>
-              ))}
-            </SlidingTabs>
+              )}
+            </>
+          ) : (
+            <>
+              <div className="globe-hud-head">
+                <div className="globe-hud-title">
+                  <Activity size={14} style={{ color: "var(--primary)", flexShrink: 0 }} />
+                  <span>节点态势</span>
+                  <span className="badge badge-neutral mono">
+                    {clusters.length} 地区
+                  </span>
+                </div>
+                {running && traffic && (
+                  <div className="globe-live-inline mono" title="当前全局实时速率">
+                    <span className="globe-live-dot" />
+                    <span>↓ {formatRate(traffic.down, true)}</span>
+                    <span className="globe-live-sep">·</span>
+                    <span>↑ {formatRate(traffic.up, true)}</span>
+                  </div>
+                )}
+              </div>
 
-            <div style={{ width: 126 }}>
+              <div className="globe-side-metrics">
+                <div className="globe-hud-stat">
+                  <span className="globe-hud-label">可用 / 总数</span>
+                  <span className="globe-hud-val mono">
+                    {healthSummary.healthy}/{healthSummary.total}
+                  </span>
+                </div>
+                <div className="globe-hud-stat">
+                  <span className="globe-hud-label">最快延迟</span>
+                  <span
+                    className="globe-hud-val mono"
+                    style={{
+                      color:
+                        healthSummary.fastestDelay !== null
+                          ? tierColor(
+                              clusterLatencyTier(
+                                healthSummary.fastestDelay,
+                                healthSummary.healthy,
+                                healthSummary.unhealthy,
+                              ),
+                            )
+                          : undefined,
+                    }}
+                  >
+                    {healthSummary.fastestDelay !== null
+                      ? `${healthSummary.fastestDelay} ms`
+                      : "待测"}
+                  </span>
+                </div>
+                <div className="globe-hud-stat">
+                  <span className="globe-hud-label">
+                    {activeGroup ? "分组连接" : "代理连接"}
+                  </span>
+                  <span
+                    className="globe-hud-val mono"
+                    title={
+                      activeGroup &&
+                      activeConnStats.totalProxyConns !==
+                        activeConnStats.scopedProxyConns
+                        ? `全局代理连接：${activeConnStats.totalProxyConns}`
+                        : undefined
+                    }
+                  >
+                    {activeConnStats.scopedProxyConns}
+                  </span>
+                </div>
+              </div>
+
+              {activeExitName && (
+                <div className="globe-hud-current">
+                  <span className="globe-hud-label">当前出口</span>
+                  <span className="globe-hud-exit" title={activeExitName}>
+                    {splitNodePrefix(activeExitName).label}
+                  </span>
+                </div>
+              )}
+
+              <div className="globe-hud-legend">
+                <span>
+                  <i style={{ background: "#10b981" }} />
+                  ≤120ms
+                </span>
+                <span>
+                  <i style={{ background: "#3b82f6" }} />
+                  ≤300ms
+                </span>
+                <span>
+                  <i style={{ background: "#f59e0b" }} />
+                  ≤600ms
+                </span>
+                <span>
+                  <i style={{ background: "#ef4444" }} />
+                  超时
+                </span>
+              </div>
+            </>
+          )}
+        </div>
+
+        {/* Compact Filter + Sort Toolbar */}
+        <div className="globe-side-toolbar">
+          <div className="globe-side-toolbar-top">
+            <div className="globe-side-list-title">
+              <span>
+                {selectedCluster
+                  ? `${selectedCluster.region.nameZh.replace(/^中国/, "")} 节点`
+                  : "节点列表"}
+              </span>
+              <span className="badge badge-neutral mono">
+                {displayedNodes.length}
+              </span>
+              {activeGroup && !canSelectInGroup && (
+                <span className="badge badge-neutral">
+                  {activeGroup.groupType}
+                </span>
+              )}
+            </div>
+            <div style={{ width: 108 }}>
               <SelectMenu
                 compact
                 ariaLabel="节点排序方式"
                 value={sortMode}
                 onChange={(v) => setSortMode(v as SortMode)}
                 options={[
-                  { value: "delay", label: "延迟从低到高" },
-                  { value: "status", label: "按可用状态" },
-                  { value: "name", label: "按节点名称" },
+                  { value: "delay", label: "延迟优先" },
+                  { value: "status", label: "可用优先" },
+                  { value: "name", label: "按名称" },
                 ]}
               />
             </div>
+          </div>
 
-            {selectedRegionCode && (
+          <div
+            className="globe-side-filters"
+            role="tablist"
+            aria-label="健康状态筛选"
+          >
+            {(
+              [
+                ["all", `全部 ${healthSummary.total}`],
+                ["healthy", `可用 ${healthSummary.healthy}`],
+                ["unhealthy", `超时 ${healthSummary.unhealthy}`],
+                ["untested", `待测 ${healthSummary.untested}`],
+              ] as const
+            ).map(([val, label]) => (
               <button
+                key={val}
                 type="button"
-                className="btn btn-secondary btn-sm"
-                onClick={() => setSelectedRegionCode(null)}
+                role="tab"
+                aria-selected={statusFilter === val}
+                className={`globe-filter-pill ${statusFilter === val ? "active" : ""}`}
+                onClick={() => setStatusFilter(val)}
               >
-                显示全部区域
+                {label}
               </button>
-            )}
+            ))}
           </div>
         </div>
 
-        {displayedNodes.length === 0 ? (
-          <div className="globe-nodes-empty">
-            {physicalNodes.length === 0
-              ? "当前策略组暂无可识别的物理节点。"
-              : "没有匹配当前筛选条件的节点。"}
-          </div>
-        ) : (
-          <div className="globe-nodes-grid">
-            {displayedNodes.map((node) => {
+        {/* Independently Scrollable Compact Node List */}
+        <div className="globe-side-list">
+          {displayedNodes.length === 0 ? (
+            <div className="globe-nodes-empty">
+              {physicalNodes.length === 0
+                ? "当前策略组暂无可识别的物理节点。"
+                : "没有匹配当前筛选条件的节点。"}
+            </div>
+          ) : (
+            displayedNodes.map((node) => {
               const isSelected = activeExitName === node.name;
               const isTesting = testingNodes.has(node.name);
               const connInfo = activeConnStats.byNode.get(node.name);
@@ -2613,7 +2563,7 @@ export function GlobeView({
               return (
                 <div
                   key={node.name}
-                  className={`globe-node-tile ${isSelected ? "selected" : ""} ${clickable ? "clickable" : ""}`}
+                  className={`globe-node-row ${isSelected ? "selected" : ""} ${clickable ? "clickable" : ""}`}
                   onClick={
                     clickable
                       ? () => onSelectProxy(activeGroup!.name, node.name)
@@ -2668,7 +2618,7 @@ export function GlobeView({
                           onTestSingle(node.name);
                         }}
                       >
-                        <Zap size={12} />
+                        <Zap size={11.5} />
                       </button>
                       {onProbeNode && (
                         <button
@@ -2681,17 +2631,17 @@ export function GlobeView({
                             onProbeNode(node.name);
                           }}
                         >
-                          <ShieldCheck size={12} />
+                          <ShieldCheck size={11.5} />
                         </button>
                       )}
                     </div>
                   </div>
                 </div>
               );
-            })}
-          </div>
-        )}
-      </section>
+            })
+          )}
+        </div>
+      </aside>
     </div>
   );
 }

@@ -2,6 +2,8 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import {
   Activity,
   Check,
+  ChevronLeft,
+  ChevronRight,
   Globe2,
   Loader2,
   Pause,
@@ -107,6 +109,43 @@ interface ProjectedBeacon {
   sy: number;
   z: number;
   radius: number;
+}
+
+interface ProjectedLabelHit {
+  code: string;
+  x1: number;
+  y1: number;
+  x2: number;
+  y2: number;
+}
+
+interface ProjectedCountryHit {
+  code: string;
+  minX: number;
+  minY: number;
+  maxX: number;
+  maxY: number;
+  rings: number[][];
+}
+
+function hasFlagEmoji(text: string): boolean {
+  return /[\u{1F1E6}-\u{1F1FF}]{2}/u.test(text);
+}
+
+function pointInRing(px: number, py: number, ring: number[]): boolean {
+  let inside = false;
+  const n = ring.length;
+  for (let i = 0, j = n - 2; i < n; j = i, i += 2) {
+    const xi = ring[i];
+    const yi = ring[i + 1];
+    const xj = ring[j];
+    const yj = ring[j + 1];
+    const intersect =
+      yi > py !== yj > py &&
+      px < ((xj - xi) * (py - yi)) / (yj - yi + 1e-12) + xi;
+    if (intersect) inside = !inside;
+  }
+  return inside;
 }
 
 interface PrecomputedCountry {
@@ -530,6 +569,7 @@ function traceSphericalRing(
   cx: number,
   cy: number,
   radius: number,
+  outScreenRings?: number[][],
 ): boolean {
   const n = ring.length / 3;
   scratchX.length = n;
@@ -555,11 +595,19 @@ function traceSphericalRing(
 
   // Fast path: entire ring is strictly on the front hemisphere
   if (frontCount === n) {
-    ctx.moveTo(cx + scratchX[0] * radius, cy + scratchY[0] * radius);
+    const poly: number[] | null = outScreenRings ? [] : null;
+    const x0 = cx + scratchX[0] * radius;
+    const y0 = cy + scratchY[0] * radius;
+    ctx.moveTo(x0, y0);
+    if (poly) poly.push(x0, y0);
     for (let i = 1; i < n; i += 1) {
-      ctx.lineTo(cx + scratchX[i] * radius, cy + scratchY[i] * radius);
+      const px = cx + scratchX[i] * radius;
+      const py = cy + scratchY[i] * radius;
+      ctx.lineTo(px, py);
+      if (poly) poly.push(px, py);
     }
     ctx.closePath();
+    if (poly && poly.length >= 6) outScreenRings!.push(poly);
     return true;
   }
 
@@ -593,8 +641,12 @@ function traceSphericalRing(
   const m = scratchClipped.length;
   if (m < 3) return false;
 
+  const poly: number[] | null = outScreenRings ? [] : null;
   const first = scratchClipped[0];
-  ctx.moveTo(cx + first.x * radius, cy + first.y * radius);
+  const fx = cx + first.x * radius;
+  const fy = cy + first.y * radius;
+  ctx.moveTo(fx, fy);
+  if (poly) poly.push(fx, fy);
 
   for (let i = 0; i < m; i += 1) {
     const curr = scratchClipped[i];
@@ -607,14 +659,21 @@ function traceSphericalRing(
       const steps = Math.max(2, Math.ceil(Math.abs(da) / 0.14));
       for (let s = 1; s <= steps; s += 1) {
         const ang = a0 + (da * s) / steps;
-        ctx.lineTo(cx + Math.cos(ang) * radius, cy + Math.sin(ang) * radius);
+        const ax = cx + Math.cos(ang) * radius;
+        const ay = cy + Math.sin(ang) * radius;
+        ctx.lineTo(ax, ay);
+        if (poly) poly.push(ax, ay);
       }
     } else {
-      ctx.lineTo(cx + next.x * radius, cy + next.y * radius);
+      const nx = cx + next.x * radius;
+      const ny = cy + next.y * radius;
+      ctx.lineTo(nx, ny);
+      if (poly) poly.push(nx, ny);
     }
   }
 
   ctx.closePath();
+  if (poly && poly.length >= 6) outScreenRings!.push(poly);
   return true;
 }
 
@@ -645,6 +704,7 @@ export function GlobeView({
   );
   const [statusFilter, setStatusFilter] = useState<StatusFilter>("all");
   const [sortMode, setSortMode] = useState<SortMode>("delay");
+  const [sideCollapsed, setSideCollapsed] = useState<boolean>(false);
   const [autoRotate, setAutoRotate] = useState<boolean>(
     () => !prefersReducedMotion(),
   );
@@ -931,31 +991,55 @@ export function GlobeView({
     [clusters, selectedRegionCode],
   );
 
-  const displayedNodes = useMemo(() => {
+  // Base nodes for the right-side list (scoped by selected region + search, BEFORE status filter)
+  const scopedListBaseNodes = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     const base = selectedRegionCode
       ? clusters.find((c) => c.region.code === selectedRegionCode)?.nodes ?? []
       : physicalNodes;
 
-    const filtered = base.filter((n) => {
-      if (statusFilter !== "all" && getNodeHealthStatus(n) !== statusFilter) {
-        return false;
-      }
-      if (q) {
-        const geo = detectNodeGeoRegion(n.name);
-        const hay = [
-          n.name,
-          n.nodeType,
-          geo?.nameZh || "",
-          geo?.nameEn || "",
-          geo?.code || "",
-        ]
-          .join(" ")
-          .toLowerCase();
-        if (!hay.includes(q)) return false;
-      }
-      return true;
+    if (!q) return base;
+    return base.filter((n) => {
+      const geo = detectNodeGeoRegion(n.name);
+      const hay = [
+        n.name,
+        n.nodeType,
+        geo?.nameZh || "",
+        geo?.nameEn || "",
+        geo?.code || "",
+      ]
+        .join(" ")
+        .toLowerCase();
+      return hay.includes(q);
     });
+  }, [clusters, physicalNodes, selectedRegionCode, searchQuery]);
+
+  // Exact status counts aligned 1:1 with the currently scoped right-side node list
+  const listStatusCounts = useMemo(() => {
+    let healthy = 0;
+    let unhealthy = 0;
+    let untested = 0;
+    for (const n of scopedListBaseNodes) {
+      const st = getNodeHealthStatus(n);
+      if (st === "healthy") healthy += 1;
+      else if (st === "unhealthy") unhealthy += 1;
+      else untested += 1;
+    }
+    return {
+      total: scopedListBaseNodes.length,
+      healthy,
+      unhealthy,
+      untested,
+    };
+  }, [scopedListBaseNodes]);
+
+  const displayedNodes = useMemo(() => {
+    const filtered =
+      statusFilter === "all"
+        ? scopedListBaseNodes
+        : scopedListBaseNodes.filter(
+            (n) => getNodeHealthStatus(n) === statusFilter,
+          );
 
     const sorted = [...filtered];
     sorted.sort((a, b) => {
@@ -980,15 +1064,7 @@ export function GlobeView({
       return a.name.localeCompare(b.name);
     });
     return sorted;
-  }, [
-    clusters,
-    physicalNodes,
-    selectedRegionCode,
-    searchQuery,
-    statusFilter,
-    sortMode,
-    activeExitName,
-  ]);
+  }, [scopedListBaseNodes, statusFilter, sortMode, activeExitName]);
 
   const isTestingAll = Boolean(healthTestProgress);
 
@@ -1034,6 +1110,8 @@ export function GlobeView({
   };
 
   const projectedBeaconsRef = useRef<ProjectedBeacon[]>([]);
+  const projectedLabelsRef = useRef<ProjectedLabelHit[]>([]);
+  const projectedCountriesRef = useRef<ProjectedCountryHit[]>([]);
   const loopControlRef = useRef<{ start: () => void; stop: () => void } | null>(
     null,
   );
@@ -1371,10 +1449,12 @@ export function GlobeView({
       ctx.lineJoin = "round";
       ctx.stroke();
 
-      // 2d. Highlight Active-Node Countries directly on their 3D Country Silhouettes
+      // 2d. Highlight Active-Node Countries directly on their 3D Country Silhouettes + collect hit polygons
+      const countryHits: ProjectedCountryHit[] = [];
       for (const entry of activeCountriesToHighlight) {
         const { country, cluster, emphasized } = entry;
         const tRgb = parseColorRgb(tierColor(cluster.tier));
+        const screenRings: number[][] = [];
         ctx.beginPath();
         for (let r = 0; r < country.rings.length; r += 1) {
           traceSphericalRing(
@@ -1387,7 +1467,32 @@ export function GlobeView({
             cx,
             cy,
             radius,
+            screenRings,
           );
+        }
+        if (screenRings.length > 0) {
+          let minX = Infinity;
+          let minY = Infinity;
+          let maxX = -Infinity;
+          let maxY = -Infinity;
+          for (const poly of screenRings) {
+            for (let k = 0; k < poly.length; k += 2) {
+              const px = poly[k];
+              const py = poly[k + 1];
+              if (px < minX) minX = px;
+              if (px > maxX) maxX = px;
+              if (py < minY) minY = py;
+              if (py > maxY) maxY = py;
+            }
+          }
+          countryHits.push({
+            code: cluster.region.code,
+            minX,
+            minY,
+            maxX,
+            maxY,
+            rings: screenRings,
+          });
         }
         const fillAlpha = emphasized
           ? themeStyle.isDark
@@ -1836,6 +1941,7 @@ export function GlobeView({
       });
 
       let placedRegionLabels = 0;
+      const labelHits: ProjectedLabelHit[] = [];
       for (const cand of labelCandidates) {
         const { cluster, sx, sy, basePinR, pinRgb, isSelected, isHovered } = cand;
         const forceShow = isSelected || isHovered;
@@ -1899,10 +2005,19 @@ export function GlobeView({
         ctx.textBaseline = "middle";
         ctx.fillText(text, bx + padX, by + boxH / 2 + 0.5);
         drawnBoxes.push({ x1: bx, y1: by, x2: bx + boxW, y2: by + boxH });
+        labelHits.push({
+          code: cluster.region.code,
+          x1: bx - 3,
+          y1: by - 3,
+          x2: bx + boxW + 3,
+          y2: by + boxH + 3,
+        });
         placedRegionLabels += 1;
       }
 
       projectedBeaconsRef.current = hitList;
+      projectedLabelsRef.current = labelHits;
+      projectedCountriesRef.current = countryHits;
       ctx.restore();
 
       if (!disposed && !document.hidden && renderDataRef.current.windowVisible) {
@@ -1975,13 +2090,24 @@ export function GlobeView({
     };
   }, []);
 
-  // Pointer interaction handlers
-  const findBeaconAt = (clientX: number, clientY: number): string | null => {
+  // Pointer hit-testing: supports clicking/hovering Pill Text Labels, Radar Pins, AND Highlighted Country Landmasses
+  const findRegionAt = (clientX: number, clientY: number): string | null => {
     const canvas = canvasRef.current;
     if (!canvas) return null;
     const rect = canvas.getBoundingClientRect();
     const x = clientX - rect.left;
     const y = clientY - rect.top;
+
+    // 1. Pill text labels (highest precision, top-most first)
+    const labels = projectedLabelsRef.current;
+    for (let i = labels.length - 1; i >= 0; i -= 1) {
+      const lb = labels[i];
+      if (x >= lb.x1 && x <= lb.x2 && y >= lb.y1 && y <= lb.y2) {
+        return lb.code;
+      }
+    }
+
+    // 2. Radar pin beacons (front-most Z first)
     const beacons = projectedBeaconsRef.current;
     for (let i = beacons.length - 1; i >= 0; i -= 1) {
       const b = beacons[i];
@@ -1991,6 +2117,19 @@ export function GlobeView({
         return b.code;
       }
     }
+
+    // 3. Highlighted country silhouettes (AABB + ray-cast point-in-polygon)
+    const countries = projectedCountriesRef.current;
+    for (let i = countries.length - 1; i >= 0; i -= 1) {
+      const c = countries[i];
+      if (x < c.minX || x > c.maxX || y < c.minY || y > c.maxY) continue;
+      for (let r = 0; r < c.rings.length; r += 1) {
+        if (pointInRing(x, y, c.rings[r])) {
+          return c.code;
+        }
+      }
+    }
+
     return null;
   };
 
@@ -2068,7 +2207,7 @@ export function GlobeView({
       return;
     }
 
-    const hit = findBeaconAt(e.clientX, e.clientY);
+    const hit = findRegionAt(e.clientX, e.clientY);
     setHoveredRegionCode((prev) => (prev === hit ? prev : hit));
   };
 
@@ -2097,7 +2236,7 @@ export function GlobeView({
     setIsDragging(false);
 
     if (wasClick) {
-      const hit = findBeaconAt(e.clientX, e.clientY);
+      const hit = findRegionAt(e.clientX, e.clientY);
       if (hit) {
         setSelectedRegionCode(hit);
         const found = clusters.find((c) => c.region.code === hit);
@@ -2140,7 +2279,7 @@ export function GlobeView({
   }
 
   return (
-    <div className="globe-cockpit">
+    <div className={`globe-cockpit ${sideCollapsed ? "side-collapsed" : ""}`}>
       {/* Left: Enlarged 3D Vector Earth Stage */}
       <section className="card globe-stage-card" aria-label="全球节点雷达">
         {/* Top Floating Overlay Bar */}
@@ -2301,10 +2440,28 @@ export function GlobeView({
               </div>
             </div>
           )}
+          {/* Docked Right-Edge Expand Arrow when Right Panel is Minimized */}
+          {sideCollapsed && (
+            <button
+              type="button"
+              className="globe-expand-handle"
+              onClick={() => setSideCollapsed(false)}
+              title="展开右侧节点面板"
+              aria-label="展开右侧节点面板"
+            >
+              <ChevronLeft size={15} />
+              <span className="globe-expand-count mono">
+                {selectedCluster
+                  ? `${selectedCluster.region.flag}${selectedCluster.nodes.length}`
+                  : listStatusCounts.total}
+              </span>
+            </button>
+          )}
         </div>
       </section>
 
-      {/* Right: Integrated Telemetry + Scrollable Node List Panel */}
+      {/* Right: Collapsible Integrated Telemetry + Scrollable Node List Panel */}
+      {!sideCollapsed && (
       <aside className="card globe-side-card" aria-label="全球节点态势与列表">
         {/* Top Compact Telemetry Summary */}
         <div className="globe-side-summary">
@@ -2320,15 +2477,26 @@ export function GlobeView({
                     {inspectedCluster.region.code}
                   </span>
                 </div>
-                {selectedRegionCode && (
+                <div className="globe-hud-head-actions">
+                  {selectedRegionCode && (
+                    <button
+                      type="button"
+                      className="globe-hud-clear"
+                      onClick={() => setSelectedRegionCode(null)}
+                    >
+                      全球
+                    </button>
+                  )}
                   <button
                     type="button"
-                    className="globe-hud-clear"
-                    onClick={() => setSelectedRegionCode(null)}
+                    className="globe-side-collapse-btn"
+                    onClick={() => setSideCollapsed(true)}
+                    title="收起右侧面板"
+                    aria-label="收起右侧面板"
                   >
-                    查看全球
+                    <ChevronRight size={15} />
                   </button>
-                )}
+                </div>
               </div>
 
               <div className="globe-side-metrics">
@@ -2392,14 +2560,23 @@ export function GlobeView({
                     {clusters.length} 地区
                   </span>
                 </div>
-                {running && traffic && (
-                  <div className="globe-live-inline mono" title="当前全局实时速率">
-                    <span className="globe-live-dot" />
-                    <span>↓ {formatRate(traffic.down, true)}</span>
-                    <span className="globe-live-sep">·</span>
-                    <span>↑ {formatRate(traffic.up, true)}</span>
-                  </div>
-                )}
+                <div className="globe-hud-head-actions">
+                  {running && traffic && (
+                    <div className="globe-live-inline mono" title="当前全局实时速率">
+                      <span className="globe-live-dot" />
+                      <span>↓ {formatRate(traffic.down, true)}</span>
+                    </div>
+                  )}
+                  <button
+                    type="button"
+                    className="globe-side-collapse-btn"
+                    onClick={() => setSideCollapsed(true)}
+                    title="收起右侧面板"
+                    aria-label="收起右侧面板"
+                  >
+                    <ChevronRight size={15} />
+                  </button>
+                </div>
               </div>
 
               <div className="globe-side-metrics">
@@ -2521,10 +2698,10 @@ export function GlobeView({
           >
             {(
               [
-                ["all", `全部 ${healthSummary.total}`],
-                ["healthy", `可用 ${healthSummary.healthy}`],
-                ["unhealthy", `超时 ${healthSummary.unhealthy}`],
-                ["untested", `待测 ${healthSummary.untested}`],
+                ["all", `全部 ${listStatusCounts.total}`],
+                ["healthy", `可用 ${listStatusCounts.healthy}`],
+                ["unhealthy", `超时 ${listStatusCounts.unhealthy}`],
+                ["untested", `待测 ${listStatusCounts.untested}`],
               ] as const
             ).map(([val, label]) => (
               <button
@@ -2584,7 +2761,7 @@ export function GlobeView({
                 >
                   <div className="globe-node-top">
                     <span className="globe-node-name" title={node.name}>
-                      {geoFlag && !label.includes(geoFlag) && (
+                      {geoFlag && !hasFlagEmoji(label) && (
                         <span className="globe-node-flag">{geoFlag}</span>
                       )}
                       <span>{label}</span>
@@ -2642,6 +2819,7 @@ export function GlobeView({
           )}
         </div>
       </aside>
+      )}
     </div>
   );
 }

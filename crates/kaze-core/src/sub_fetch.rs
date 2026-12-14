@@ -1,7 +1,8 @@
-use crate::models::SubscriptionTrafficInfo;
+use crate::models::{ProxiesOverview, ProxyNodeItem, SubscriptionTrafficInfo};
 use chrono::{NaiveDate, TimeZone, Utc};
 use regex::Regex;
 use serde_yaml::Value;
+use std::collections::{HashMap, HashSet};
 
 #[derive(Debug, Clone, Default)]
 pub struct RemoteSubscriptionMeta {
@@ -348,98 +349,296 @@ pub fn count_yaml_proxies(yaml_content: &str) -> usize {
         .count()
 }
 
+fn is_meta_or_non_physical(name: &str, node_type: &str) -> bool {
+    let upper_name = name.trim().to_ascii_uppercase();
+    if matches!(
+        upper_name.as_str(),
+        "" | "DIRECT" | "REJECT" | "REJECT-DROP" | "PASS" | "COMPATIBLE" | "GLOBAL"
+    ) {
+        return true;
+    }
+    let lower_type = node_type.trim().to_ascii_lowercase();
+    matches!(
+        lower_type.as_str(),
+        "selector"
+            | "select"
+            | "urltest"
+            | "url-test"
+            | "fallback"
+            | "loadbalance"
+            | "load-balance"
+            | "relay"
+            | "direct"
+            | "reject"
+            | "rejectdrop"
+            | "pass"
+            | "compatible"
+    )
+}
+
+fn strip_bracket_prefix(name: &str) -> Option<&str> {
+    let rest = name.strip_prefix('[')?;
+    let end = rest.find(']')?;
+    let tail = rest[end + 1..].trim_start();
+    if tail.is_empty() {
+        None
+    } else {
+        Some(tail)
+    }
+}
+
+/// Resolves a user-selected `update_proxy` (either a proxy group name or a single physical node name)
+/// into an ordered list of physical node names to try sequentially until subscription fetch succeeds.
+///
+/// - If `target` matches a proxy group: recursively expands any nested sub-groups (cycle-safe),
+///   puts the group's currently active/resolved physical node first, followed by alive nodes sorted
+///   by latency ascending, then untested nodes, then timed-out nodes.
+/// - If `target` matches a single physical node (exact or bracket-prefix-resilient): returns that
+///   single node.
+pub fn resolve_subscription_proxy_candidates(
+    overview: &ProxiesOverview,
+    target: &str,
+) -> Result<Vec<String>, String> {
+    let trimmed = target.trim();
+    if trimmed.is_empty() {
+        return Err("未指定更新代理节点或分组".to_string());
+    }
+
+    let group_map: HashMap<&str, &crate::models::ProxyGroupItem> = overview
+        .groups
+        .iter()
+        .map(|g| (g.name.as_str(), g))
+        .collect();
+
+    if let Some(root_group) = group_map.get(trimmed) {
+        let info_re = Regex::new(
+            "(?i)traffic|expire|到期|剩余|剩余流量|已用流量|总流量|流量剩余|流量重置|流量[:：]|官网|重置|过期|套餐|更新订阅|订阅地址|电报群|交流群|通知群|官方群|群组|通知|维护|失联|网址|邀请",
+        )
+        .ok();
+        let is_info_node = |n: &str| info_re.as_ref().map(|re| re.is_match(n)).unwrap_or(false);
+
+        let mut seen_nodes: HashSet<String> = HashSet::new();
+        let mut collected: Vec<ProxyNodeItem> = Vec::new();
+
+        // First pass: collect direct physical nodes in `root_group`.
+        // This prevents region-filtered select groups (e.g. `AI 服务` which also lists sibling
+        // `Auto 自动测速` / `自动容灾`) from leaking excluded-region nodes during group polling.
+        for node in &root_group.nodes {
+            let nname = node.name.trim();
+            if nname.is_empty()
+                || group_map.contains_key(nname)
+                || is_meta_or_non_physical(nname, &node.node_type)
+                || is_info_node(nname)
+            {
+                continue;
+            }
+            if seen_nodes.insert(nname.to_string()) {
+                collected.push(node.clone());
+            }
+        }
+
+        // Second pass: ONLY if the group contains no direct physical nodes (e.g. meta failover
+        // groups like `自动容灾` wrapping `主力自动` / `备用自动`), recursively BFS-expand child groups.
+        if collected.is_empty() {
+            let mut visited_groups: HashSet<String> = HashSet::new();
+            let mut queue: std::collections::VecDeque<&str> = std::collections::VecDeque::new();
+            queue.push_back(root_group.name.as_str());
+
+            while let Some(gname) = queue.pop_front() {
+                if !visited_groups.insert(gname.to_string()) {
+                    continue;
+                }
+                let Some(grp) = group_map.get(gname) else {
+                    continue;
+                };
+                for node in &grp.nodes {
+                    let nname = node.name.trim();
+                    if nname.is_empty() {
+                        continue;
+                    }
+                    if group_map.contains_key(nname) {
+                        if !visited_groups.contains(nname) {
+                            queue.push_back(nname);
+                        }
+                        continue;
+                    }
+                    if is_meta_or_non_physical(nname, &node.node_type) || is_info_node(nname) {
+                        continue;
+                    }
+                    if seen_nodes.insert(nname.to_string()) {
+                        collected.push(node.clone());
+                    }
+                }
+            }
+        }
+
+        if collected.is_empty() {
+            return Err(format!("策略分组「{}」中没有可用于拉取订阅的物理节点", trimmed));
+        }
+
+        let preferred_now = root_group
+            .resolved_now
+            .as_deref()
+            .or(root_group.now.as_deref())
+            .map(|s| s.trim())
+            .filter(|s| !s.is_empty());
+
+        // Sort: currently active node first -> alive by ascending delay -> untested -> unhealthy
+        collected.sort_by(|a, b| {
+            let a_pref = preferred_now == Some(a.name.trim());
+            let b_pref = preferred_now == Some(b.name.trim());
+            if a_pref != b_pref {
+                return b_pref.cmp(&a_pref);
+            }
+            let rank = |n: &ProxyNodeItem| -> (u8, u64) {
+                match n.delay {
+                    Some(d) if d > 0 && n.alive => (0, d),
+                    _ if n.alive => (1, u64::MAX),
+                    _ => (2, u64::MAX),
+                }
+            };
+            rank(a).cmp(&rank(b)).then_with(|| a.name.cmp(&b.name))
+        });
+
+        return Ok(collected.into_iter().map(|n| n.name).collect());
+    }
+
+    // Single physical node lookup across `all_nodes` then group members
+    let mut all_physical: Vec<&ProxyNodeItem> = Vec::new();
+    let mut seen: HashSet<&str> = HashSet::new();
+    for n in &overview.all_nodes {
+        if !is_meta_or_non_physical(&n.name, &n.node_type) && seen.insert(n.name.as_str()) {
+            all_physical.push(n);
+        }
+    }
+    for g in &overview.groups {
+        for n in &g.nodes {
+            if !is_meta_or_non_physical(&n.name, &n.node_type) && seen.insert(n.name.as_str()) {
+                all_physical.push(n);
+            }
+        }
+    }
+
+    // Exact match
+    if let Some(found) = all_physical.iter().find(|n| n.name.trim() == trimmed) {
+        return Ok(vec![found.name.clone()]);
+    }
+
+    // Prefix-shift resilient match (e.g. "[Sub] Node" <-> "Node")
+    let target_bare = strip_bracket_prefix(trimmed).unwrap_or(trimmed);
+    if let Some(found) = all_physical.iter().find(|n| {
+        let nb = strip_bracket_prefix(n.name.trim()).unwrap_or(n.name.trim());
+        nb == target_bare
+    }) {
+        return Ok(vec![found.name.clone()]);
+    }
+
+    Err(format!(
+        "未在当前代理列表中找到指定的代理组或节点「{}」",
+        trimmed
+    ))
+}
+
+/// Performs a single HTTP fetch attempt for a remote subscription URL, optionally routed
+/// through a local HTTP proxy port (such as Mihomo's mixed port or isolated `__mio_probe_in` port).
+pub async fn fetch_remote_subscription_via_port(
+    url: &str,
+    proxy_port: Option<u16>,
+    connect_timeout_secs: u64,
+    total_timeout_secs: u64,
+) -> Option<RemoteSubscriptionMeta> {
+    let mut builder = reqwest::Client::builder()
+        .connect_timeout(std::time::Duration::from_secs(connect_timeout_secs))
+        .timeout(std::time::Duration::from_secs(total_timeout_secs))
+        .user_agent("clash.meta");
+    if let Some(p) = proxy_port {
+        if let Ok(px) = reqwest::Proxy::all(format!("http://127.0.0.1:{}", p)) {
+            builder = builder.proxy(px);
+        }
+    } else {
+        builder = builder.no_proxy();
+    }
+    let client = builder.build().ok()?;
+    let resp = client.get(url).send().await.ok()?;
+    if !resp.status().is_success() {
+        return None;
+    }
+    let mut detected_name: Option<String> = None;
+
+    // 1. Clash/Mihomo standard profile-title header (plain or base64:...)
+    if let Some(pt) = resp
+        .headers()
+        .get("profile-title")
+        .and_then(|v| v.to_str().ok())
+    {
+        let trimmed = pt.trim();
+        let parsed = if trimmed.len() > 7 && trimmed[..7].eq_ignore_ascii_case("base64:") {
+            decode_base64_str(&trimmed[7..])
+        } else {
+            Some(trimmed.to_string())
+        };
+        if let Some(n) = parsed.filter(|s| !s.trim().is_empty()) {
+            detected_name = Some(n.trim().to_string());
+        }
+    }
+
+    // 2. Content-Disposition filename*=UTF-8''... / filename="..."
+    if detected_name.is_none() {
+        if let Some(cd) = resp
+            .headers()
+            .get(reqwest::header::CONTENT_DISPOSITION)
+            .and_then(|v| v.to_str().ok())
+        {
+            detected_name = parse_filename_from_content_disposition(cd);
+        }
+    }
+
+    // 3. Standard Subscription-Userinfo traffic quota & expiry header
+    let header_traffic = resp
+        .headers()
+        .get("subscription-userinfo")
+        .and_then(|v| v.to_str().ok())
+        .and_then(parse_subscription_userinfo_header);
+
+    // Require a YAML mapping containing Clash/Mihomo keys so plain-text HTTP 200 error pages
+    // (e.g. "Invalid token" or HTML pages) never overwrite a valid cached provider YAML.
+    let body = resp.text().await.ok().filter(|t| {
+        if t.trim().is_empty() {
+            return false;
+        }
+        match serde_yaml::from_str::<serde_yaml::Value>(t) {
+            Ok(serde_yaml::Value::Mapping(map)) => {
+                map.contains_key(&serde_yaml::Value::String("proxies".into()))
+                    || map.contains_key(&serde_yaml::Value::String("proxy-providers".into()))
+                    || map.contains_key(&serde_yaml::Value::String("proxy-groups".into()))
+            }
+            _ => false,
+        }
+    });
+
+    let traffic_info = header_traffic
+        .or_else(|| body.as_deref().and_then(extract_traffic_info_from_yaml));
+
+    Some(RemoteSubscriptionMeta {
+        name: detected_name,
+        body,
+        traffic_info,
+    })
+}
+
 pub async fn fetch_remote_subscription_meta(
     url: &str,
     local_proxy_port: Option<u16>,
 ) -> RemoteSubscriptionMeta {
-    let try_fetch = |proxy_port: Option<u16>| async move {
-        let mut builder = reqwest::Client::builder()
-            .timeout(std::time::Duration::from_secs(12))
-            .user_agent("clash.meta");
-        if let Some(p) = proxy_port {
-            if let Ok(px) = reqwest::Proxy::all(format!("http://127.0.0.1:{}", p)) {
-                builder = builder.proxy(px);
-            }
-        } else {
-            builder = builder.no_proxy();
-        }
-        let client = builder.build().ok()?;
-        let resp = client.get(url).send().await.ok()?;
-        if !resp.status().is_success() {
-            return None;
-        }
-        let mut detected_name: Option<String> = None;
-
-        // 1. Clash/Mihomo standard profile-title header (plain or base64:...)
-        if let Some(pt) = resp
-            .headers()
-            .get("profile-title")
-            .and_then(|v| v.to_str().ok())
-        {
-            let trimmed = pt.trim();
-            let parsed = if trimmed.len() > 7 && trimmed[..7].eq_ignore_ascii_case("base64:") {
-                decode_base64_str(&trimmed[7..])
-            } else {
-                Some(trimmed.to_string())
-            };
-            if let Some(n) = parsed.filter(|s| !s.trim().is_empty()) {
-                detected_name = Some(n.trim().to_string());
-            }
-        }
-
-        // 2. Content-Disposition filename*=UTF-8''... / filename="..."
-        if detected_name.is_none() {
-            if let Some(cd) = resp
-                .headers()
-                .get(reqwest::header::CONTENT_DISPOSITION)
-                .and_then(|v| v.to_str().ok())
-            {
-                detected_name = parse_filename_from_content_disposition(cd);
-            }
-        }
-
-        // 3. Standard Subscription-Userinfo traffic quota & expiry header
-        let header_traffic = resp
-            .headers()
-            .get("subscription-userinfo")
-            .and_then(|v| v.to_str().ok())
-            .and_then(parse_subscription_userinfo_header);
-
-        // Require a YAML mapping containing Clash/Mihomo keys so plain-text HTTP 200 error pages
-        // (e.g. "Invalid token" or HTML pages) never overwrite a valid cached provider YAML.
-        let body = resp.text().await.ok().filter(|t| {
-            if t.trim().is_empty() {
-                return false;
-            }
-            match serde_yaml::from_str::<serde_yaml::Value>(t) {
-                Ok(serde_yaml::Value::Mapping(map)) => {
-                    map.contains_key(&serde_yaml::Value::String("proxies".into()))
-                        || map.contains_key(&serde_yaml::Value::String("proxy-providers".into()))
-                        || map.contains_key(&serde_yaml::Value::String("proxy-groups".into()))
-                }
-                _ => false,
-            }
-        });
-
-        let traffic_info = header_traffic
-            .or_else(|| body.as_deref().and_then(extract_traffic_info_from_yaml));
-
-        Some(RemoteSubscriptionMeta {
-            name: detected_name,
-            body,
-            traffic_info,
-        })
-    };
-
     // Try direct first (most subscription endpoints work directly); fallback via local proxy if running
-    let direct_res = try_fetch(None).await;
+    let direct_res = fetch_remote_subscription_via_port(url, None, 5, 12).await;
     if let Some(ref res) = direct_res {
         if res.body.is_some() {
             return res.clone();
         }
     }
     if let Some(port) = local_proxy_port {
-        if let Some(res) = try_fetch(Some(port)).await {
+        if let Some(res) = fetch_remote_subscription_via_port(url, Some(port), 5, 12).await {
             if res.body.is_some() {
                 return res;
             }
@@ -523,5 +722,96 @@ mod tests {
     type: ss
 "#;
         assert!(extract_traffic_info_from_yaml(time_only).is_none());
+    }
+
+    #[test]
+    fn resolves_group_polling_candidates_with_priority_and_nested_expansion() {
+        use crate::models::ProxyGroupItem;
+        let mk = |name: &str, node_type: &str, delay: Option<u64>, alive: bool| ProxyNodeItem {
+            name: name.into(),
+            node_type: node_type.into(),
+            delay,
+            alive,
+            resolved_node: None,
+            subscription_id: None,
+            subscription_name: None,
+        };
+        let overview = ProxiesOverview {
+            groups: vec![
+                // Meta-only group (no direct physical nodes) -> BFS expands child group
+                ProxyGroupItem {
+                    name: "自动容灾".into(),
+                    group_type: "Fallback".into(),
+                    now: Some("Auto 自动测速".into()),
+                    resolved_now: Some("[Sub] JP-01".into()),
+                    nodes: vec![
+                        mk("Auto 自动测速", "URLTest", None, true),
+                        mk("DIRECT", "Direct", None, true),
+                    ],
+                },
+                // Region-filtered select group with direct nodes + sibling Auto group -> must NOT leak HK from Auto!
+                ProxyGroupItem {
+                    name: "AI 服务".into(),
+                    group_type: "Selector".into(),
+                    now: Some("[Sub] US-02".into()),
+                    resolved_now: Some("[Sub] US-02".into()),
+                    nodes: vec![
+                        mk("Auto 自动测速", "URLTest", None, true),
+                        mk("DIRECT", "Direct", None, true),
+                        mk("[Sub] US-02", "Vless", Some(180), true),
+                        mk("[Sub] JP-01", "Vless", Some(90), true),
+                        mk("剩余流量：120 GB", "Shadowsocks", None, true),
+                    ],
+                },
+                ProxyGroupItem {
+                    name: "Auto 自动测速".into(),
+                    group_type: "URLTest".into(),
+                    now: Some("[Sub] JP-01".into()),
+                    resolved_now: Some("[Sub] JP-01".into()),
+                    nodes: vec![
+                        mk("[Sub] US-02", "Vless", Some(180), true),
+                        mk("[Sub] SG-01", "Vless", Some(55), true),
+                        mk("[Sub] JP-01", "Vless", Some(90), true),
+                        mk("[Sub] Untested", "Vless", None, true),
+                        mk("[Sub] Dead-01", "Shadowsocks", None, false),
+                        mk("[Sub] HK-01", "Vless", Some(30), true),
+                        mk("套餐到期：2027-01-01", "Shadowsocks", None, true),
+                    ],
+                },
+            ],
+            all_nodes: vec![mk("[Sub] SG-01", "Vless", Some(55), true)],
+            total_nodes: 6,
+            providers: HashMap::new(),
+            subscription_infos: HashMap::new(),
+        };
+
+        // Meta-only group BFS-expands child group, skips info nodes, prioritizes resolved_now -> delay -> untested -> unhealthy
+        let cands = resolve_subscription_proxy_candidates(&overview, "自动容灾").unwrap();
+        assert_eq!(
+            cands,
+            vec![
+                "[Sub] JP-01",    // resolved_now first
+                "[Sub] HK-01",    // lowest delay alive
+                "[Sub] SG-01",    // next lowest delay alive
+                "[Sub] US-02",    // higher delay alive
+                "[Sub] Untested", // untested
+                "[Sub] Dead-01",  // unhealthy last
+            ]
+        );
+
+        // Filtered group with direct physical nodes polls ONLY its own direct physical nodes (no HK leak, no info node)
+        let ai_cands = resolve_subscription_proxy_candidates(&overview, "AI 服务").unwrap();
+        assert_eq!(ai_cands, vec!["[Sub] US-02", "[Sub] JP-01"]);
+
+        // Single node match works with both exact name and prefix-stripped name
+        assert_eq!(
+            resolve_subscription_proxy_candidates(&overview, "[Sub] SG-01").unwrap(),
+            vec!["[Sub] SG-01"]
+        );
+        assert_eq!(
+            resolve_subscription_proxy_candidates(&overview, "SG-01").unwrap(),
+            vec!["[Sub] SG-01"]
+        );
+        assert!(resolve_subscription_proxy_candidates(&overview, "不存在的节点").is_err());
     }
 }

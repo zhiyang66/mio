@@ -14,7 +14,8 @@ export interface HelpTipProps {
 }
 
 interface PopoverPos {
-  top: number;
+  top?: number;
+  bottom?: number;
   left: number;
   openUp: boolean;
 }
@@ -61,7 +62,8 @@ export function HelpTip({
     const openUp =
       rect.bottom + estimatedHeight > window.innerHeight && rect.top > estimatedHeight;
     setPos({
-      top: openUp ? rect.top - 8 : rect.bottom + 8,
+      top: openUp ? undefined : rect.bottom + 8,
+      bottom: openUp ? window.innerHeight - rect.top + 8 : undefined,
       left,
       openUp,
     });
@@ -97,8 +99,8 @@ export function HelpTip({
             style={{
               position: "fixed",
               top: pos.top,
+              bottom: pos.bottom,
               left: pos.left,
-              transform: pos.openUp ? "translateY(-100%)" : undefined,
             }}
           >
             <div className="group-help-title">{title}</div>

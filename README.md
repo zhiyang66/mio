@@ -28,7 +28,7 @@
 ## 核心特性
 
 ### 1. 多订阅池编排、链式代理与全球节点雷达
-- **多合一合并 & 单订阅独占无缝切换**：支持远程订阅链接（自动识别机场名、解析 `Subscription-Userinfo` 响应头及 YAML 信息节点展示流量进度条与到期天数）与本地 YAML 拖拽导入；自动合并订阅 `hosts` 映射，按「主力 / 备用」编排双层 `fallback + url-test` 自动容灾。
+- **多合一合并、单订阅独占 & 指定代理组轮询更新**：支持远程订阅链接（自动识别机场名、解析 `Subscription-Userinfo` 响应头及 YAML 信息节点展示流量进度条与到期天数）与本地 YAML 拖拽导入；新增或更新远程订阅可按需选择 **自动 / 仅直连（`DIRECT`）/ 指定代理组（复用 `__MioProbe` 隔离通道按「活跃优先 → 低延迟优先」逐节点轮询直到拉取成功即停，全程不打断现有连接）/ 指定单个节点**；自动合并订阅 `hosts` 映射，按「主力 / 备用」编排双层 `fallback + url-test` 自动容灾。
 - **小白友好链式代理（`dialer-proxy`）与独立节点导入**：三步可视化向导支持从已有订阅克隆落地节点，或直接粘贴 `vless://`（含 Reality/XTLS）、`vmess://`、`trojan://`、`ss://`、`hy2://`、`socks5://`、`http://` 与 `ip:port:user:pass` 住宅代理，自动生成防自循环隐藏中转组 `__MioRelay_N`。
 - **3D 矢量全球节点雷达 & 单节点静默解锁探测**：离线内置 Natural Earth 110m 全球 176 国 3D 球面矢量地球（`worldGlobeGeo.json`），采用左满屏交互式 3D 地球 + 右可收起节点态势面板双栏驾驶舱，支持 6 套主题光照、活跃国家轮廓染色、默认开启的实时代理流量大圆飞线、文字标签/光点/国家板块三合一点击聚焦与全量/分地区流式测速；同时支持通过隔离回环探针通道（`__mio_probe_in` + `__MioProbe`）静默探测任意单节点的真实出口 IP、归属地、ASN、住宅倾向及 **OpenAI / Claude / Gemini / YouTube / Netflix / Disney+** 解锁状态，全程不切换、不打断当前上网线路。
 
@@ -50,12 +50,12 @@
 - **OpenWrt 路由器完整透明代理方案**：静态 musl 编译单文件服务 `kaze-openwrt`（Axum + `rust-embed` 内嵌完整 Web UI），原生集成 LuCI「服务 → Mio」右侧直嵌与全屏面板、`firewall4 (fw4)` 自动转发与 53 端口 DNS 劫持、旁路由自动适配、Go 内存保护（`GOMEMLIMIT` / `GOGC`）、路由器诊断日志，以及**局域网设备级最高优先级极简分流**（自动发现 DHCP/ARP/活跃设备，一键设为跟随规则/强制直连/强制代理/禁止联网）。
 
 ### 5. 加密配置备份、WebDAV 跨端同步与静默双更新体系
-- **端到端加密跨端同步**：支持本地 JSON 与 WebDAV（坚果云 / Alist / Nextcloud / 群晖等）一键同步，可选口令启用 **PBKDF2-HMAC-SHA256 + AES-256-GCM** 认证加密，支持差异预览智能合并或完全覆盖，且严格隔离每台设备的本机运行态配置（系统代理、TUN、监听端口、本地 API 密钥等），确保电脑与路由器互传零冲突。
+- **端到端加密跨端同步**：支持本地 JSON 与 WebDAV（坚果云 / Alist / Nextcloud / 群晖等）一键同步，可选口令启用 **PBKDF2-HMAC-SHA256 + AES-256-GCM** 认证加密，支持差异预览智能合并或完全覆盖，且严格隔离每台设备的本机运行态配置（系统代理、TUN、监听端口、本地 MCP 令牌等），确保电脑与路由器互传零冲突。
 - **客户端 / 路由器 / 内核三轨更新**：支持定时自动检查与 GitHub API 403 限流自动切换代理节点（全限流回退直连）；桌面端统一更新缓存至 `updates/`，Windows 端按安装方式自动匹配 `.msi` / `-setup.exe` 实现无黑框静默覆盖升级与自动重启；OpenWrt 端强制 **Fail-Closed SHA256 校验** + 架构冒烟自检 + 原子替换 + `setsid` 回滚看门狗安全自升级；同时支持一键在线升级 `MetaCubeX/mihomo` 内核。
 
-### 6. YAML 全局覆写、原生 MCP Server 与本地控制 API
-- **YAML 全局覆写（真内核预检）**：支持多合一与单订阅双模式下的嵌套 Map 深度合并、`null` 删键、7 个 `prepend/append` 列表操作符、受保护字段防锁死、防 Alias Bomb 攻击，以及保存前真实 **`mihomo -t`** 校验。
-- **原生 MCP Server（`POST /mcp`）与本地控制 API**：桌面端可选开启 `127.0.0.1:19198`（OpenWrt 原生位于 `:9098`），统一提供 **Streamable HTTP / JSON-RPC 2.0 MCP 服务（`POST /mcp`）**、REST 控制接口（`/api/*`）与动态 Markdown 手册（`GET /api/ai-guide`），内置 15+ 工具与 `mio://guide/yaml` 等资源，支持设置页一键复制 MCP JSON；全程执行敏感字段脱敏、Bearer 鉴权及 CSRF / `Origin` / DNS Rebinding 防护。
+### 6. YAML 全局覆写与全覆盖原生 MCP Server
+- **YAML 全局覆写（真内核预检 + 悬空引用自愈）**：支持多合一与单订阅双模式下的嵌套 Map 深度合并、`null` 删键、7 个 `prepend/append` 列表操作符、受保护字段防锁死、防 Alias Bomb 攻击、悬空 `use:` Provider 自动兼容，以及保存前真实 **`mihomo -t`** 校验。
+- **全覆盖原生 MCP Server（纯 `POST /mcp`）**：桌面端可选开启 `127.0.0.1:19198/mcp`（OpenWrt 原生位于 `:9098/mcp`），通过标准 **Streamable HTTP / JSON-RPC 2.0** 协议统一暴露每端 65 个原生工具（覆盖内核启停、策略分组创建与编排、订阅导入/代理组轮询更新、自建链式节点、分流规则与内置规则集检索、路由诊断、单节点解锁探测、连接/进程/设备管理、流量统计、YAML 覆写与 WebDAV 备份同步）及 `mio://guide/full`、`mio://guide/yaml`、`mio://state` 资源；桌面端不再暴露冗余 REST `/api/*` 入口，设置页一键复制标准 MCP JSON，全程执行敏感字段脱敏、Bearer 鉴权及 CSRF / `Origin` / DNS Rebinding 防护。
 
 ---
 
@@ -73,7 +73,7 @@
 | 规则集内容高速检索 & 一键迁入 | ✅ 懒解码 + LRU | ✅ 懒解码 + LRU | ✅ 懒解码 + LRU | 裁剪以保护小内存路由 |
 | 加密备份 / WebDAV 跨端同步 | ✅ | ✅ | ✅ | ✅ |
 | 应用 / 内核在线一键升级 | ✅ 后台静默安装重启 | ✅ DMG 升级 | ✅ `.deb` 自动保留 TUN | ✅ SHA256 + 回滚看门狗 |
-| 原生 MCP (`POST /mcp`) & 本地 API | ✅ 可选开启 (`:19198`) | ✅ 可选开启 (`:19198`) | ✅ 可选开启 (`:19198`) | ✅ 内置 (`:9098`) + LuCI |
+| 全功能原生 MCP (`POST /mcp`) | ✅ 可选开启 (`:19198`) | ✅ 可选开启 (`:19198`) | ✅ 可选开启 (`:19198`) | ✅ 内置 (`:9098`) + LuCI |
 
 ---
 
@@ -85,7 +85,7 @@ flowchart TB
 
     subgraph Desktop["桌面端 (Tauri v2 · Windows / macOS / Linux)"]
         Tauri["src-tauri<br/>系统托盘 · 原生系统代理 · TUN 提权 · 自启 · 自动安装"]
-        LocalAPI["可选本地控制 API<br/>127.0.0.1:19198 (Bearer / CSRF / DNS Rebinding 防护)"]
+        LocalAPI["可选本地 MCP Server<br/>127.0.0.1:19198/mcp (Bearer / CSRF / DNS Rebinding 防护)"]
     end
 
     subgraph Router["OpenWrt 路由器端 (静态 musl 二进制)"]
@@ -155,16 +155,12 @@ opkg install /tmp/mio-openwrt_*.ipk
 
 ## AI 接入与 YAML 全局覆写
 
-Mio 原生支持让 Claude Code、Codex、Cursor、Antigravity 等本地 AI 编码/运维助手安全接管配置与排障：
+Mio 原生支持让 Claude Code、Codex、Cursor、Antigravity 等 AI 编码/运维助手通过标准 **MCP（Model Context Protocol）** 安全接管全部手动配置与排障操作：
 
-- **原生 MCP Server（推荐，免胶水脚本）**：
-  - 桌面端开启本地控制 API 后直接提供 `POST http://127.0.0.1:19198/mcp`，OpenWrt 端直接提供 `POST http://<路由器IP>:9098/mcp`（Streamable HTTP / JSON-RPC 2.0）。
-  - 在「设置 → 高级与调试 → 本地控制 API 与 AI 接入」点击 **复制 MCP JSON** 即可一键贴入 AI 客户端配置，直接调用状态查询、规则/覆写管理、路由诊断、节点测速切换等 15+ 工具与 `mio://guide/yaml` 教程资源。
-- **双端口清晰分工**：
-  - **Mio 控制 API**（桌面端默认关闭，在「设置 → 高级与调试」一键热启于 `http://127.0.0.1:19198/api`；OpenWrt 默认位于 `http://<路由器IP>:9098/api`）：承接所有持久化修改、路由模拟诊断、单节点解锁探测与 YAML 覆写校验保存。
-  - **Mihomo 外部控制端口**（`http://127.0.0.1:19097`）：仅用于只读实时观测（`/dns/query`、`/rules`、`/proxies`、`/connections`、`/logs`）。
-- **实时动态 Markdown 文档**：任意运行中的控制 API 均提供 `GET /api/ai-guide`（含 `?section=yaml` 仅输出 YAML 覆写编写教程），自动注入当前实时端口、运行模式与全部活跃策略组名称。
-- **仓库静态文档**：完整接口规范、YAML 覆写操作符说明与 `curl` 示例请直接查阅 [docs/AI_GUIDE.md](docs/AI_GUIDE.md) 及面向 Agent 的入口索引 [llms.txt](llms.txt)。
+- **纯 MCP 统一接入（Streamable HTTP / JSON-RPC 2.0）**：
+  - 桌面端在「设置 → 高级与调试 → 本地 MCP 服务与 AI 接入」开启后直接提供 `POST http://127.0.0.1:19198/mcp`（不再暴露旧版桌面 REST `/api/*` 入口）；OpenWrt 端原生提供 `POST http://<路由器IP>:9098/mcp`。
+  - 点击 **复制 MCP JSON** 一键贴入 AI 客户端，即可获得覆盖全部手动操作的 **每端 65 个原生 MCP 工具**（含原生 `save_proxy_group` 指定节点建组、`set_subscription_update_proxy` / `refresh_subscription` 代理组轮询更新订阅、`save_custom_node` 链式代理、`save_rule` 分流规则、`test_route` 路由模拟、`probe_node_exit` 静默解锁探测、`save_global_override` 全局覆写等）与 3 份实时动态 MCP Resources（`mio://guide/full`、`mio://guide/yaml`、`mio://state`）。
+- **实时动态知识与静态手册**：AI 连接后可直接读取 `mio://guide/full` 与 `mio://guide/yaml` 获取当前实时端口、运行模式、活跃策略组与覆写规范；仓库静态参考文档请查阅 [docs/AI_GUIDE.md](docs/AI_GUIDE.md) 及面向 Agent 的精简索引 [llms.txt](llms.txt)。
 
 ---
 
@@ -193,7 +189,7 @@ Mio 原生支持让 Claude Code、Codex、Cursor、Antigravity 等本地 AI 编�
 │   └── src/
 │       ├── lib.rs             # Tauri Commands、双向系统托盘与生命周期管理
 │       ├── sysproxy.rs        # 三端原生系统代理与 TUN 免密/UAC 授权
-│       ├── local_api.rs       # 桌面端可选本地控制 API 与 MCP 入口 (127.0.0.1:19198)
+│       ├── local_api.rs       # 桌面端可选纯 MCP Server (127.0.0.1:19198/mcp)
 │       ├── desktop_updater.rs # 桌面三端安装包校验、Windows 后台静默升级与重启
 │       └── autostart.rs       # 三端开机自启管理（Windows 原生 Win32 注册表 + 启动自修）
 ├── openwrt/                   # OpenWrt 静态 musl Web 服务、UCI/procd/LuCI 集成
@@ -239,7 +235,7 @@ npm run tauri dev
 # 前端类型检查与生产构建
 npm run build
 
-# 全量 Rust 单元测试（含真实 mihomo -t 校验、内核生命周期、加密同步、本地 API 与 OpenWrt 鉴权）
+# 全量 Rust 单元测试（含真实 mihomo -t 校验、内核生命周期、加密同步、纯 MCP 安全防护与 OpenWrt 鉴权）
 cargo test --manifest-path crates/kaze-core/Cargo.toml
 cargo test --manifest-path src-tauri/Cargo.toml
 cargo test --manifest-path openwrt/server/Cargo.toml

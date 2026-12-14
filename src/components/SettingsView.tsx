@@ -205,7 +205,7 @@ export function SettingsView({
         return;
       }
       if (!isOpenWrt && num === (settings.localApiPort ?? 19198)) {
-        onNotifyError("混合代理端口不能与本地控制 API 端口冲突");
+        onNotifyError("混合代理端口不能与本地 MCP 服务端口冲突");
         setMixedPort(String(settings.mixedPort));
         return;
       }
@@ -227,7 +227,7 @@ export function SettingsView({
         return;
       }
       if (!isOpenWrt && num === (settings.localApiPort ?? 19198)) {
-        onNotifyError("外部控制端口不能与本地控制 API 端口冲突");
+        onNotifyError("外部控制端口不能与本地 MCP 服务端口冲突");
         setControllerPort(String(settings.controllerPort));
         return;
       }
@@ -245,7 +245,7 @@ export function SettingsView({
     const current = settings.localApiPort ?? 19198;
     if (Number.isInteger(num) && num >= 1024 && num <= 65535) {
       if (num === settings.mixedPort || num === settings.controllerPort) {
-        onNotifyError("本地控制 API 端口不能与混合代理端口或 Mihomo 控制端口重复");
+        onNotifyError("本地 MCP 服务端口不能与混合代理端口或 Mihomo 控制端口重复");
         setLocalApiPort(String(current));
         return;
       }
@@ -253,7 +253,7 @@ export function SettingsView({
         onUpdateSettings({ ...settings, localApiPort: num });
       }
     } else {
-      onNotifyError("本地控制 API 端口需为 1024 ~ 65535 之间的整数");
+      onNotifyError("本地 MCP 服务端口需为 1024 ~ 65535 之间的整数");
       setLocalApiPort(String(current));
     }
   };
@@ -281,7 +281,7 @@ export function SettingsView({
     try {
       const next = await api.regenerateLocalApiToken();
       onApplySnapshot?.(next);
-      onToast?.("已重新生成本地控制 API Token（旧令牌立即失效）");
+      onToast?.("已重新生成本地 MCP Token（旧令牌立即失效）");
     } catch (err) {
       onNotifyError(String(err));
     } finally {
@@ -336,56 +336,39 @@ export function SettingsView({
   };
 
   const buildAiAccessPrompt = () => {
-    const apiPort = settings.localApiPort ?? 19198;
-    const openwrtOrigin =
-      typeof window !== "undefined" ? window.location.origin : "http://<router-ip>:9098";
-    const apiBase = isOpenWrt ? `${openwrtOrigin}/api` : `http://127.0.0.1:${apiPort}/api`;
+    const mcpUrl = getMcpEndpointUrl();
     const intro = isOpenWrt
-      ? `你正在协助管理 OpenWrt 路由器上运行中的 Mio（Mihomo Meta）代理服务。请严格遵循以下接口与 YAML 规范（仅限在可信的本地 AI 工具中使用）：`
-      : `你正在协助管理本机运行中的 Mio（Mihomo Meta）代理客户端。请严格遵循以下接口与 YAML 规范（含本机控制凭证，仅限在可信的本地 AI 工具中使用）：`;
+      ? `你正在协助管理 OpenWrt 路由器上运行中的 Mio（Mihomo Meta）代理服务。请统一通过下方原生 MCP Server（Streamable HTTP）操作，切勿直接手改 runtime/config.yaml：`
+      : `你正在协助管理本机运行中的 Mio（Mihomo Meta）代理客户端。请统一通过下方原生 MCP Server（Streamable HTTP）操作，切勿直接手改 runtime/config.yaml（含本机控制凭证，仅限可信本地 AI 工具）：`;
     const authBlock = isOpenWrt
-      ? [
-          `- 鉴权方式：若路由器设置了面板密码，先调用 \`POST ${apiBase}/auth/login\`（JSON \`{"password":"<路由器面板密码>"}\`）获取 \`token\`，后续请求携带 \`Authorization: Bearer <token>\`；`,
-          `- 无密码提醒：若未设置密码，调用无请求体的变更接口（如 \`POST /core/restart\`、\`DELETE /connections\`）时请附带 \`-H "X-Mio-Client: 1"\`。`,
-        ].join("\n")
+      ? getRuntimeInfo()?.authRequired
+        ? `- 鉴权头：\`Authorization: Bearer <OpenWrt 面板登录 Token>\`（若尚未登录，可先在路由器面板登录后获取 Token）`
+        : `- 鉴权方式：当前未开启路由器管理密码，直接调用 \`POST ${mcpUrl}\` 即可`
       : `- 鉴权请求头：\`Authorization: Bearer ${localApiToken}\``;
-    const coreBlock = isOpenWrt
-      ? [
-          `2. **Mihomo 原生外部控制端口（仅路由器本机回环可访问）**：\`127.0.0.1:${settings.controllerPort}\``,
-          `- 注意：该端口仅监听在 OpenWrt 路由器本机回环，局域网电脑无法直连（不要在电脑上请求 127.0.0.1:${settings.controllerPort}）；请统一使用上方 Mio 控制 API 管理与排障。`,
-        ].join("\n")
-      : [
-          `2. **Mihomo 原生外部控制端口（仅用于只读实时观测/流式监控）**：\`http://127.0.0.1:${settings.controllerPort}\``,
-          `- 鉴权请求头：\`Authorization: Bearer ${settings.controllerSecret}\``,
-          `- 适用：\`GET /dns/query?name=...&type=A\`、\`GET /rules\`、\`GET /proxies\`、\`GET /connections\`、\`GET /logs\`。`,
-          `- 重要约束：直接修改 Mihomo 端口的变更只存内存，Mio 重载会被覆盖；任何持久化改动一律走 Mio 控制 API，且不要手改 \`runtime/config.yaml\`。`,
-        ].join("\n");
-    const platformRoutes = isOpenWrt
-      ? `- 路由器专属：\`POST /tun\` \`{"enabled":true}\`、\`GET /lan-devices\`（查局域网设备）、\`POST /device-policies\`（设备级最高优先级分流）、\`GET /router-logs\``
-      : `- 桌面专属：\`POST /system-proxy\` \`{"enabled":true}\`、\`POST /tun\` \`{"enabled":true}\`、\`GET /rule-providers/search?q=域名\``;
+    const platformTools = isOpenWrt
+      ? `- 路由器专属：\`toggle_tun\`（透明代理）、\`get_lan_devices\`、\`save_device_policy\`、\`delete_device_policy\`、\`get_router_logs\``
+      : `- 桌面专属：\`toggle_system_proxy\`、\`toggle_tun\`、\`get_system_processes\`、\`query_ruleset_entries\`、\`search_all_rulesets\``;
 
     return [
       intro,
       ``,
-      `## 一、接入地址与双端口分工`,
-      `1. **Mio 控制 API 与原生 MCP（持久化配置与诊断，推荐首选）**：REST \`${apiBase}\` · MCP \`${getMcpEndpointUrl()}\``,
+      `## 一、原生 MCP 接入（覆盖全部手动操作）`,
+      `- MCP 端点（Streamable HTTP / JSON-RPC 2.0）：\`POST ${mcpUrl}\``,
       authBlock,
-      `- 实时完整 Markdown 手册：**优先先调用 \`GET ${apiBase}/ai-guide\`**（加 \`?section=yaml\` 仅拉取 YAML 全局覆写教程），或通过 MCP 读取资源 \`mio://guide/yaml\` / \`mio://guide/full\`。`,
-      coreBlock,
+      `- 动态手册资源：优先读取 \`mio://guide/full\`（完整工具清单）与 \`mio://guide/yaml\`（YAML 全局覆写教程），以及 \`mio://state\`（当前脱敏状态）。`,
       ``,
-      `## 二、Mio 控制 API 核心接口速查`,
-      `- 状态与诊断：\`GET /state\`、\`GET /proxies\`、\`GET /connections\`、\`GET /traffic-stats?days=7\`（\`DELETE /traffic-stats\` 清空）、\`GET /logs\`、\`GET /generated-yaml\`（返回 \`{"yaml":"..."}\`）`,
-      `- 路由模拟：\`POST /diagnostics/route-test\` \`{"target":"chatgpt.com","processName":"","sourceIp":""}\``,
-      `- 节点出口与 AI 解锁检测：\`POST /diagnostics/probe-node\` \`{"nodeName":"节点名"}\``,
-      `- 策略与规则：\`POST /mode\` \`{"mode":"rule"}\`（支持 rule/global/direct）、\`POST /proxies/select\` \`{"group":"组名","proxy":"节点名"}\`、\`POST /rules/save\`、\`POST /custom-nodes\``,
-      platformRoutes,
-      `- YAML 全局覆写：\`GET /override\` → \`POST /override/validate\`（真实 \`mihomo -t\` 预检）→ \`PUT /override\``,
+      `## 二、核心 MCP 工具速查`,
+      `- 核心与运行态：\`get_state\`、\`start_core\` / \`stop_core\` / \`restart_core\` / \`clear_cache\`、\`set_mode\`、\`get_generated_yaml\`、\`update_settings\``,
+      `- 策略分组与测速探测：\`get_proxies\`、\`select_proxy\`、\`test_proxy_delay\` / \`test_group_delay\`、\`save_proxy_group\`（支持 \`selectedNodes\` 指定具体节点）、\`delete_proxy_group\`、\`reorder_proxy_groups\`、\`probe_node_exit\``,
+      `- 订阅与自建/链式节点：\`import_url_subscription\`、\`save_subscription\`、\`get_subscription_yaml\` / \`save_subscription_yaml\`、\`set_subscription_update_proxy\`（指定直连/代理组轮询/单节点更新）、\`toggle_subscription\`、\`activate_single_subscription\`、\`refresh_subscription\` / \`refresh_providers\`、\`parse_node_uris\`、\`save_custom_node\` / \`toggle_custom_node\` / \`delete_custom_node\``,
+      `- 分流规则与诊断：\`save_rule\`、\`toggle_rule\`、\`delete_rule\`、\`apply_builtin_ruleset\`、\`get_rule_providers\` / \`update_rule_provider\`、\`test_route\``,
+      `- 流量、连接与日志：\`get_traffic\`、\`get_traffic_stats\`、\`get_connections\`、\`close_connection\` / \`close_all_connections\`、\`get_logs\``,
+      platformTools,
+      `- 备份与 YAML 覆写：\`export_backup\` / \`inspect_backup\` / \`import_backup\`、\`test_webdav\` / \`push_webdav\` / \`pull_webdav_inspect\`、\`get_global_override\` → \`validate_global_override\` → \`save_global_override\``,
       ``,
-      `## 三、YAML 全局覆写编写规范`,
-      `- 根节点必须为 YAML Mapping（键值对）；嵌套对象（\`dns\`、\`tun\`、\`sniffer\`、\`hosts\`、\`experimental\`）自动与 Mio 默认配置**深度合并**，显式设 \`null\` 可删除键。`,
-      `- 专用列表操作符（合并后自动移除）：\`prepend-rules\`、\`append-rules\`（自动插在末尾 \`MATCH,...\` 之前）、\`prepend-proxies\` / \`append-proxies\`、\`prepend-proxy-groups\` / \`append-proxy-groups\`、\`append-fake-ip-filter\`。`,
-      `- 受保护字段：\`external-controller*\`、\`secret\`、\`__mio_probe_in\`、\`__MioProbe\`、\`__MioRelay_*\` 由 Mio 托管，不可覆写。`,
-      `- 安全流程：修改覆写前必须先 \`GET /override\` 保留已有内容，再 \`POST /override/validate\` 确认 \`valid: true\` 后再 \`PUT /override\`。`,
+      `## 三、关键操作铁律（避免踩坑）`,
+      `- **建策略组与规则一律用原生工具**：需要建专线组或锁定特定节点时，直接调用 \`save_proxy_group\`（传 \`selectedNodes\` 或 \`filter\`）+ \`save_rule\`，**严禁**在 \`save_global_override\` 中硬编码 \`use: [sub-xxxxxxxx]\`（单订阅模式与停用订阅场景下无对应 provider）。`,
+      `- **仅在底层 Mihomo 特性需要时才用 YAML 全局覆写**（如自定义 \`dns\` / \`hosts\` / \`sniffer\` / \`tun.mtu\` / 复合规则），且必须按 \`get_global_override\` → \`validate_global_override\`（真实 \`mihomo -t\` 校验）→ \`save_global_override\` 执行。`,
     ].join("\n");
   };
 
@@ -1382,9 +1365,9 @@ export function SettingsView({
 
           <div className="settings-group">
             <div className="settings-group-head">
-              <h2 className="settings-group-title">本地控制 API / MCP 与 AI 接入</h2>
+              <h2 className="settings-group-title">本地 MCP 服务与 AI 接入</h2>
             </div>
-            <section aria-label="本地控制 API 与 AI 接入" className="card setting-section">
+            <section aria-label="本地 MCP 服务与 AI 接入" className="card setting-section">
               {!isOpenWrt ? (
                 <>
                   <div
@@ -1398,7 +1381,7 @@ export function SettingsView({
                   >
                     <div className="setting-info">
                       <div className="setting-title">
-                        <span>桌面端本地控制 API</span>
+                        <span>桌面端本地 MCP 服务</span>
                         <span
                           className={`badge ${
                             localApiEnabled
@@ -1415,21 +1398,21 @@ export function SettingsView({
                             : "已关闭"}
                         </span>
                         <HelpTip
-                          title="Mio 本地控制 API vs Mihomo 外部控制接口"
-                          summary="开启后 Mio 会在本机启动受 Bearer Token 保护的 HTTP API（与 OpenWrt 共用 /api/* 契约），供 AI Agent 或本机脚本持久化改规则、做路由模拟、测 AI 解锁与校验 YAML 覆写。"
-                          scenario="想让 Claude / Codex / Cursor / Antigravity 等本地 AI 帮你排查分流问题、调整规则或编写 YAML 覆写时开启；不需要时保持关闭零暴露。"
-                          recommend="默认关闭；开启后仅监听 127.0.0.1 并开启 CSRF / DNS Rebinding 防护"
+                          title="Mio 原生 MCP Server（POST /mcp）"
+                          summary="开启后 Mio 会在本机启动受 Bearer Token 保护的纯 MCP Server（Streamable HTTP），完整覆盖策略分组、规则、订阅、自建/链式节点、测速、路由诊断、解锁探测、系统代理/TUN 与 YAML 覆写等全部手动操作。"
+                          scenario="想让 Claude Code / Codex / Cursor / Antigravity 等本地 AI 直接帮你建专线分组、查分流、排障或管理设置时开启；不需要时保持关闭零暴露。"
+                          recommend="默认关闭；开启后仅监听 127.0.0.1 并开启 CSRF / Origin / DNS Rebinding 防护"
                         />
                       </div>
                       <div className="setting-desc">
-                        提供原生 MCP Server（POST /mcp）、REST API（/api/*）与实时 YAML 覆写教程
+                        仅暴露原生 MCP Server（POST /mcp），覆盖全部手动操作，供 AI 工具零胶水直连
                       </div>
                     </div>
                     <button
                       type="button"
                       role="switch"
                       aria-checked={localApiEnabled}
-                      aria-label="开启桌面端本地控制 API"
+                      aria-label="开启桌面端本地 MCP 服务"
                       className="switch"
                       onClick={(e) => {
                         e.stopPropagation();
@@ -1453,11 +1436,11 @@ export function SettingsView({
                       <div className="setting-row">
                         <div className="setting-info">
                           <div className="setting-title">
-                            <span>API 监听端口</span>
+                            <span>MCP 监听端口</span>
                           </div>
                           <div className="setting-desc mono" style={{ fontSize: 12 }}>
-                            REST: http://{localApiAllowLan ? "0.0.0.0" : "127.0.0.1"}:
-                            {settings.localApiPort ?? 19198}/api · MCP: /mcp
+                            POST http://{localApiAllowLan ? "0.0.0.0" : "127.0.0.1"}:
+                            {settings.localApiPort ?? 19198}/mcp
                           </div>
                         </div>
                         <div className="setting-inline-actions">
@@ -1467,8 +1450,8 @@ export function SettingsView({
                               className="btn btn-ghost btn-sm"
                               onClick={() =>
                                 onCopyText(
-                                  `http://127.0.0.1:${settings.localApiPort ?? 19198}/api`,
-                                  "已复制 Mio 本地 API 根地址"
+                                  `http://127.0.0.1:${settings.localApiPort ?? 19198}/mcp`,
+                                  "已复制 Mio 本地 MCP 端点地址"
                                 )
                               }
                             >
@@ -1478,7 +1461,7 @@ export function SettingsView({
                           )}
                           <input
                             type="number"
-                            aria-label="本地控制 API 端口"
+                            aria-label="本地 MCP 监听端口"
                             min={1024}
                             max={65535}
                             className="input mono"
@@ -1519,7 +1502,7 @@ export function SettingsView({
                             <button
                               type="button"
                               className="btn btn-secondary btn-sm"
-                              onClick={() => onCopyText(localApiToken, "已复制本地 API Token")}
+                              onClick={() => onCopyText(localApiToken, "已复制本地 MCP Token")}
                             >
                               <Copy size={13} />
                               <span>复制</span>
@@ -1552,11 +1535,11 @@ export function SettingsView({
                       >
                         <div className="setting-info">
                           <div className="setting-title">
-                            <span>允许局域网设备调用 API</span>
+                            <span>允许局域网设备连接 MCP</span>
                             <HelpTip
-                              title="允许局域网调用 API"
-                              summary="默认仅监听 127.0.0.1（仅本机可访问）。开启后绑定 0.0.0.0，同局域网的其他机器或手机可通过 Bearer Token 调用。"
-                              scenario="仅在可信家庭局域网中需要跨设备脚本/AI 联动时开启；公共 Wi-Fi 下务必关闭。"
+                              title="允许局域网连接 MCP"
+                              summary="默认仅监听 127.0.0.1（仅本机可访问）。开启后绑定 0.0.0.0，同局域网的其他机器可通过 Bearer Token 连接本机 MCP 服务。"
+                              scenario="仅在可信家庭局域网中需要跨设备 AI 联动时开启；公共 Wi-Fi 下务必关闭。"
                               recommend="保持关闭（默认仅本机回环）"
                             />
                           </div>
@@ -1568,7 +1551,7 @@ export function SettingsView({
                           type="button"
                           role="switch"
                           aria-checked={localApiAllowLan}
-                          aria-label="允许局域网设备调用 API"
+                          aria-label="允许局域网设备连接 MCP"
                           className="switch"
                           onClick={(e) => {
                             e.stopPropagation();
@@ -1587,10 +1570,10 @@ export function SettingsView({
                           <div className="setting-title">
                             <Bot size={14} />
                             <span>一键接入 AI 工具</span>
-                            <span className="badge badge-primary">含接口 + YAML 教程</span>
+                            <span className="badge badge-primary">全量 MCP 工具 + 教程</span>
                           </div>
                           <div className="setting-desc">
-                            支持复制原生 MCP 配置 JSON（Streamable HTTP）或完整 AI 接入提示词（含本地 Token、核心接口与 YAML 覆写规范，仅粘贴给可信本地 AI 工具）
+                            支持一键复制原生 MCP 配置 JSON（Streamable HTTP，含本机 Bearer Token）或 AI 协作提示词（仅粘贴给可信本地 AI 工具）
                           </div>
                         </div>
                         <div className="setting-dev-actions">
@@ -1601,7 +1584,7 @@ export function SettingsView({
                               disabled={Boolean(localApiStatus && !localApiStatus.running)}
                               title={
                                 localApiStatus && !localApiStatus.running
-                                  ? "本地控制 API 暂未启动，请先解决端口冲突"
+                                  ? "本地 MCP 服务暂未启动，请先解决端口冲突"
                                   : "复制含本机 Bearer Token 的 MCP 配置 JSON"
                               }
                               onClick={() =>
@@ -1622,7 +1605,7 @@ export function SettingsView({
                               onClick={() =>
                                 onCopyText(
                                   buildAiAccessPrompt(),
-                                  "已复制 AI 接入提示词（含接口、凭证与 YAML 规范）"
+                                  "已复制 MCP AI 接入提示词（含端点、凭证与工具规范）"
                                 )
                               }
                             >
@@ -1636,7 +1619,7 @@ export function SettingsView({
                             onClick={() => void openAiGuideModal()}
                           >
                             <BookOpen size={13} />
-                            <span>查看实时 AI 文档 (MD)</span>
+                            <span>查看实时 MCP 手册 (MD)</span>
                           </button>
                         </div>
                       </div>
@@ -1648,12 +1631,11 @@ export function SettingsView({
                   <div className="setting-info">
                     <div className="setting-title">
                       <Bot size={14} />
-                      <span>OpenWrt 控制 API / 原生 MCP 与 AI 接入</span>
+                      <span>OpenWrt 原生 MCP 服务与 AI 接入</span>
                       <span className="badge badge-success">已就绪</span>
                     </div>
                     <div className="setting-desc mono" style={{ fontSize: 12 }}>
-                      REST: {typeof window !== "undefined" ? `${window.location.origin}/api` : "/api"} ·
-                      MCP: {typeof window !== "undefined" ? `${window.location.origin}/mcp` : "/mcp"}
+                      POST {typeof window !== "undefined" ? `${window.location.origin}/mcp` : "/mcp"}
                     </div>
                   </div>
                   <div className="setting-dev-actions">
@@ -1665,7 +1647,7 @@ export function SettingsView({
                           onCopyText(
                             buildMcpConfigJson(),
                             getRuntimeInfo()?.authRequired
-                              ? "已复制 OpenWrt MCP 配置 JSON（请先通过 POST /api/auth/login 获取 Token 替换 YOUR_OPENWRT_LOGIN_TOKEN）"
+                              ? "已复制 OpenWrt MCP 配置 JSON（请先登录后将 Token 填入 YOUR_OPENWRT_LOGIN_TOKEN）"
                               : "已复制 OpenWrt MCP 配置 JSON（无需密码，可直接粘贴到 Claude Code / Cursor / Antigravity）"
                           )
                         }
@@ -1681,7 +1663,7 @@ export function SettingsView({
                         onClick={() =>
                           onCopyText(
                             buildAiAccessPrompt(),
-                            "已复制 OpenWrt AI 接入提示词（含接口与 YAML 规范）"
+                            "已复制 OpenWrt MCP 接入提示词"
                           )
                         }
                       >
@@ -1695,7 +1677,7 @@ export function SettingsView({
                       onClick={() => void openAiGuideModal()}
                     >
                       <BookOpen size={13} />
-                      <span>查看实时 AI 文档 (MD)</span>
+                      <span>查看实时 MCP 手册 (MD)</span>
                     </button>
                   </div>
                 </div>
@@ -1749,7 +1731,7 @@ export function SettingsView({
                     <HelpTip
                       title="Mihomo 外部控制接口 (External Controller)"
                       summary="Mihomo 内核原生暴露在 127.0.0.1 的 REST/WebSocket 接口，适合第三方面板（MetaCubeXD / Yacd）或 AI 只读观测实时流量、DNS 解析、内核规则与日志流。"
-                      scenario="注意：直接改此端口只影响内核内存态，Mio 下次重载会覆盖；需要持久修改配置请使用上方的 Mio 本地控制 API。"
+                      scenario="注意：直接改此端口只影响内核内存态，Mio 下次重载会覆盖；需要持久修改配置请使用上方的 Mio 原生 MCP 服务。"
                       recommend="默认 19097（仅监听本机回环）"
                     />
                   </div>
@@ -2123,8 +2105,8 @@ export function SettingsView({
 
       <Modal
         open={aiGuideModalOpen}
-        title="Mio AI 接入与 YAML 全局覆写文档"
-        subtitle="由当前运行实例实时生成（对应接口 GET /api/ai-guide，加 ?section=yaml 仅输出 YAML 教程）"
+        title="Mio MCP 操作手册与 YAML 全局覆写文档"
+        subtitle="由当前运行实例实时生成（对应 MCP Resource: mio://guide/full 与 mio://guide/yaml）"
         icon={<BookOpen size={17} />}
         size="wide"
         onClose={() => setAiGuideModalOpen(false)}

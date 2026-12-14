@@ -169,6 +169,9 @@ pub struct Subscription {
     pub updated_at: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub traffic_info: Option<SubscriptionTrafficInfo>,
+    /// Optional proxy group (polls each physical node until success) or single node / "DIRECT" used when fetching/updating this subscription.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub update_proxy: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -313,15 +316,6 @@ pub fn default_proxy_groups() -> Vec<CustomProxyGroup> {
 
 pub fn default_rules() -> Vec<CustomRule> {
     vec![
-        CustomRule {
-            id: "default-cloudonward".to_string(),
-            rule_type: "DOMAIN-SUFFIX".to_string(),
-            payload: "cloudonward.net".to_string(),
-            action: "DIRECT".to_string(),
-            enabled: true,
-            comment: "全局直连，不经任何订阅".to_string(),
-            no_resolve: false,
-        },
         CustomRule {
             id: "builtin-private-domain".to_string(),
             rule_type: "RULE-SET".to_string(),
@@ -854,6 +848,15 @@ pub struct AppConfig {
     pub global_override: GlobalOverrideConfig,
 }
 
+pub fn redact_url_for_mcp(raw: &str) -> String {
+    match url::Url::parse(raw) {
+        Ok(u) if u.host_str().is_some() => {
+            format!("{}://{}/***", u.scheme(), u.host_str().unwrap_or_default())
+        }
+        _ => "********".to_string(),
+    }
+}
+
 impl AppConfig {
     /// Returns a copy safe to expose over external HTTP APIs (masks third-party WebDAV password & API token).
     pub fn redacted_for_external_api(&self) -> Self {
@@ -871,17 +874,21 @@ impl AppConfig {
     /// additionally masking Mihomo `controllerSecret`, private subscription URLs, and raw custom-node URIs.
     pub fn redacted_for_mcp(&self) -> Self {
         let mut cloned = self.redacted_for_external_api();
+        if !cloned.webdav.url.is_empty() {
+            if let Ok(mut parsed) = url::Url::parse(&cloned.webdav.url) {
+                if !parsed.username().is_empty() || parsed.password().is_some() {
+                    let _ = parsed.set_username("");
+                    let _ = parsed.set_password(None);
+                    cloned.webdav.url = parsed.to_string();
+                }
+            }
+        }
         if !cloned.settings.controller_secret.is_empty() {
             cloned.settings.controller_secret = "********".to_string();
         }
         for sub in &mut cloned.subscriptions {
             if sub.kind == "http" && !sub.url.is_empty() {
-                sub.url = match url::Url::parse(&sub.url) {
-                    Ok(u) if u.host_str().is_some() => {
-                        format!("{}://{}/***", u.scheme(), u.host_str().unwrap_or_default())
-                    }
-                    _ => "********".to_string(),
-                };
+                sub.url = redact_url_for_mcp(&sub.url);
             }
         }
         for node in &mut cloned.custom_nodes {

@@ -1,5 +1,5 @@
 import { stripNodeSubPrefix } from "./geoNodes";
-import type { ProxyNodeItem } from "../types";
+import type { ProxiesOverview, ProxyNodeItem } from "../types";
 
 export const META_NODE_TYPES = new Set([
   "selector",
@@ -138,4 +138,148 @@ export function delayBadgeClass(delay?: number | null, alive = true): string {
     default:
       return "badge badge-neutral";
   }
+}
+
+export interface UpdateProxyOption {
+  value: string;
+  label: string;
+}
+
+const IGNORED_UPDATE_GROUPS = new Set(["GLOBAL", "DIRECT", "REJECT", "广告拦截"]);
+
+export function normalizeUpdateProxyValue(raw?: string | null): string {
+  const t = raw?.trim() ?? "";
+  if (!t) return "";
+  return t.toUpperCase() === "DIRECT" ? "DIRECT" : t;
+}
+
+/** Counts unique physical nodes reachable inside a proxy group (direct nodes first, else nested). */
+function countGroupPhysicalNodes(
+  byName: Map<string, ProxiesOverview["groups"][number]>,
+  groupName: string
+): number {
+  const root = byName.get(groupName);
+  if (!root) return 0;
+  const directNodes = new Set<string>();
+  for (const n of root.nodes) {
+    if (!n.name.trim()) continue;
+    if (!byName.has(n.name) && isPhysicalNode(n)) {
+      directNodes.add(n.name);
+    }
+  }
+  if (directNodes.size > 0) return directNodes.size;
+
+  const visited = new Set<string>();
+  const nodes = new Set<string>();
+  const queue = [groupName];
+  while (queue.length > 0) {
+    const cur = queue.shift()!;
+    if (visited.has(cur)) continue;
+    visited.add(cur);
+    const grp = byName.get(cur);
+    if (!grp) continue;
+    for (const n of grp.nodes) {
+      if (!n.name.trim()) continue;
+      if (byName.has(n.name)) {
+        if (!visited.has(n.name)) queue.push(n.name);
+      } else if (isPhysicalNode(n)) {
+        nodes.add(n.name);
+      }
+    }
+  }
+  return nodes.size;
+}
+
+export function isProxyGroupTarget(
+  proxies: ProxiesOverview,
+  target?: string | null
+): boolean {
+  const t = normalizeUpdateProxyValue(target);
+  if (!t || t === "DIRECT" || t.startsWith("__Mio") || IGNORED_UPDATE_GROUPS.has(t)) {
+    return false;
+  }
+  const byName = new Map(proxies.groups.map((g) => [g.name, g]));
+  return byName.has(t) && countGroupPhysicalNodes(byName, t) > 0;
+}
+
+/**
+ * Ensures a saved `updateProxy` value that isn't currently loaded (e.g. core stopped)
+ * remains visible and selectable in the dropdown without silently falling back to Auto.
+ */
+export function withSavedUpdateProxyOption(
+  baseOptions: UpdateProxyOption[],
+  currentValue?: string | null
+): UpdateProxyOption[] {
+  const saved = normalizeUpdateProxyValue(currentValue);
+  if (!saved || baseOptions.some((o) => o.value === saved)) {
+    return baseOptions;
+  }
+  return [
+    ...baseOptions.slice(0, 2),
+    { value: saved, label: `[已配置] ${saved}` },
+    ...baseOptions.slice(2),
+  ];
+}
+
+/**
+ * Builds SelectMenu options for choosing how a subscription should be fetched/updated:
+ * Auto -> DIRECT -> Proxy Groups (sequential node polling) -> Individual Physical Nodes.
+ */
+export function buildSubscriptionUpdateProxyOptions(
+  proxies: ProxiesOverview,
+  currentValue?: string | null
+): UpdateProxyOption[] {
+  const opts: UpdateProxyOption[] = [
+    { value: "", label: "自动（直连优先）" },
+    { value: "DIRECT", label: "仅直连（DIRECT）" },
+  ];
+  const seen = new Set<string>(["", "DIRECT"]);
+  const byName = new Map(proxies.groups.map((g) => [g.name, g]));
+
+  for (const g of proxies.groups) {
+    if (
+      !g.name ||
+      g.name.startsWith("__Mio") ||
+      IGNORED_UPDATE_GROUPS.has(g.name) ||
+      seen.has(g.name)
+    ) {
+      continue;
+    }
+    const count = countGroupPhysicalNodes(byName, g.name);
+    if (count === 0) continue;
+    seen.add(g.name);
+    opts.push({
+      value: g.name,
+      label: `[代理组·轮询] ${g.name} (${count}节点)`,
+    });
+  }
+
+  const nodeMap = new Map<string, ProxyNodeItem>();
+  const rawNodes =
+    proxies.allNodes && proxies.allNodes.length > 0
+      ? proxies.allNodes
+      : proxies.groups.flatMap((g) => g.nodes);
+  for (const n of rawNodes) {
+    if (!n.name.trim() || !isPhysicalNode(n)) continue;
+    if (!nodeMap.has(n.name)) nodeMap.set(n.name, n);
+  }
+  const sortedNodes = Array.from(nodeMap.values()).sort((a, b) => {
+    const da = a.delay && a.delay > 0 ? a.delay : 999999;
+    const db = b.delay && b.delay > 0 ? b.delay : 999999;
+    if (da !== db) return da - db;
+    return a.name.localeCompare(b.name);
+  });
+
+  for (const n of sortedNodes) {
+    if (seen.has(n.name)) continue;
+    seen.add(n.name);
+    const p = splitNodePrefix(n.name);
+    const delayStr = n.delay && n.delay > 0 ? ` · ${n.delay}ms` : "";
+    opts.push({
+      value: n.name,
+      label: `[节点] ${p.source ? `[${p.source}] ` : ""}${p.label}${delayStr}`,
+    });
+  }
+
+  return withSavedUpdateProxyOption(opts, currentValue);
 }

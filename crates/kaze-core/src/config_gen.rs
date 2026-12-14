@@ -1346,6 +1346,14 @@ fn generate_mihomo_yaml_with_mode_and_report(
             let mut header = Mapping::new();
             insert(&mut header, "User-Agent", y_seq(vec![y_str("clash.meta")]));
             insert(&mut p, "header", Value::Mapping(header));
+            if sub
+                .update_proxy
+                .as_deref()
+                .map(|v| v.trim().eq_ignore_ascii_case("DIRECT"))
+                .unwrap_or(false)
+            {
+                insert(&mut p, "proxy", y_str("DIRECT"));
+            }
         }
 
         let prefix = compute_provider_prefix(sub, enabled_subs.len());
@@ -1957,6 +1965,7 @@ mod tests {
             prefix: String::new(),
             updated_at: None,
             traffic_info: None,
+            update_proxy: None,
         });
         cfg.subscriptions.push(Subscription {
             id: "sub-b1".into(),
@@ -1969,11 +1978,26 @@ mod tests {
             prefix: "[备用] ".into(),
             updated_at: None,
             traffic_info: None,
+            update_proxy: None,
         });
 
+        cfg.rules.insert(
+            0,
+            crate::models::CustomRule {
+                id: "rule-custom-direct".into(),
+                rule_type: "DOMAIN-SUFFIX".into(),
+                payload: "custom-direct.example.com".into(),
+                action: "DIRECT".into(),
+                enabled: true,
+                comment: "自定义直连测试".into(),
+                no_resolve: false,
+            },
+        );
+
         let yaml = generate_mihomo_yaml(&cfg, &tmp).unwrap();
-        assert!(yaml.contains("DOMAIN-SUFFIX,cloudonward.net,DIRECT"));
-        assert!(yaml.contains("+.cloudonward.net"));
+        assert!(yaml.contains("DOMAIN-SUFFIX,custom-direct.example.com,DIRECT"));
+        assert!(yaml.contains("+.custom-direct.example.com"));
+        assert!(!yaml.contains("cloudonward.net"));
         assert!(yaml.contains("Proxy 节点选择"));
         assert!(yaml.contains("Auto 自动测速"));
         assert!(yaml.contains("自动容灾"));
@@ -2080,8 +2104,20 @@ rules:
         let cached = tmp.join("providers").join(format!("{}.yaml", sub_id));
         fs::write(&cached, sub_yaml).unwrap();
 
-        // 1. Single-sub mode preserves user custom DIRECT rule (cloudonward.net) while ignoring builtin multi-sub rules
+        // 1. Single-sub mode preserves user custom DIRECT rule while ignoring builtin multi-sub rules
         let mut cfg = AppConfig::default();
+        cfg.rules.insert(
+            0,
+            crate::models::CustomRule {
+                id: "rule-single-direct".into(),
+                rule_type: "DOMAIN-SUFFIX".into(),
+                payload: "custom-direct.example.com".into(),
+                action: "DIRECT".into(),
+                enabled: true,
+                comment: "自定义直连测试".into(),
+                no_resolve: false,
+            },
+        );
         cfg.settings.use_client_rules = false;
         cfg.settings.active_single_sub_id = Some(sub_id.into());
         cfg.subscriptions.push(Subscription {
@@ -2095,11 +2131,12 @@ rules:
             prefix: String::new(),
             updated_at: None,
             traffic_info: None,
+            update_proxy: None,
         });
 
         let single_out = generate_mihomo_yaml(&cfg, &tmp).unwrap();
         let idx_custom = single_out
-            .find("DOMAIN-SUFFIX,cloudonward.net,DIRECT")
+            .find("DOMAIN-SUFFIX,custom-direct.example.com,DIRECT")
             .expect("custom DIRECT rule missing in single-sub mode");
         let idx_match = single_out
             .find("MATCH,Final")
@@ -2266,6 +2303,7 @@ rules:
             prefix: String::new(),
             updated_at: None,
             traffic_info: None,
+            update_proxy: None,
         });
         cfg.proxy_groups = crate::models::default_proxy_groups();
         cfg.device_policies = vec![
@@ -2416,6 +2454,7 @@ rules:
                 prefix: String::new(),
                 updated_at: None,
                 traffic_info: None,
+                update_proxy: None,
             },
             Subscription {
                 id: "sub-exp-b".into(),
@@ -2428,6 +2467,7 @@ rules:
                 prefix: "[备] ".into(),
                 updated_at: None,
                 traffic_info: None,
+                update_proxy: None,
             },
         ];
         cfg.proxy_groups.push(crate::models::CustomProxyGroup {
@@ -2553,6 +2593,7 @@ rules:
             prefix: String::new(),
             updated_at: None,
             traffic_info: None,
+            update_proxy: None,
         });
         cfg.proxy_groups = crate::models::default_proxy_groups();
 

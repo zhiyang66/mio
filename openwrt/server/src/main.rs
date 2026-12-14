@@ -18,7 +18,9 @@ use kaze_core::models::{
     RuleProviderItem, Subscription, SubscriptionInspection, SubscriptionYamlPayload,
     TrafficSnapshot, TunPermissionInfo, WebDavSyncConfig, WebDavSyncResult, WebDavTestResult,
 };
-use kaze_core::mcp::{handle_mcp_request, McpRuntimeInfo};
+use kaze_core::mcp::{
+    handle_mcp_request_with_bridge, BoxFuture, McpHostBridge, McpRuntimeInfo,
+};
 use kaze_core::service::{AppService, ServiceError};
 use kaze_core::traffic_stats::TrafficStatsSnapshot;
 use kaze_core::{config_gen, store, updater};
@@ -480,12 +482,13 @@ async fn toggle_tun(
         }
     }
 
-    let cfg = {
+    let (prev_enabled, cfg) = {
         let mut guard = state.service.config.lock().await;
+        let prev = guard.settings.enable_tun;
         guard.settings.enable_tun = req.enable;
         store::save_config(&guard)
             .map_err(|e| err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
-        guard.clone()
+        (prev, guard.clone())
     };
 
     let (running, _) = state.service.core.is_running().await;
@@ -497,7 +500,7 @@ async fn toggle_tun(
         if let Err(err) = state.service.core.restart(&cfg).await {
             let rollback = {
                 let mut guard = state.service.config.lock().await;
-                guard.settings.enable_tun = !req.enable;
+                guard.settings.enable_tun = prev_enabled;
                 let _ = store::save_config(&guard);
                 guard.clone()
             };
@@ -511,7 +514,7 @@ async fn toggle_tun(
         if let Err(err) = sync_router_transparent(&state.service.core, &cfg).await {
             let rollback = {
                 let mut guard = state.service.config.lock().await;
-                guard.settings.enable_tun = !req.enable;
+                guard.settings.enable_tun = prev_enabled;
                 let _ = store::save_config(&guard);
                 guard.clone()
             };
@@ -580,9 +583,12 @@ async fn update_settings(
 // ---------- Subscriptions (delegated to AppService) ----------
 
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct ImportUrlReq {
     url: String,
     name: Option<String>,
+    #[serde(default)]
+    update_proxy: Option<String>,
 }
 
 async fn import_url_subscription(
@@ -591,7 +597,7 @@ async fn import_url_subscription(
 ) -> ApiResult<AppStateSnapshot> {
     state
         .service
-        .import_url_subscription(&req.url, req.name)
+        .import_url_subscription(&req.url, req.name, req.update_proxy)
         .await
         .map_err(svc_err)?;
     Ok(Json(snapshot(&state).await))
@@ -660,6 +666,8 @@ struct SaveSubYamlReq {
     url: String,
     interval: u64,
     yaml_content: String,
+    #[serde(default)]
+    update_proxy: Option<String>,
 }
 
 async fn save_subscription_yaml(
@@ -667,9 +675,45 @@ async fn save_subscription_yaml(
     AxumPath(id): AxumPath<String>,
     Json(req): Json<SaveSubYamlReq>,
 ) -> ApiResult<AppStateSnapshot> {
+    let next_update_proxy = req.update_proxy.map(|raw| {
+        let trimmed = raw.trim().to_string();
+        if trimmed.is_empty() {
+            None
+        } else {
+            Some(trimmed)
+        }
+    });
     state
         .service
-        .save_subscription_yaml(&id, &req.name, &req.url, req.interval, &req.yaml_content, false)
+        .save_subscription_yaml(
+            &id,
+            &req.name,
+            &req.url,
+            req.interval,
+            &req.yaml_content,
+            next_update_proxy,
+            false,
+        )
+        .await
+        .map_err(svc_err)?;
+    Ok(Json(snapshot(&state).await))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SetSubUpdateProxyReq {
+    #[serde(default)]
+    update_proxy: Option<String>,
+}
+
+async fn set_subscription_update_proxy(
+    State(state): State<ServerState>,
+    AxumPath(id): AxumPath<String>,
+    Json(req): Json<SetSubUpdateProxyReq>,
+) -> ApiResult<AppStateSnapshot> {
+    state
+        .service
+        .set_subscription_update_proxy(&id, req.update_proxy)
         .await
         .map_err(svc_err)?;
     Ok(Json(snapshot(&state).await))
@@ -729,10 +773,18 @@ async fn toggle_subscription(
 async fn refresh_subscription(
     State(state): State<ServerState>,
     AxumPath(id): AxumPath<String>,
+    body: axum::body::Bytes,
 ) -> ApiResult<AppStateSnapshot> {
+    let update_proxy = if body.is_empty() {
+        None
+    } else {
+        serde_json::from_slice::<SetSubUpdateProxyReq>(&body)
+            .ok()
+            .and_then(|r| r.update_proxy)
+    };
     state
         .service
-        .refresh_single_http_subscription(&id)
+        .refresh_single_http_subscription(&id, update_proxy)
         .await
         .map_err(svc_err)?;
     Ok(Json(snapshot(&state).await))
@@ -1328,7 +1380,18 @@ fn is_allowed_openwrt_mcp_host(raw_host: &str) -> bool {
     }
     let host_only = if let Some(rest) = h.strip_prefix('[') {
         match rest.split_once(']') {
-            Some((ip6, _)) => ip6,
+            Some((ip6, after)) => {
+                if after.is_empty()
+                    || after
+                        .strip_prefix(':')
+                        .map(|p| !p.is_empty() && p.chars().all(|c| c.is_ascii_digit()))
+                        .unwrap_or(false)
+                {
+                    ip6
+                } else {
+                    return false;
+                }
+            }
             None => return false,
         }
     } else {
@@ -1376,10 +1439,10 @@ async fn get_ai_guide_api(
     headers: axum::http::HeaderMap,
 ) -> impl IntoResponse {
     let host = sanitize_host_header(&headers).unwrap_or("<router-ip>:9098");
-    let api_base = format!("http://{}/api", host);
+    let mcp_url = format!("http://{}/mcp", host);
     let md = state
         .service
-        .render_ai_guide(api_base, true, q.section.as_deref())
+        .render_ai_guide(mcp_url, true, q.section.as_deref())
         .await;
     (
         [
@@ -1752,6 +1815,10 @@ fn build_router(state: ServerState) -> Router {
         .route("/subscriptions/{id}/yaml", get(get_subscription_yaml))
         .route("/subscriptions/{id}/yaml", put(save_subscription_yaml))
         .route(
+            "/subscriptions/{id}/update-proxy",
+            put(set_subscription_update_proxy),
+        )
+        .route(
             "/subscriptions/{id}/activate",
             post(activate_single_subscription),
         )
@@ -1839,6 +1906,100 @@ fn build_router(state: ServerState) -> Router {
         .with_state(state)
 }
 
+struct OpenWrtMcpBridge {
+    state: ServerState,
+}
+
+fn api_err_to_string(err: (StatusCode, Json<ApiError>)) -> String {
+    if err.1.0.error.trim().is_empty() {
+        format!("HTTP {}", err.0.as_u16())
+    } else {
+        err.1.0.error
+    }
+}
+
+impl McpHostBridge for OpenWrtMcpBridge {
+    fn start_core<'a>(&'a self) -> BoxFuture<'a, Result<(), String>> {
+        Box::pin(async move {
+            start_core(State(self.state.clone()))
+                .await
+                .map(|_| ())
+                .map_err(api_err_to_string)
+        })
+    }
+
+    fn stop_core<'a>(&'a self) -> BoxFuture<'a, Result<(), String>> {
+        Box::pin(async move {
+            stop_core(State(self.state.clone()))
+                .await
+                .map(|_| ())
+                .map_err(api_err_to_string)
+        })
+    }
+
+    fn restart_core<'a>(&'a self) -> BoxFuture<'a, Result<(), String>> {
+        Box::pin(async move {
+            restart_core(State(self.state.clone()))
+                .await
+                .map(|_| ())
+                .map_err(api_err_to_string)
+        })
+    }
+
+    fn clear_cache<'a>(&'a self) -> BoxFuture<'a, Result<(), String>> {
+        Box::pin(async move {
+            clear_cache(State(self.state.clone()))
+                .await
+                .map(|_| ())
+                .map_err(api_err_to_string)
+        })
+    }
+
+    fn toggle_system_proxy<'a>(&'a self, _enabled: bool) -> BoxFuture<'a, Result<(), String>> {
+        Box::pin(async move { Err("OpenWrt 使用透明代理，不支持桌面系统代理".to_string()) })
+    }
+
+    fn toggle_tun<'a>(&'a self, enabled: bool) -> BoxFuture<'a, Result<(), String>> {
+        Box::pin(async move {
+            toggle_tun(State(self.state.clone()), Json(EnableReq { enable: enabled }))
+                .await
+                .map(|_| ())
+                .map_err(api_err_to_string)
+        })
+    }
+
+    fn apply_updated_settings<'a>(
+        &'a self,
+        settings: AppSettings,
+    ) -> BoxFuture<'a, Result<(), String>> {
+        Box::pin(async move {
+            update_settings(State(self.state.clone()), Json(settings))
+                .await
+                .map(|_| ())
+                .map_err(api_err_to_string)
+        })
+    }
+
+    fn get_lan_devices<'a>(&'a self) -> BoxFuture<'a, Result<serde_json::Value, String>> {
+        Box::pin(async move {
+            let Json(list) = get_lan_devices(State(self.state.clone()))
+                .await
+                .map_err(api_err_to_string)?;
+            serde_json::to_value(list).map_err(|e| e.to_string())
+        })
+    }
+
+    fn get_router_logs<'a>(
+        &'a self,
+        scope: Option<String>,
+    ) -> BoxFuture<'a, Result<serde_json::Value, String>> {
+        Box::pin(async move {
+            let Json(diag) = get_router_logs(Query(RouterLogsQuery { scope })).await;
+            serde_json::to_value(diag).map_err(|e| e.to_string())
+        })
+    }
+}
+
 async fn post_mcp_api(
     State(state): State<ServerState>,
     headers: axum::http::HeaderMap,
@@ -1902,11 +2063,14 @@ async fn post_mcp_api(
 
     let runtime = McpRuntimeInfo {
         app_version: env!("CARGO_PKG_VERSION").to_string(),
-        api_base_url: format!("http://{}/api", host),
+        mcp_endpoint_url: format!("http://{}/mcp", host),
         is_openwrt: true,
         tun_permission,
     };
-    match handle_mcp_request(&state.service, &runtime, payload).await {
+    let bridge = OpenWrtMcpBridge {
+        state: state.clone(),
+    };
+    match handle_mcp_request_with_bridge(&state.service, &runtime, &bridge, payload).await {
         Some(resp) => (StatusCode::OK, mcp_headers, Json(resp)).into_response(),
         None => (StatusCode::ACCEPTED, mcp_headers).into_response(),
     }
@@ -2266,8 +2430,36 @@ Fri Dec 11 13:31:33 2026 kern.err kernel: Out of memory: Killed process 9566 (cl
             .unwrap()
             .contains("text/markdown"));
         let guide_md = guide_res.text().await.unwrap();
-        assert!(guide_md.contains("/api/lan-devices"));
+        assert!(guide_md.contains("get_lan_devices"));
+        assert!(guide_md.contains("/mcp"));
         assert!(guide_md.contains("Mio YAML 全局覆写编写教程"));
+
+        // Verify OpenWrt MCP endpoint exposes full router tools & hides desktop-only tools
+        let mcp_res: serde_json::Value = client
+            .post(format!("{}/mcp", base))
+            .header("Authorization", format!("Bearer {}", token))
+            .json(&serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "tools/list",
+                "params": {}
+            }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        let tool_names: Vec<&str> = mcp_res["result"]["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|t| t["name"].as_str())
+            .collect();
+        assert!(tool_names.contains(&"get_lan_devices"));
+        assert!(tool_names.contains(&"save_proxy_group"));
+        assert!(tool_names.contains(&"set_subscription_update_proxy"));
+        assert!(!tool_names.contains(&"toggle_system_proxy"));
 
         let root_res = client.get(format!("{}/", base)).send().await.unwrap();
         assert_eq!(root_res.status(), reqwest::StatusCode::OK);

@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import {
   ArrowRight,
   ChevronDown,
@@ -14,6 +14,7 @@ import {
   Pencil,
   Plus,
   RefreshCw,
+  Route,
   Rss,
   Server,
   ShieldCheck,
@@ -22,14 +23,28 @@ import {
   Zap,
 } from "lucide-react";
 import { formatBytes, formatExpireDetail, maskUrl } from "../lib/format";
-import { splitNodePrefix } from "../lib/proxyNodes";
-import type { CustomNode, Subscription, SubscriptionTrafficInfo } from "../types";
+import {
+  buildSubscriptionUpdateProxyOptions,
+  isProxyGroupTarget,
+  normalizeUpdateProxyValue,
+  splitNodePrefix,
+  withSavedUpdateProxyOption,
+} from "../lib/proxyNodes";
+import type {
+  CustomNode,
+  ProxiesOverview,
+  Subscription,
+  SubscriptionTrafficInfo,
+} from "../types";
 import type { ChainPresetKind } from "./CustomNodeModal";
+import { HelpTip } from "./HelpTip";
+import { SelectMenu } from "./SelectMenu";
 import { SlidingTabs } from "./SlidingTabs";
 
 interface SubscriptionsViewProps {
   subscriptions: Subscription[];
   customNodes?: CustomNode[];
+  proxies: ProxiesOverview;
   providerCounts: Record<string, number>;
   subscriptionInfos?: Record<string, SubscriptionTrafficInfo>;
   useClientRules: boolean;
@@ -38,10 +53,11 @@ interface SubscriptionsViewProps {
   searchQuery: string;
   refreshing: boolean;
   refreshingSubId: string | null;
-  onImportUrl: (url: string) => Promise<boolean>;
+  onImportUrl: (url: string, updateProxy?: string | null) => Promise<boolean>;
   onOpenLocalImport: () => void;
   onRefreshAll: () => void;
   onRefreshOne: (id: string) => void;
+  onSetUpdateProxy: (id: string, updateProxy: string | null) => void;
   onToggleMultiSub: (id: string, enabled: boolean) => void;
   onActivateSingleSub: (id: string) => void;
   onEditYaml: (sub: Subscription) => void;
@@ -59,6 +75,7 @@ const CHAIN_GUIDE_STORAGE_KEY = "mio:chain-guide-collapsed";
 export function SubscriptionsView({
   subscriptions,
   customNodes = [],
+  proxies,
   providerCounts,
   subscriptionInfos = {},
   useClientRules,
@@ -71,6 +88,7 @@ export function SubscriptionsView({
   onOpenLocalImport,
   onRefreshAll,
   onRefreshOne,
+  onSetUpdateProxy,
   onToggleMultiSub,
   onActivateSingleSub,
   onEditYaml,
@@ -84,7 +102,17 @@ export function SubscriptionsView({
 }: SubscriptionsViewProps) {
   const [subTab, setSubTab] = useState<"subs" | "chain">("subs");
   const [urlInput, setUrlInput] = useState("");
+  const [importUpdateProxy, setImportUpdateProxy] = useState("");
   const [importing, setImporting] = useState(false);
+
+  const sharedUpdateProxyOptions = useMemo(
+    () => buildSubscriptionUpdateProxyOptions(proxies),
+    [proxies]
+  );
+  const importUpdateProxyOptions = useMemo(
+    () => withSavedUpdateProxyOption(sharedUpdateProxyOptions, importUpdateProxy),
+    [sharedUpdateProxyOptions, importUpdateProxy]
+  );
   const [guideCollapsed, setGuideCollapsed] = useState<boolean>(() => {
     try {
       return window.localStorage.getItem(CHAIN_GUIDE_STORAGE_KEY) === "1";
@@ -135,7 +163,7 @@ export function SubscriptionsView({
     if (!trimmed) return;
     setImporting(true);
     try {
-      const ok = await onImportUrl(trimmed);
+      const ok = await onImportUrl(trimmed, importUpdateProxy.trim() || null);
       if (ok) setUrlInput("");
     } finally {
       setImporting(false);
@@ -203,8 +231,8 @@ export function SubscriptionsView({
           <section aria-label="导入与更新订阅" className="card sub-import-bar">
         <label
           style={{
-            flex: 1,
-            minWidth: 280,
+            flex: "1 1 240px",
+            minWidth: "min(240px, 100%)",
             position: "relative",
             display: "flex",
             alignItems: "center",
@@ -232,7 +260,18 @@ export function SubscriptionsView({
           />
         </label>
 
-        <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+        <div className="sub-import-proxy" title="指定导入与后续更新此订阅所用的网络通道；若选择代理组，将自动挨个轮询组内节点直到拉取成功">
+          <SelectMenu
+            ariaLabel="导入订阅所用更新通道"
+            value={importUpdateProxy}
+            options={importUpdateProxyOptions}
+            onChange={setImportUpdateProxy}
+            searchable
+            searchPlaceholder="搜索代理组或节点..."
+          />
+        </div>
+
+        <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
           <button
             type="button"
             className="btn btn-primary"
@@ -240,7 +279,13 @@ export function SubscriptionsView({
             onClick={() => void handleImport()}
           >
             <Download size={15} />
-            <span>{importing ? "导入中..." : "导入订阅"}</span>
+            <span>
+              {importing
+                ? isProxyGroupTarget(proxies, importUpdateProxy)
+                  ? "轮询导入中..."
+                  : "导入中..."
+                : "导入订阅"}
+            </span>
           </button>
 
           <button
@@ -561,6 +606,38 @@ export function SubscriptionsView({
                   )}
                 </div>
 
+                {/* Per-subscription Update Proxy Selector (HTTP subs only) */}
+                {sub.kind === "http" && (
+                  <div className="sub-update-proxy-row">
+                    <div className="sub-update-proxy-label">
+                      <Route size={13} style={{ color: "var(--text-sub)", flexShrink: 0 }} />
+                      <span>更新通道</span>
+                      <HelpTip
+                        title="订阅更新通道"
+                        summary="可指定直连、单个节点或代理组用于拉取本订阅。选择代理组时，更新会按「当前活跃 → 低延迟优先」逐个轮询组内节点，直到拉取成功即停。"
+                        note="全程复用隔离探测通道，不会切换或打断你当前的上网线路。"
+                        ariaLabel="更新通道说明"
+                      />
+                      {isProxyGroupTarget(proxies, sub.updateProxy) && (
+                        <span className="badge badge-primary" style={{ fontSize: 10.5, padding: "1px 6px" }}>
+                          组内轮询
+                        </span>
+                      )}
+                    </div>
+                    <div className="sub-update-proxy-select">
+                      <SelectMenu
+                        compact
+                        searchable
+                        searchPlaceholder="搜索代理组或节点..."
+                        ariaLabel={`${sub.name} 更新通道`}
+                        value={normalizeUpdateProxyValue(sub.updateProxy)}
+                        options={withSavedUpdateProxyOption(sharedUpdateProxyOptions, sub.updateProxy)}
+                        onChange={(val) => onSetUpdateProxy(sub.id, val || null)}
+                      />
+                    </div>
+                  </div>
+                )}
+
                 {/* Card Footer Actions */}
                 <footer className="sub-card-foot">
                   <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 6 }}>
@@ -578,7 +655,13 @@ export function SubscriptionsView({
                           }
                           style={{ color: "var(--primary)" }}
                         />
-                        <span>更新</span>
+                        <span>
+                          {refreshingSubId === sub.id
+                            ? isProxyGroupTarget(proxies, sub.updateProxy)
+                              ? "轮询更新中..."
+                              : "更新中..."
+                            : "更新"}
+                        </span>
                       </button>
                     )}
 

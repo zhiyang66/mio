@@ -437,7 +437,10 @@ pub fn apply_backup_to_config(
         env.payload
             .ok_or_else(|| anyhow!("备份文件缺少有效 payload 数据"))?
     };
-    let overwrite = mode.eq_ignore_ascii_case("overwrite");
+    let overwrite = matches!(
+        mode.trim().to_ascii_lowercase().as_str(),
+        "overwrite" | "replace"
+    );
     let mut yamls_to_write: HashMap<String, String> = HashMap::new();
 
     if scopes.subscriptions {

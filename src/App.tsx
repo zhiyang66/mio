@@ -872,19 +872,53 @@ export function App() {
   };
 
   // Subscription actions
-  const handleImportUrl = async (url: string): Promise<boolean> => {
+  const handleImportUrl = async (
+    url: string,
+    updateProxy?: string | null
+  ): Promise<boolean> => {
+    const cleanProxy = updateProxy?.trim()
+      ? updateProxy.trim().toUpperCase() === "DIRECT"
+        ? "DIRECT"
+        : updateProxy.trim()
+      : null;
     try {
-      const next = await api.importUrlSubscription(url);
+      const next = await api.importUrlSubscription(url, undefined, cleanProxy);
       setState(next);
       if (next.core.running) {
-        await api.refreshProviders().catch(() => 0);
+        if (!cleanProxy) {
+          await api.refreshProviders().catch(() => 0);
+        }
         setProxies(await api.getProxies());
       }
-      notify("已导入订阅并重载内核");
+      const proxyLabel = cleanProxy === "DIRECT" ? "仅直连（DIRECT）" : cleanProxy;
+      const suffix = next.core.running ? "并重载内核" : "";
+      notify(
+        proxyLabel
+          ? `已通过「${proxyLabel}」导入订阅${suffix}`
+          : `已导入订阅${suffix}`
+      );
       return true;
     } catch (err) {
       notify(String(err), true);
       return false;
+    }
+  };
+
+  const handleSetSubUpdateProxy = async (
+    id: string,
+    updateProxy: string | null
+  ) => {
+    try {
+      const next = await api.setSubscriptionUpdateProxy(id, updateProxy);
+      setState(next);
+      const label = !updateProxy
+        ? "自动（直连优先）"
+        : updateProxy === "DIRECT"
+          ? "仅直连（DIRECT）"
+          : updateProxy;
+      notify(`已将订阅更新通道设为「${label}」`);
+    } catch (err) {
+      notify(String(err), true);
     }
   };
 
@@ -1394,6 +1428,7 @@ export function App() {
             <SubscriptionsView
               subscriptions={subscriptions}
               customNodes={state.config.customNodes ?? []}
+              proxies={proxies}
               providerCounts={proxies.providers}
               subscriptionInfos={proxies.subscriptionInfos}
               useClientRules={settings.useClientRules}
@@ -1406,6 +1441,7 @@ export function App() {
               onOpenLocalImport={() => setImportLocalOpen(true)}
               onRefreshAll={() => void handleRefreshAllSubs()}
               onRefreshOne={(id) => void handleRefreshOneSub(id)}
+              onSetUpdateProxy={(id, up) => void handleSetSubUpdateProxy(id, up)}
               onToggleMultiSub={(id, en) =>
                 void api
                   .toggleSubscription(id, en)
@@ -1963,6 +1999,7 @@ export function App() {
       <YamlEditorModal
         open={yamlModalOpen}
         payload={yamlPayload}
+        proxies={proxies}
         onClose={() => setYamlModalOpen(false)}
         onSave={async (params) => {
           const next = await api.saveSubscriptionYaml(params);

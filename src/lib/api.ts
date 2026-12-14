@@ -380,12 +380,12 @@ let previewState: AppStateSnapshot = {
     ],
     rules: [
       {
-        id: "rule-cloudonward",
+        id: "rule-internal",
         ruleType: "DOMAIN-SUFFIX",
-        payload: "cloudonward.net",
+        payload: "internal.example.com",
         action: "DIRECT",
         enabled: true,
-        comment: "全局直连，不经任何订阅",
+        comment: "内网服务直连，不经任何订阅",
         noResolve: false,
       },
       {
@@ -626,14 +626,14 @@ let previewConnections: ConnectionsSnapshot = {
   connections: [
     {
       id: "c-1",
-      host: "api.cloudonward.net",
+      host: "api.internal.example.com",
       dstPort: "443",
       network: "TCP",
       connType: "HTTPS",
       process: "Google Chrome",
       processPath: "/opt/google/chrome/chrome",
       rule: "DomainSuffix",
-      rulePayload: "cloudonward.net",
+      rulePayload: "internal.example.com",
       chains: ["DIRECT"],
       upload: 42_100,
       download: 628_400,
@@ -875,7 +875,7 @@ const PREVIEW_RULESET_SAMPLES: Record<string, string[]> = {
 let previewLogs: LogEntry[] = [
   { time: "15:10:01", level: "info", message: "启动 Mihomo 内核 v1.19.34 (amd64)" },
   { time: "15:10:01", level: "info", message: "HTTP/SOCKS5 mixed inbound listening at 127.0.0.1:7897" },
-  { time: "15:10:02", level: "info", message: "Rule match: DOMAIN-SUFFIX cloudonward.net -> DIRECT" },
+  { time: "15:10:02", level: "info", message: "Rule match: DOMAIN-SUFFIX internal.example.com -> DIRECT" },
   { time: "15:10:05", level: "info", message: "Health check ok: Auto 自动测速 -> HK-01 香港专线 (24ms)" },
 ];
 
@@ -970,12 +970,27 @@ export const api = {
     previewState.config.settings = settings;
     return structuredClone(previewState);
   },
-  async importUrlSubscription(url: string, name?: string): Promise<AppStateSnapshot> {
-    if (isTauri()) return invoke("import_url_subscription", { url, name: name ?? null });
+  async importUrlSubscription(
+    url: string,
+    name?: string,
+    updateProxy?: string | null
+  ): Promise<AppStateSnapshot> {
+    const cleanProxy = updateProxy?.trim() ? updateProxy.trim() : null;
+    if (isTauri()) {
+      return invoke("import_url_subscription", {
+        url,
+        name: name ?? null,
+        updateProxy: cleanProxy,
+      });
+    }
     if (isOpenWrt()) {
       return owrtFetch<AppStateSnapshot>("/api/subscriptions/import-url", {
         method: "POST",
-        body: JSON.stringify({ url, name: name ?? null }),
+        body: JSON.stringify({
+          url,
+          name: name ?? null,
+          updateProxy: cleanProxy,
+        }),
       });
     }
     const id = `sub-${Date.now().toString(36)}`;
@@ -989,6 +1004,7 @@ export const api = {
       interval: 86400,
       prefix: "",
       updatedAt: "刚刚",
+      updateProxy: cleanProxy,
     });
     return structuredClone(previewState);
   },
@@ -1045,8 +1061,16 @@ export const api = {
     url: string;
     interval: number;
     yamlContent: string;
+    updateProxy?: string | null;
   }): Promise<AppStateSnapshot> {
-    if (isTauri()) return invoke("save_subscription_yaml", params);
+    if (isTauri()) {
+      return invoke("save_subscription_yaml", {
+        ...params,
+        ...(params.updateProxy !== undefined
+          ? { updateProxy: params.updateProxy ?? "" }
+          : {}),
+      });
+    }
     if (isOpenWrt()) {
       return owrtFetch<AppStateSnapshot>(
         `/api/subscriptions/${encodeURIComponent(params.id)}/yaml`,
@@ -1057,6 +1081,9 @@ export const api = {
             url: params.url,
             interval: params.interval,
             yamlContent: params.yamlContent,
+            ...(params.updateProxy !== undefined
+              ? { updateProxy: params.updateProxy ?? "" }
+              : {}),
           }),
         }
       );
@@ -1064,9 +1091,40 @@ export const api = {
     const target = previewState.config.subscriptions.find((s) => s.id === params.id);
     if (target) {
       target.name = params.name;
-      if (target.kind === "http") target.url = params.url;
+      if (target.kind === "http") {
+        target.url = params.url;
+        if (params.updateProxy !== undefined) {
+          target.updateProxy = params.updateProxy?.trim() || null;
+        }
+      }
       target.interval = params.interval;
       target.updatedAt = "刚刚";
+    }
+    return structuredClone(previewState);
+  },
+  async setSubscriptionUpdateProxy(
+    id: string,
+    updateProxy: string | null
+  ): Promise<AppStateSnapshot> {
+    const cleanProxy = updateProxy?.trim() ? updateProxy.trim() : null;
+    if (isTauri()) {
+      return invoke("set_subscription_update_proxy", {
+        id,
+        updateProxy: cleanProxy,
+      });
+    }
+    if (isOpenWrt()) {
+      return owrtFetch<AppStateSnapshot>(
+        `/api/subscriptions/${encodeURIComponent(id)}/update-proxy`,
+        {
+          method: "PUT",
+          body: JSON.stringify({ updateProxy: cleanProxy }),
+        }
+      );
+    }
+    const target = previewState.config.subscriptions.find((s) => s.id === id);
+    if (target && target.kind === "http") {
+      target.updateProxy = cleanProxy;
     }
     return structuredClone(previewState);
   },
@@ -1130,12 +1188,24 @@ export const api = {
     if (target) target.enabled = enabled;
     return structuredClone(previewState);
   },
-  async refreshSubscription(id: string): Promise<AppStateSnapshot> {
-    if (isTauri()) return invoke("refresh_subscription", { id });
+  async refreshSubscription(
+    id: string,
+    updateProxy?: string | null
+  ): Promise<AppStateSnapshot> {
+    const cleanProxy = updateProxy?.trim() ? updateProxy.trim() : null;
+    if (isTauri()) {
+      return invoke("refresh_subscription", {
+        id,
+        updateProxy: cleanProxy,
+      });
+    }
     if (isOpenWrt()) {
       return owrtFetch<AppStateSnapshot>(
         `/api/subscriptions/${encodeURIComponent(id)}/refresh`,
-        { method: "POST" }
+        {
+          method: "POST",
+          body: JSON.stringify({ updateProxy: cleanProxy }),
+        }
       );
     }
     const target = previewState.config.subscriptions.find((s) => s.id === id);
@@ -2386,26 +2456,24 @@ append-fake-ip-filter:
   - "+.corp.internal"
 \`\`\``;
     if (section === "yaml") return yamlTutorial;
-    return `# Mio AI 操作指南（预览模式）
+    return `# Mio MCP 实时操作手册（预览模式）
 
-> 所有 Mio API 请求均需携带 \`Authorization: Bearer <TOKEN>\`（除 \`/api/health\` 外）。
+> 桌面端对外仅暴露纯 MCP 端点（\`POST /mcp\`），请求需携带 \`Authorization: Bearer <TOKEN>\`。
 
 | 项目 | 当前值 |
 | :--- | :--- |
-| Mio 本地控制 API | \`http://127.0.0.1:${apiPort}/api\` |
-| Mihomo 外部控制接口 | \`http://127.0.0.1:${s.controllerPort}\` |
+| 原生 MCP 端点（Streamable HTTP） | \`POST http://127.0.0.1:${apiPort}/mcp\` |
+| Mihomo 原生控制端口 | \`http://127.0.0.1:${s.controllerPort}\` |
 | 混合代理端口 | \`127.0.0.1:${s.mixedPort}\` |
 
-## 核心接口速查
-| 方法 | 路径 | 用途 |
-| :--- | :--- | :--- |
-| \`GET\` | \`/api/ai-guide\` | 获取实时完整 Markdown 文档（\`?section=yaml\` 仅拉取 YAML 教程） |
-| \`GET\` | \`/api/state\` | 获取配置与内核状态（敏感密码自动脱敏） |
-| \`POST\` | \`/api/diagnostics/route-test\` | 路由分流模拟 |
-| \`POST\` | \`/api/diagnostics/probe-node\` | 单节点出口 IP 与 AI/流媒体解锁检测 |
-| \`POST\` | \`/api/rules/save\` | 新增/编辑置顶规则 |
-| \`POST\` | \`/api/override/validate\` | 真实 \`mihomo -t\` 预检 YAML 全局覆写 |
-| \`PUT\` | \`/api/override\` | 保存全局覆写并热重载 |
+## 全量 MCP 工具分类速查
+| 分类 | 核心工具 |
+| :--- | :--- |
+| 内核与模式 | \`get_state\`、\`start_core\`、\`stop_core\`、\`restart_core\`、\`clear_cache\`、\`set_mode\`、\`toggle_system_proxy\`、\`toggle_tun\`、\`get_generated_yaml\` |
+| 策略分组与测速探测 | \`get_proxies\`、\`select_proxy\`、\`test_proxy_delay\`、\`test_group_delay\`、\`save_proxy_group\`、\`delete_proxy_group\`、\`reorder_proxy_groups\`、\`probe_node_exit\` |
+| 订阅与自建/链式节点 | \`import_url_subscription\`、\`save_subscription\`、\`toggle_subscription\`、\`activate_single_subscription\`、\`refresh_providers\`、\`save_custom_node\` |
+| 分流规则与诊断 | \`save_rule\`、\`toggle_rule\`、\`delete_rule\`、\`query_ruleset_entries\`、\`search_all_rulesets\`、\`test_route\` |
+| 设置、同步与覆写 | \`update_settings\`、\`get_global_override\`、\`validate_global_override\`、\`save_global_override\` |
 
 ---
 

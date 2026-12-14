@@ -57,7 +57,7 @@ interface RuleModalProps {
 }
 
 const RULE_PAYLOAD_PLACEHOLDERS: Record<CustomRule["ruleType"], string> = {
-  "DOMAIN-SUFFIX": "例如：claude.ai 或 cloudonward.net",
+  "DOMAIN-SUFFIX": "例如：claude.ai 或 example.com",
   "DOMAIN-KEYWORD": "例如：openai 或 google",
   DOMAIN: "例如：api.github.com",
   "RULE-SET": "",

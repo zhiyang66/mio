@@ -414,10 +414,11 @@ async fn import_url_subscription(
     state: State<'_, AppState>,
     url: String,
     name: Option<String>,
+    update_proxy: Option<String>,
 ) -> Result<AppStateSnapshot, String> {
     state
         .service
-        .import_url_subscription(&url, name)
+        .import_url_subscription(&url, name, update_proxy)
         .await
         .map_err(|e| e.to_string())?;
     Ok(snapshot(&state).await)
@@ -475,10 +476,41 @@ async fn save_subscription_yaml(
     url: String,
     interval: u64,
     yaml_content: String,
+    update_proxy: Option<String>,
+) -> Result<AppStateSnapshot, String> {
+    let next_update_proxy = update_proxy.map(|raw| {
+        let trimmed = raw.trim().to_string();
+        if trimmed.is_empty() {
+            None
+        } else {
+            Some(trimmed)
+        }
+    });
+    state
+        .service
+        .save_subscription_yaml(
+            &id,
+            &name,
+            &url,
+            interval,
+            &yaml_content,
+            next_update_proxy,
+            true,
+        )
+        .await
+        .map_err(|e| e.to_string())?;
+    Ok(snapshot(&state).await)
+}
+
+#[tauri::command]
+async fn set_subscription_update_proxy(
+    state: State<'_, AppState>,
+    id: String,
+    update_proxy: Option<String>,
 ) -> Result<AppStateSnapshot, String> {
     state
         .service
-        .save_subscription_yaml(&id, &name, &url, interval, &yaml_content, true)
+        .set_subscription_update_proxy(&id, update_proxy)
         .await
         .map_err(|e| e.to_string())?;
     Ok(snapshot(&state).await)
@@ -533,10 +565,11 @@ async fn toggle_subscription(
 async fn refresh_subscription(
     state: State<'_, AppState>,
     id: String,
+    update_proxy: Option<String>,
 ) -> Result<AppStateSnapshot, String> {
     state
         .service
-        .refresh_single_http_subscription(&id)
+        .refresh_single_http_subscription(&id, update_proxy)
         .await
         .map_err(|e| e.to_string())?;
     Ok(snapshot(&state).await)
@@ -1173,10 +1206,10 @@ async fn get_ai_guide(
     section: Option<String>,
 ) -> Result<String, String> {
     let cfg = state.service.config_clone().await;
-    let base = format!("http://127.0.0.1:{}/api", cfg.settings.local_api_port);
+    let mcp_url = format!("http://127.0.0.1:{}/mcp", cfg.settings.local_api_port);
     Ok(state
         .service
-        .render_ai_guide(base, false, section.as_deref())
+        .render_ai_guide(mcp_url, false, section.as_deref())
         .await)
 }
 
@@ -1586,14 +1619,28 @@ pub fn run() {
                         &boot_cfg.settings.bypass_domains,
                     );
                 }
-                if boot_cfg.settings.local_api_enabled {
+                {
                     let st = app_handle_boot.state::<AppState>();
-                    if let Err(e) = st
-                        .local_api
-                        .apply_settings(st.service.clone(), &boot_cfg)
-                        .await
-                    {
-                        core_boot.push_log("error", e).await;
+                    let hook_app = app_handle_boot.clone();
+                    st.local_api
+                        .set_state_changed_hook(Arc::new(move || {
+                            let h = hook_app.clone();
+                            tauri::async_runtime::spawn(async move {
+                                let st = h.state::<AppState>();
+                                let cfg = st.service.config_clone().await;
+                                sync_tray_menu(&st, &cfg).await;
+                                let _ = h.emit("tray-state-updated", ());
+                            });
+                        }))
+                        .await;
+                    if boot_cfg.settings.local_api_enabled {
+                        if let Err(e) = st
+                            .local_api
+                            .apply_settings(st.service.clone(), &boot_cfg)
+                            .await
+                        {
+                            core_boot.push_log("error", e).await;
+                        }
                     }
                 }
                 let _ = app_handle_boot.emit("tray-state-updated", ());
@@ -1658,6 +1705,7 @@ pub fn run() {
             save_uploaded_subscription,
             get_subscription_yaml,
             save_subscription_yaml,
+            set_subscription_update_proxy,
             activate_single_subscription,
             inspect_subscription_config,
             delete_subscription,

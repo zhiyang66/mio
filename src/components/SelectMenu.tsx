@@ -1,6 +1,6 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { Check, ChevronDown } from "lucide-react";
+import { Check, ChevronDown, Search } from "lucide-react";
 
 export interface SelectOption {
   value: string;
@@ -14,10 +14,13 @@ interface SelectMenuProps {
   onChange: (value: string) => void;
   disabled?: boolean;
   compact?: boolean;
+  searchable?: boolean;
+  searchPlaceholder?: string;
 }
 
 interface MenuPosition {
-  top: number;
+  top?: number;
+  bottom?: number;
   left: number;
   width: number;
   maxHeight: number;
@@ -31,31 +34,71 @@ export function SelectMenu({
   onChange,
   disabled = false,
   compact = false,
+  searchable = false,
+  searchPlaceholder = "搜索选项...",
 }: SelectMenuProps) {
   const [open, setOpen] = useState(false);
+  const [query, setQuery] = useState("");
   const [pos, setPos] = useState<MenuPosition | null>(null);
   const triggerRef = useRef<HTMLButtonElement>(null);
   const menuRef = useRef<HTMLDivElement>(null);
+  const searchRef = useRef<HTMLInputElement>(null);
+
+  const showSearch = searchable && options.length > 8;
+  const filteredOptions = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    if (!showSearch || !q) return options;
+    return options.filter(
+      (o) =>
+        o.label.toLowerCase().includes(q) || o.value.toLowerCase().includes(q)
+    );
+  }, [options, query, showSearch]);
+
+  useEffect(() => {
+    if (!open) {
+      setQuery("");
+      return;
+    }
+    if (showSearch) {
+      const timer = window.setTimeout(() => searchRef.current?.focus(), 20);
+      return () => window.clearTimeout(timer);
+    }
+  }, [open, showSearch]);
 
   const updatePosition = useCallback(() => {
     const btn = triggerRef.current;
     if (!btn) return;
     const rect = btn.getBoundingClientRect();
     const gap = 5;
-    const desiredMax = 248;
+    const desiredMax = showSearch ? 320 : 248;
+    const openUpThreshold = showSearch ? 200 : 160;
     const spaceBelow = window.innerHeight - rect.bottom - gap - 12;
     const spaceAbove = rect.top - gap - 12;
-    const openUp = spaceBelow < 160 && spaceAbove > spaceBelow;
-    const maxHeight = Math.max(110, Math.min(desiredMax, openUp ? spaceAbove : spaceBelow));
-
-    setPos({
-      top: openUp ? rect.top - gap : rect.bottom + gap,
-      left: Math.max(8, Math.min(rect.left, window.innerWidth - Math.max(rect.width, 160) - 8)),
-      width: Math.max(rect.width, 140),
+    const openUp = spaceBelow < openUpThreshold && spaceAbove > spaceBelow;
+    const maxHeight = Math.max(120, Math.min(desiredMax, openUp ? spaceAbove : spaceBelow));
+    const minBoxWidth = Math.max(rect.width, showSearch ? 236 : 160);
+    const left = Math.max(8, Math.min(rect.left, window.innerWidth - minBoxWidth - 8));
+    const next: MenuPosition = {
+      top: openUp ? undefined : rect.bottom + gap,
+      bottom: openUp ? window.innerHeight - rect.top + gap : undefined,
+      left,
+      width: Math.max(rect.width, showSearch ? 236 : 140),
       maxHeight,
       openUp,
-    });
-  }, []);
+    };
+
+    setPos((prev) =>
+      prev &&
+      prev.top === next.top &&
+      prev.bottom === next.bottom &&
+      prev.left === next.left &&
+      prev.width === next.width &&
+      prev.maxHeight === next.maxHeight &&
+      prev.openUp === next.openUp
+        ? prev
+        : next
+    );
+  }, [showSearch]);
 
   useLayoutEffect(() => {
     if (!open) return;
@@ -72,23 +115,31 @@ export function SelectMenu({
       setOpen(false);
     };
     const onKey = (e: KeyboardEvent) => {
+      if (e.isComposing || e.keyCode === 229) return;
       if (e.key === "Escape") {
         e.preventDefault();
         e.stopPropagation();
         setOpen(false);
+        triggerRef.current?.focus();
       }
     };
-    const onReflow = () => updatePosition();
+    const onScroll = (e: Event) => {
+      if (menuRef.current && e.target instanceof Node && menuRef.current.contains(e.target)) {
+        return;
+      }
+      updatePosition();
+    };
+    const onResize = () => updatePosition();
 
     document.addEventListener("mousedown", onDocDown, true);
     document.addEventListener("keydown", onKey, true);
-    window.addEventListener("resize", onReflow);
-    window.addEventListener("scroll", onReflow, true);
+    window.addEventListener("resize", onResize);
+    window.addEventListener("scroll", onScroll, true);
     return () => {
       document.removeEventListener("mousedown", onDocDown, true);
       document.removeEventListener("keydown", onKey, true);
-      window.removeEventListener("resize", onReflow);
-      window.removeEventListener("scroll", onReflow, true);
+      window.removeEventListener("resize", onResize);
+      window.removeEventListener("scroll", onScroll, true);
     };
   }, [open, updatePosition]);
 
@@ -104,33 +155,56 @@ export function SelectMenu({
             style={{
               position: "fixed",
               top: pos.top,
+              bottom: pos.bottom,
               left: pos.left,
               minWidth: Math.min(pos.width, window.innerWidth - pos.left - 8),
-              maxWidth: Math.min(360, window.innerWidth - pos.left - 8),
+              maxWidth: Math.min(380, window.innerWidth - pos.left - 8),
               maxHeight: pos.maxHeight,
-              transform: pos.openUp ? "translateY(-100%)" : undefined,
               zIndex: 9999,
             }}
           >
-            {options.map((opt) => {
-              const active = opt.value === value;
-              return (
-                <button
-                  key={opt.value}
-                  type="button"
-                  role="option"
-                  aria-selected={active}
-                  className={`dropdown-item ${active ? "active" : ""}`}
-                  onClick={() => {
-                    onChange(opt.value);
-                    setOpen(false);
-                  }}
-                >
-                  <span className="dropdown-item-text">{opt.label}</span>
-                  {active && <Check size={14} style={{ flexShrink: 0 }} />}
-                </button>
-              );
-            })}
+            {showSearch && (
+              <div className="dropdown-search-wrap">
+                <Search size={13} className="dropdown-search-icon" />
+                <input
+                  ref={searchRef}
+                  type="text"
+                  className="dropdown-search-input"
+                  aria-label={searchPlaceholder}
+                  value={query}
+                  placeholder={searchPlaceholder}
+                  onChange={(e) => setQuery(e.target.value)}
+                  onKeyDown={(e) => e.stopPropagation()}
+                />
+              </div>
+            )}
+            <div className="dropdown-items-scroll">
+              {filteredOptions.length === 0 ? (
+                <div className="dropdown-empty">无匹配选项</div>
+              ) : (
+                filteredOptions.map((opt) => {
+                  const active = opt.value === value;
+                  return (
+                    <button
+                      key={opt.value}
+                      type="button"
+                      role="option"
+                      aria-selected={active}
+                      className={`dropdown-item ${active ? "active" : ""}`}
+                      onClick={() => {
+                        onChange(opt.value);
+                        setOpen(false);
+                      }}
+                    >
+                      <span className="dropdown-item-text" title={opt.label}>
+                        {opt.label}
+                      </span>
+                      {active && <Check size={14} style={{ flexShrink: 0 }} />}
+                    </button>
+                  );
+                })
+              )}
+            </div>
           </div>,
           document.body
         )

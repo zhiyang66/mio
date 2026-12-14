@@ -439,7 +439,200 @@ pub fn apply_global_override(root: &mut Mapping, raw_yaml: &str) -> Result<Overr
         }
     }
 
+    reconcile_override_group_providers(root, &mut report.warnings);
+
     Ok(report)
+}
+
+/// Reconciles `proxy-groups[].use` references after applying global overrides so that
+/// disabling/deleting subscriptions or switching to single-subscription exclusive mode
+/// (where nodes live in top-level `proxies:` instead of `proxy-providers:`) never causes
+/// Mihomo reload/startup failures (`'sub-xxxx' not found`).
+fn reconcile_override_group_providers(root: &mut Mapping, warnings: &mut Vec<String>) {
+    let live_providers: HashSet<String> = root
+        .get(&y_str("proxy-providers"))
+        .and_then(|v| v.as_mapping())
+        .map(|m| {
+            m.keys()
+                .filter_map(|k| k.as_str().map(|s| s.to_string()))
+                .collect()
+        })
+        .unwrap_or_default();
+
+    let top_proxies = collect_top_level_proxy_names(root);
+
+    let Some(Value::Sequence(groups)) = root.get_mut(&y_str("proxy-groups")) else {
+        return;
+    };
+
+    for g in groups.iter_mut() {
+        let Some(gm) = g.as_mapping_mut() else {
+            continue;
+        };
+        let Some(Value::Sequence(use_seq)) = gm.get(&y_str("use")).cloned() else {
+            continue;
+        };
+
+        let mut valid_uses: Vec<Value> = Vec::new();
+        let mut missing_uses: Vec<String> = Vec::new();
+        for item in &use_seq {
+            match item.as_str() {
+                Some(name) if live_providers.contains(name) => valid_uses.push(item.clone()),
+                Some(name) => missing_uses.push(name.to_string()),
+                None => valid_uses.push(item.clone()),
+            }
+        }
+
+        if missing_uses.is_empty() {
+            continue;
+        }
+
+        let gname = gm
+            .get(&y_str("name"))
+            .and_then(|v| v.as_str())
+            .unwrap_or("未命名策略组")
+            .to_string();
+
+        if !valid_uses.is_empty() {
+            gm.insert(y_str("use"), Value::Sequence(valid_uses));
+            warnings.push(format!(
+                "策略组「{}」引用的订阅源 [{}] 当前未启用或不存在，已自动忽略并保留其余有效订阅源",
+                gname,
+                missing_uses.join(", ")
+            ));
+            continue;
+        }
+
+        // All referenced providers are absent (e.g. single-sub exclusive mode or all subs disabled)
+        gm.remove(&y_str("use"));
+
+        let existing_proxies: Vec<Value> = gm
+            .get(&y_str("proxies"))
+            .and_then(|v| v.as_sequence())
+            .cloned()
+            .unwrap_or_default();
+
+        let has_include_all = gm
+            .get(&y_str("include-all"))
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false)
+            || gm
+                .get(&y_str("include-all-proxies"))
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false)
+            || gm
+                .get(&y_str("include-all-providers"))
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+
+        if !top_proxies.is_empty() {
+            let filter_raw = gm
+                .get(&y_str("filter"))
+                .and_then(|v| v.as_str())
+                .map(|s| s.trim())
+                .filter(|s| !s.is_empty());
+            let filter_parsed = match filter_raw {
+                Some(pat) => match regex::Regex::new(pat) {
+                    Ok(re) => Ok(Some(re)),
+                    Err(e) => {
+                        warnings.push(format!(
+                            "策略组「{}」的 filter 正则无效（{}），跳过顶层节点匹配",
+                            gname, e
+                        ));
+                        Err(())
+                    }
+                },
+                None => Ok(None),
+            };
+            let exclude_raw = gm
+                .get(&y_str("exclude-filter"))
+                .and_then(|v| v.as_str())
+                .map(|s| s.trim())
+                .filter(|s| !s.is_empty());
+            let exclude_re = match exclude_raw {
+                Some(pat) => match regex::Regex::new(pat) {
+                    Ok(re) => Some(re),
+                    Err(e) => {
+                        warnings.push(format!(
+                            "策略组「{}」的 exclude-filter 正则无效（{}），已忽略排除条件",
+                            gname, e
+                        ));
+                        None
+                    }
+                },
+                None => None,
+            };
+
+            let matched: Vec<Value> = match filter_parsed {
+                Ok(filter_re) => top_proxies
+                    .iter()
+                    .filter(|name| {
+                        filter_re
+                            .as_ref()
+                            .map(|re| re.is_match(name))
+                            .unwrap_or(true)
+                            && !exclude_re
+                                .as_ref()
+                                .map(|re| re.is_match(name))
+                                .unwrap_or(false)
+                    })
+                    .map(|name| y_str(name))
+                    .collect(),
+                Err(()) => Vec::new(),
+            };
+
+            if !matched.is_empty() {
+                let count = matched.len();
+                let mut merged = existing_proxies.clone();
+                let mut seen_names: HashSet<String> = merged
+                    .iter()
+                    .filter_map(|v| v.as_str().map(|s| s.to_string()))
+                    .collect();
+                for m in matched {
+                    if let Some(s) = m.as_str() {
+                        if seen_names.insert(s.to_string()) {
+                            merged.push(m);
+                        }
+                    }
+                }
+                gm.insert(y_str("proxies"), Value::Sequence(merged));
+                if !has_include_all {
+                    gm.remove(&y_str("filter"));
+                    gm.remove(&y_str("exclude-filter"));
+                }
+                warnings.push(format!(
+                    "兼容模式：策略组「{}」引用的订阅源 [{}] 当前未加载，已按筛选条件自动匹配到 {} 个顶层节点",
+                    gname,
+                    missing_uses.join(", "),
+                    count
+                ));
+                continue;
+            }
+        }
+
+        if existing_proxies.is_empty() {
+            gm.insert(y_str("proxies"), Value::Sequence(vec![y_str("DIRECT")]));
+            if !has_include_all {
+                gm.remove(&y_str("filter"));
+                gm.remove(&y_str("exclude-filter"));
+            }
+            warnings.push(format!(
+                "策略组「{}」引用的订阅源 [{}] 均未启用且无匹配节点，已自动兜底为 DIRECT 防止内核启动失败",
+                gname,
+                missing_uses.join(", ")
+            ));
+        } else {
+            if !has_include_all {
+                gm.remove(&y_str("filter"));
+                gm.remove(&y_str("exclude-filter"));
+            }
+            warnings.push(format!(
+                "策略组「{}」引用的订阅源 [{}] 当前未启用，已自动移除无效 use 引用并保留现有 proxies",
+                gname,
+                missing_uses.join(", ")
+            ));
+        }
+    }
 }
 
 /// Collects names of top-level `proxies` entries in a Mihomo YAML mapping.
@@ -864,6 +1057,85 @@ prepend-proxy-groups:
             );
         }
 
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[tokio::test]
+    async fn reconciles_dangling_override_provider_uses_across_modes() {
+        let override_yaml = r#"
+append-proxy-groups:
+  - name: "订阅更新专线"
+    type: fallback
+    use:
+      - sub-14383b85
+      - sub-f3b47a3c
+    filter: "(新加坡03$|台湾高级 IEPL 专线 1$)"
+    url: https://www.gstatic.com/generate_204
+    interval: 300
+prepend-rules:
+  - DOMAIN,api.example.com,订阅更新专线
+"#;
+
+        // Case 1: Only sub-f3b47a3c is live -> strips missing sub-14383b85 and keeps sub-f3b47a3c
+        let mut root_partial = base_root();
+        let mut provs = Mapping::new();
+        provs.insert(y_str("sub-f3b47a3c"), Value::Mapping(Mapping::new()));
+        root_partial.insert(y_str("proxy-providers"), Value::Mapping(provs));
+        let rep1 = apply_global_override(&mut root_partial, override_yaml).unwrap();
+        assert!(!rep1.warnings.is_empty());
+        let g1 = root_partial
+            .get(&y_str("proxy-groups"))
+            .unwrap()
+            .as_sequence()
+            .unwrap()[0]
+            .as_mapping()
+            .unwrap();
+        let u1: Vec<&str> = g1
+            .get(&y_str("use"))
+            .unwrap()
+            .as_sequence()
+            .unwrap()
+            .iter()
+            .filter_map(|v| v.as_str())
+            .collect();
+        assert_eq!(u1, vec!["sub-f3b47a3c"]);
+
+        // Case 2: Single-sub mode (no proxy-providers, top-level proxies present) -> matches filter into proxies
+        let mut root_single = base_root();
+        root_single.insert(
+            y_str("proxies"),
+            Value::Sequence(vec![
+                serde_yaml::from_str("name: 🇸🇬 新加坡03\ntype: ss\nserver: 1.1.1.1\nport: 443").unwrap(),
+                serde_yaml::from_str("name: 🇭🇰 香港01\ntype: ss\nserver: 1.1.1.2\nport: 443").unwrap(),
+            ]),
+        );
+        let rep2 = apply_global_override(&mut root_single, override_yaml).unwrap();
+        assert!(!rep2.warnings.is_empty());
+        let g2 = root_single
+            .get(&y_str("proxy-groups"))
+            .unwrap()
+            .as_sequence()
+            .unwrap()[0]
+            .as_mapping()
+            .unwrap();
+        assert!(g2.get(&y_str("use")).is_none());
+        let p2: Vec<&str> = g2
+            .get(&y_str("proxies"))
+            .unwrap()
+            .as_sequence()
+            .unwrap()
+            .iter()
+            .filter_map(|v| v.as_str())
+            .collect();
+        assert_eq!(p2, vec!["🇸🇬 新加坡03"]);
+
+        // Case 3: No subscriptions enabled -> falls back to DIRECT and passes real `mihomo -t`
+        let tmp = std::env::temp_dir().join(format!("kaze-ov-reconcile-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&tmp).unwrap();
+        let cfg = AppConfig::default();
+        let res = validate_override_with_core_in_dir(&cfg, override_yaml, true, &tmp).await;
+        assert!(res.valid, "expected fallback to pass mihomo -t: {:?}", res);
+        assert!(!res.warnings.is_empty());
         let _ = std::fs::remove_dir_all(&tmp);
     }
 }

@@ -2,7 +2,11 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { Code2, FileCheck2 } from "lucide-react";
 import { Modal } from "./Modal";
 import { SelectMenu } from "./SelectMenu";
-import type { SubscriptionYamlPayload } from "../types";
+import {
+  buildSubscriptionUpdateProxyOptions,
+  normalizeUpdateProxyValue,
+} from "../lib/proxyNodes";
+import type { ProxiesOverview, SubscriptionYamlPayload } from "../types";
 
 const INTERVAL_OPTIONS = [
   { value: "43200", label: "每 12 小时" },
@@ -13,6 +17,7 @@ const INTERVAL_OPTIONS = [
 interface YamlEditorModalProps {
   open: boolean;
   payload: SubscriptionYamlPayload | null;
+  proxies: ProxiesOverview;
   onClose: () => void;
   onSave: (params: {
     id: string;
@@ -20,18 +25,21 @@ interface YamlEditorModalProps {
     url: string;
     interval: number;
     yamlContent: string;
+    updateProxy?: string;
   }) => Promise<void>;
 }
 
 export function YamlEditorModal({
   open,
   payload,
+  proxies,
   onClose,
   onSave,
 }: YamlEditorModalProps) {
   const [name, setName] = useState("");
   const [url, setUrl] = useState("");
   const [interval, setInterval] = useState("86400");
+  const [updateProxy, setUpdateProxy] = useState("");
   const [content, setContent] = useState("");
   const [lintMsg, setLintMsg] = useState<string>("YAML 语法校验通过");
   const [lintOk, setLintOk] = useState(true);
@@ -44,12 +52,18 @@ export function YamlEditorModal({
       setName(payload.subscription.name);
       setUrl(payload.subscription.url);
       setInterval(String(payload.subscription.interval ?? 86400));
+      setUpdateProxy(normalizeUpdateProxyValue(payload.subscription.updateProxy));
       setContent(payload.content);
       setLintOk(true);
       setLintMsg("YAML 语法校验通过");
       setError(null);
     }
   }, [open, payload]);
+
+  const updateProxyOptions = useMemo(
+    () => buildSubscriptionUpdateProxyOptions(proxies, updateProxy),
+    [proxies, updateProxy]
+  );
 
   const intervalOptions = useMemo(() => {
     if (INTERVAL_OPTIONS.some((o) => o.value === interval)) {
@@ -92,6 +106,7 @@ export function YamlEditorModal({
         url,
         interval: Number(interval),
         yamlContent: content,
+        updateProxy: payload.subscription.kind === "http" ? updateProxy : undefined,
       });
       onClose();
     } catch (err) {
@@ -186,6 +201,22 @@ export function YamlEditorModal({
             />
           </div>
         </div>
+
+        {payload?.subscription.kind === "http" && (
+          <div className="field">
+            <label className="field-label">
+              更新通道（选择代理组将在更新时逐节点轮询，直到拉取成功即停）
+            </label>
+            <SelectMenu
+              ariaLabel="订阅更新通道"
+              value={updateProxy}
+              options={updateProxyOptions}
+              onChange={setUpdateProxy}
+              searchable
+              searchPlaceholder="搜索代理组或节点..."
+            />
+          </div>
+        )}
 
         {/* YAML Editor with line numbers */}
         <div className="yaml-editor-shell">

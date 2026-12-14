@@ -1067,6 +1067,7 @@ mod tests {
             prefix: String::new(),
             updated_at: None,
             traffic_info: None,
+            update_proxy: None,
         });
         cfg.device_policies.push(DevicePolicy {
             id: "dp-1".to_string(),

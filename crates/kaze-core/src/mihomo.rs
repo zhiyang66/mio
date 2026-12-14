@@ -2528,6 +2528,7 @@ mod tests {
             prefix: String::new(),
             updated_at: None,
             traffic_info: None,
+            update_proxy: None,
         });
 
         let yaml = config_gen::generate_mihomo_yaml(&cfg, &tmp).unwrap();

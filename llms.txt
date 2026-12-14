@@ -2,26 +2,33 @@
 
 > Mio is a cross-platform proxy client (Linux / macOS / Windows desktop via Tauri v2 + OpenWrt headless Web UI & LuCI app) powered by Mihomo Meta and shared Rust core (`crates/kaze-core`).
 
-## Primary AI Reference
-- [Complete AI Operation Guide & YAML Override Spec](docs/AI_GUIDE.md): Dual-port contract, full REST API reference, Mihomo external controller usage, curl recipes, and YAML global override rules.
-- Native MCP Server (Streamable HTTP / JSON-RPC 2.0):
-  - `POST /mcp` on Desktop (`http://127.0.0.1:19198/mcp`, Bearer auth) and OpenWrt (`http://<router>:9098/mcp`) — exposes 15+ control/diagnostic tools plus `mio://guide/yaml`, `mio://guide/full`, and `mio://state` resources.
-- Live runtime Markdown endpoint (on any running Mio Desktop Local API or OpenWrt server):
-  - `GET /api/ai-guide` — dynamic Markdown manual injected with live ports, mode, and active proxy group names (`Authorization: Bearer <token>`).
-  - `GET /api/ai-guide?section=yaml` — focused live YAML Global Override tutorial Markdown.
+## Primary AI Integration: Native MCP Server Only
+- [Complete Mio MCP Operation Guide & YAML Override Spec](docs/AI_GUIDE.md)
+- **Native MCP Server (Streamable HTTP / JSON-RPC 2.0)**:
+  - **Desktop**: `POST http://127.0.0.1:19198/mcp` (opt-in in Settings, mandatory `Authorization: Bearer <localApiToken>`, CSRF/Origin/loopback-Host DNS-Rebinding guards; legacy Desktop `/api/*` REST endpoints have been removed).
+  - **OpenWrt**: `POST http://<router>:9098/mcp` (optional Bearer token if router password is set; blocks browser `Origin` and non-LAN/public `Host` headers).
+- **MCP Resources**:
+  - `mio://guide/full` — Live dynamic Markdown manual injected with active ports, mode, proxy groups, and full tool catalog.
+  - `mio://guide/yaml` — Live YAML Global Override tutorial (always read before editing overrides).
+  - `mio://state` — Redacted live `AppStateSnapshot` JSON.
+- **Full-Coverage MCP Tools (65 tools per platform covering every manual UI action)**:
+  - Core & mode: `get_state`, `start_core`, `stop_core`, `restart_core`, `clear_cache`, `set_mode`, `toggle_tun`, `toggle_system_proxy` (Desktop), `get_generated_yaml`
+  - Proxies & groups: `get_proxies`, `select_proxy`, `test_proxy_delay`, `test_group_delay`, `save_proxy_group` (supports `selectedNodes` & `filter`), `delete_proxy_group`, `reorder_proxy_groups`, `reorder_single_sub_groups`, `probe_node_exit`
+  - Subscriptions & custom/chained nodes: `import_url_subscription`, `save_subscription`, `save_uploaded_subscription`, `get_subscription_yaml`, `save_subscription_yaml`, `set_subscription_update_proxy`, `inspect_subscription_config`, `toggle_subscription`, `activate_single_subscription`, `delete_subscription`, `refresh_subscription`, `refresh_providers`, `parse_node_uris`, `save_custom_node`, `toggle_custom_node`, `delete_custom_node`
+  - Rules, rule-sets & diagnostics: `save_rule`, `toggle_rule`, `delete_rule`, `apply_builtin_ruleset`, `get_rule_providers`, `update_rule_provider`, `query_ruleset_entries` (Desktop), `search_all_rulesets` (Desktop), `test_route`
+  - Traffic, connections, processes & logs: `get_traffic`, `get_traffic_stats`, `clear_traffic_stats`, `get_connections`, `close_connection`, `close_all_connections`, `get_system_processes` (Desktop), `get_logs`, `clear_logs`, `get_router_logs` (OpenWrt)
+  - OpenWrt LAN devices: `get_lan_devices`, `save_device_policy`, `delete_device_policy`
+  - Settings, updates, backup/WebDAV & overrides: `update_settings`, `check_app_update`, `check_core_update`, `export_backup`, `inspect_backup`, `import_backup`, `test_webdav`, `push_webdav`, `pull_webdav_inspect`, `get_yaml_override_guide`, `get_global_override`, `validate_global_override`, `save_global_override`
 
-## Dual-Port Architecture (Critical Rule for Agents)
-- **Mio Control API** (`http://127.0.0.1:19198/api/*` opt-in on Desktop; `http://<router>:9098/api/*` on OpenWrt):
-  - Use for ALL persistent configuration edits (subscriptions, manual rules, proxy groups, chained `dialer-proxy` nodes, YAML global override, mode/system-proxy/TUN switches) and high-level diagnostics (`POST /api/diagnostics/route-test`, `POST /api/diagnostics/probe-node`).
-- **Mihomo External Controller** (`http://127.0.0.1:19097/*`, `Authorization: Bearer <controllerSecret>`):
-  - Use ONLY for read-only live core inspection (`/dns/query`, `/rules`, `/proxies`, `/connections`, `/logs`, `/traffic`). Direct core mutations are ephemeral and overwritten on Mio reload.
-- **Never edit `runtime/config.yaml` directly**: always apply custom Mihomo YAML tweaks through Global YAML Override (`GET /api/override` → `POST /api/override/validate` with real `mihomo -t` → `PUT /api/override`).
+## Critical Rules for AI Agents
+- **Always prefer native MCP tools** (`save_proxy_group` with `selectedNodes`, `save_rule`, `save_custom_node`, `update_settings`) instead of stuffing proxy groups or rules into `save_global_override`.
+- **Never hardcode `use: [sub-xxxxxxxx]` in `save_global_override`**: single-subscription mode uses top-level `proxies:` instead of `proxy-providers:`, and disabling a subscription omits that provider ID.
+- **Never edit `runtime/config.yaml` directly**: always persist changes via Mio MCP tools, and validate overrides via `validate_global_override` (real `mihomo -t`) before `save_global_override`.
 
 ## Key Codebase Modules
-- `crates/kaze-core/src/override_yaml.rs`: Global YAML Override deep-merge engine (`prepend-*`, `append-*`, `append-fake-ip-filter`, protected keys, real `mihomo -t` validation).
-- `crates/kaze-core/src/mcp.rs`: Native cross-platform Streamable HTTP / JSON-RPC 2.0 MCP server (`POST /mcp`).
-- `crates/kaze-core/src/traffic_stats.rs`: Lightweight 30-day historical traffic stats persistence & Top process/device/node aggregation.
-- `crates/kaze-core/src/ai_guide.rs`: Dynamic live Markdown documentation generator for `GET /api/ai-guide`.
-- `crates/kaze-core/src/service.rs`: Platform-neutral `AppService` shared by Desktop and OpenWrt.
-- `src-tauri/src/local_api.rs`: Opt-in Desktop Local Control API server (Bearer auth, CSRF & DNS-rebinding guards, secret redaction).
-- `openwrt/server/src/main.rs`: OpenWrt Axum Web UI & REST API server.
+- `crates/kaze-core/src/mcp.rs`: Native cross-platform Streamable HTTP / JSON-RPC 2.0 MCP server (`POST /mcp`) + `McpHostBridge` platform trait.
+- `crates/kaze-core/src/override_yaml.rs`: Global YAML Override deep-merge engine + dangling `use:` provider auto-reconciliation + real `mihomo -t` validation.
+- `crates/kaze-core/src/service.rs`: Platform-neutral `AppService` shared by Desktop and OpenWrt with atomic reload rollback.
+- `crates/kaze-core/src/ai_guide.rs`: Dynamic live Markdown documentation generator for `mio://guide/full` and `mio://guide/yaml`.
+- `src-tauri/src/local_api.rs`: Opt-in Desktop pure-MCP HTTP server (`POST /mcp` only, Bearer auth, CSRF/Origin/DNS-Rebinding guards, `DesktopMcpBridge`).
+- `openwrt/server/src/main.rs`: OpenWrt Axum Web UI server + `POST /mcp` (`OpenWrtMcpBridge`).

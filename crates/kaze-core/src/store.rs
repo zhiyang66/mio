@@ -88,12 +88,12 @@ pub fn migrate_config_in_place(cfg: &mut AppConfig) -> bool {
         let custom_rules: Vec<_> = cfg
             .rules
             .iter()
-            .filter(|r| !r.id.starts_with("builtin-") && r.id != "default-cloudonward")
+            .filter(|r| !r.id.starts_with("builtin-"))
             .cloned()
             .collect();
         let mut next_rules = default_rules();
         for (i, cr) in custom_rules.into_iter().enumerate() {
-            next_rules.insert(1 + i, cr);
+            next_rules.insert(i, cr);
         }
         cfg.rules = next_rules;
         migrated = true;
@@ -231,6 +231,9 @@ pub fn clear_runtime_cache() -> Result<()> {
 }
 
 #[cfg(test)]
+pub(crate) static TEST_DATA_DIR_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::models::{CustomRule, Subscription};
@@ -251,6 +254,7 @@ mod tests {
                 prefix: String::new(),
                 updated_at: None,
                 traffic_info: None,
+                update_proxy: None,
             }],
             proxy_groups: default_proxy_groups(),
             rules: vec![

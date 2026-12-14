@@ -285,10 +285,182 @@ impl AppService {
 
     // ---------- Subscriptions ----------
 
+    fn normalize_update_proxy(raw: Option<String>) -> ServiceResult<Option<String>> {
+        let Some(val) = raw else {
+            return Ok(None);
+        };
+        if val.contains('\n') || val.contains('\r') {
+            return Err(ServiceError::bad_request("更新代理名称不能包含换行符"));
+        }
+        let trimmed = val.trim();
+        if trimmed.is_empty() {
+            return Ok(None);
+        }
+        if trimmed.eq_ignore_ascii_case("DIRECT") {
+            return Ok(Some("DIRECT".to_string()));
+        }
+        Ok(Some(trimmed.to_string()))
+    }
+
+    async fn fetch_subscription_with_proxy(
+        &self,
+        cfg: &AppConfig,
+        url: &str,
+        update_proxy: Option<&str>,
+        sub_label: &str,
+    ) -> ServiceResult<(sub_fetch::RemoteSubscriptionMeta, Option<String>)> {
+        let target = update_proxy.map(str::trim).filter(|s| !s.is_empty());
+
+        let Some(target) = target else {
+            let (running, _) = self.core.is_running().await;
+            let proxy_port = if running {
+                Some(cfg.settings.mixed_port)
+            } else {
+                None
+            };
+            let meta = sub_fetch::fetch_remote_subscription_meta(url, proxy_port).await;
+            return Ok((meta, None));
+        };
+
+        if target.eq_ignore_ascii_case("DIRECT") {
+            let meta = sub_fetch::fetch_remote_subscription_via_port(url, None, 5, 12).await;
+            if let Some(m) = meta.filter(|m| m.body.is_some()) {
+                self.core
+                    .push_log("info", format!("订阅「{}」通过直连拉取成功", sub_label))
+                    .await;
+                return Ok((m, Some("DIRECT".to_string())));
+            }
+            return Err(ServiceError::bad_gateway(format!(
+                "通过直连拉取订阅「{}」失败，请检查链接或改用代理更新",
+                sub_label
+            )));
+        }
+
+        let (running, _) = self.core.is_running().await;
+        if !running {
+            return Err(ServiceError::bad_request(format!(
+                "核心未运行，无法通过代理「{}」更新订阅，请先启动核心或切换为自动/直连",
+                target
+            )));
+        }
+
+        let overview = self
+            .core
+            .get_proxies(cfg)
+            .await
+            .map_err(|e| ServiceError::internal(format!("获取当前代理列表失败: {}", e)))?;
+        let mut candidates = sub_fetch::resolve_subscription_proxy_candidates(&overview, target)
+            .map_err(ServiceError::bad_request)?;
+        const MAX_POLL_CANDIDATES: usize = 24;
+        const MAX_POLL_TOTAL_SECS: u64 = 60;
+        let full_count = candidates.len();
+        if candidates.len() > MAX_POLL_CANDIDATES {
+            candidates.truncate(MAX_POLL_CANDIDATES);
+        }
+        let total = candidates.len();
+
+        let probe_port = config_gen::probe_port(cfg);
+        let (connect_secs, total_secs) = if total > 1 { (3, 8) } else { (5, 12) };
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(MAX_POLL_TOTAL_SECS);
+
+        let mut tried = 0usize;
+        let mut select_errors = 0usize;
+        let mut timed_out_budget = false;
+
+        for (idx, node_name) in candidates.iter().enumerate() {
+            if idx > 0 && std::time::Instant::now() >= deadline {
+                timed_out_budget = true;
+                break;
+            }
+            // Acquire probe_lock per attempt so interactive single-node probes are never starved
+            let attempt_res = {
+                let _probe_guard = self.core.acquire_probe_lock().await;
+                if let Err(e) = self.core.select_probe_node(cfg, node_name).await {
+                    select_errors += 1;
+                    if select_errors == 1 {
+                        self.core
+                            .push_log(
+                                "warning",
+                                format!(
+                                    "订阅「{}」切换探测通道到节点「{}」失败: {}",
+                                    sub_label, node_name, e
+                                ),
+                            )
+                            .await;
+                    }
+                    continue;
+                }
+                tried += 1;
+                sub_fetch::fetch_remote_subscription_via_port(
+                    url,
+                    Some(probe_port),
+                    connect_secs,
+                    total_secs,
+                )
+                .await
+            };
+            if let Some(meta) = attempt_res {
+                if meta.body.is_some() {
+                    if full_count > 1 {
+                        self.core
+                            .push_log(
+                                "info",
+                                format!(
+                                    "订阅「{}」通过代理组「{}」轮询更新成功（第 {}/{} 个节点：{}）",
+                                    sub_label,
+                                    target,
+                                    idx + 1,
+                                    total,
+                                    node_name
+                                ),
+                            )
+                            .await;
+                    } else {
+                        self.core
+                            .push_log(
+                                "info",
+                                format!(
+                                    "订阅「{}」通过指定节点「{}」更新成功",
+                                    sub_label, node_name
+                                ),
+                            )
+                            .await;
+                    }
+                    return Ok((meta, Some(node_name.clone())));
+                }
+            }
+        }
+
+        if tried == 0 && select_errors > 0 {
+            return Err(ServiceError::bad_gateway(format!(
+                "通过「{}」拉取订阅「{}」失败：未能将内部探测通道切换到可用节点，请重载配置或重启核心后重试",
+                target, sub_label
+            )));
+        }
+
+        if full_count > 1 {
+            let reason = if timed_out_budget {
+                format!("（已达 {}s 轮询超时上限）", MAX_POLL_TOTAL_SECS)
+            } else {
+                String::new()
+            };
+            Err(ServiceError::bad_gateway(format!(
+                "已通过代理组「{}」依次轮询 {} 个优先节点拉取订阅「{}」{}，均未成功，请更换代理组/节点或检查订阅链接",
+                target, tried.max(1), sub_label, reason
+            )))
+        } else {
+            Err(ServiceError::bad_gateway(format!(
+                "通过指定节点「{}」拉取订阅「{}」失败，请更换节点或检查订阅链接",
+                target, sub_label
+            )))
+        }
+    }
+
     pub async fn import_url_subscription(
         &self,
         url: &str,
         name: Option<String>,
+        update_proxy: Option<String>,
     ) -> ServiceResult<()> {
         let trimmed = url.trim().to_string();
         if trimmed.is_empty()
@@ -299,13 +471,22 @@ impl AppService {
             ));
         }
 
-        let (running, _) = self.core.is_running().await;
-        let proxy_port = if running {
-            Some(self.config.lock().await.settings.mixed_port)
-        } else {
-            None
-        };
-        let meta = sub_fetch::fetch_remote_subscription_meta(&trimmed, proxy_port).await;
+        let normalized_proxy = Self::normalize_update_proxy(update_proxy)?;
+        let cfg_snapshot = self.config.lock().await.clone();
+        let label = name
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("新订阅");
+
+        let (meta, _used_node) = self
+            .fetch_subscription_with_proxy(
+                &cfg_snapshot,
+                &trimmed,
+                normalized_proxy.as_deref(),
+                label,
+            )
+            .await?;
 
         let derived_name = name
             .filter(|n| !n.trim().is_empty())
@@ -320,9 +501,11 @@ impl AppService {
             });
 
         let sub_id = format!("sub-{}", &Uuid::new_v4().to_string()[..8]);
-        if let Some(ref yaml_body) = meta.body {
-            let _ = store::write_uploaded_provider_content(&sub_id, yaml_body);
-        }
+        let had_written_cache = if let Some(ref yaml_body) = meta.body {
+            store::write_uploaded_provider_content(&sub_id, yaml_body).is_ok()
+        } else {
+            false
+        };
 
         let sub = Subscription {
             id: sub_id.clone(),
@@ -335,10 +518,12 @@ impl AppService {
             prefix: String::new(),
             updated_at: Some(Local::now().format("%Y-%m-%d %H:%M").to_string()),
             traffic_info: meta.traffic_info,
+            update_proxy: normalized_proxy,
         };
 
-        let cfg = {
+        let (prev_cfg, cfg) = {
             let mut guard = self.config.lock().await;
+            let prev = guard.clone();
             if !guard.settings.use_client_rules {
                 guard.settings.active_single_sub_id = Some(sub_id.clone());
             } else if guard.proxy_groups.is_empty() {
@@ -346,13 +531,16 @@ impl AppService {
             }
             guard.subscriptions.push(sub);
             store::save_config(&guard).map_err(|e| ServiceError::internal(e.to_string()))?;
-            guard.clone()
+            (prev, guard.clone())
         };
 
-        self.core
-            .reload_config(&cfg)
-            .await
-            .map_err(|e| ServiceError::internal(e.to_string()))?;
+        if let Err(e) = self.core.reload_config(&cfg).await {
+            if had_written_cache {
+                let _ = std::fs::remove_file(store::provider_file_path(&sub_id));
+            }
+            self.rollback_config(prev_cfg).await;
+            return Err(ServiceError::internal(e.to_string()));
+        }
         Ok(())
     }
 
@@ -369,20 +557,31 @@ impl AppService {
         }
         store::validate_sub_id(&sub.id).map_err(|e| ServiceError::bad_request(e.to_string()))?;
 
+        let cached_path = store::provider_file_path(&sub.id);
+        let had_prev_file = cached_path.is_file();
+        let prev_yaml = if had_prev_file {
+            std::fs::read_to_string(&cached_path).ok()
+        } else {
+            None
+        };
+        let mut copied_local_file = false;
+        let sub_id_for_rollback = sub.id.clone();
+
         if sub.kind == "file" {
+            sub.update_proxy = None;
             if allow_local_host_copy {
                 let p = Path::new(sub.url.trim());
-                let cached = store::provider_file_path(&sub.id);
                 if p.is_file() {
                     store::copy_local_provider_file(p, &sub.id)
                         .map_err(|e| ServiceError::internal(e.to_string()))?;
-                } else if !cached.is_file() {
+                    copied_local_file = true;
+                } else if !had_prev_file {
                     return Err(ServiceError::bad_request("请先选择并上传本地订阅文件"));
                 }
             } else {
                 // Security: OpenWrt API never allows importing arbitrary host filesystem paths
                 sub.url = updater::sanitize_filename(sub.url.trim());
-                if !store::provider_file_path(&sub.id).is_file() {
+                if !had_prev_file {
                     return Err(ServiceError::bad_request(
                         "请通过「上传本地配置」接口上传 YAML 内容",
                     ));
@@ -394,28 +593,46 @@ impl AppService {
             return Err(ServiceError::bad_request(
                 "远程订阅地址必须以 http:// 或 https:// 开头",
             ));
+        } else {
+            sub.update_proxy = Self::normalize_update_proxy(sub.update_proxy)?;
         }
         sub.updated_at = Some(Local::now().format("%Y-%m-%d %H:%M").to_string());
+
+        let restore_provider_file = || {
+            if copied_local_file {
+                if let Some(ref raw) = prev_yaml {
+                    let _ = store::write_uploaded_provider_content(&sub_id_for_rollback, raw);
+                } else if !had_prev_file {
+                    let _ = std::fs::remove_file(&cached_path);
+                }
+            }
+        };
 
         let (prev_cfg, cfg) = {
             let mut guard = self.config.lock().await;
             let prev = guard.clone();
-            if let Some(existing) = guard.subscriptions.iter_mut().find(|s| s.id == sub.id) {
+            let mut next = prev.clone();
+            if let Some(existing) = next.subscriptions.iter_mut().find(|s| s.id == sub.id) {
                 *existing = sub;
             } else {
-                guard.subscriptions.push(sub);
+                next.subscriptions.push(sub);
             }
-            if guard.settings.use_client_rules
-                && guard.subscriptions.iter().any(|s| s.enabled)
-                && guard.proxy_groups.is_empty()
+            if next.settings.use_client_rules
+                && next.subscriptions.iter().any(|s| s.enabled)
+                && next.proxy_groups.is_empty()
             {
-                guard.proxy_groups = models::default_proxy_groups();
+                next.proxy_groups = models::default_proxy_groups();
             }
-            store::save_config(&guard).map_err(|e| ServiceError::internal(e.to_string()))?;
-            (prev, guard.clone())
+            if let Err(e) = store::save_config(&next) {
+                restore_provider_file();
+                return Err(ServiceError::internal(e.to_string()));
+            }
+            *guard = next.clone();
+            (prev, next)
         };
 
         if let Err(e) = self.core.reload_config(&cfg).await {
+            restore_provider_file();
             self.rollback_config(prev_cfg).await;
             return Err(ServiceError::internal(e.to_string()));
         }
@@ -473,6 +690,7 @@ impl AppService {
             prefix,
             updated_at: Some(Local::now().format("%Y-%m-%d %H:%M").to_string()),
             traffic_info: sub_fetch::extract_traffic_info_from_yaml(&content),
+            update_proxy: None,
         };
 
         let (prev_cfg, cfg) = {
@@ -535,6 +753,7 @@ impl AppService {
         })
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub async fn save_subscription_yaml(
         &self,
         id: &str,
@@ -542,22 +761,46 @@ impl AppService {
         url: &str,
         interval: u64,
         yaml_content: &str,
+        update_proxy: Option<Option<String>>,
         allow_local_host_copy: bool,
     ) -> ServiceResult<()> {
         store::validate_sub_id(id).map_err(|e| ServiceError::bad_request(e.to_string()))?;
         if name.trim().is_empty() {
             return Err(ServiceError::bad_request("订阅名称不能为空"));
         }
+        let next_update_proxy = match update_proxy {
+            Some(inner) => Some(Self::normalize_update_proxy(inner)?),
+            None => None,
+        };
         if !yaml_content.trim().is_empty() {
             serde_yaml::from_str::<serde_yaml::Value>(yaml_content)
                 .map_err(|e| ServiceError::bad_request(format!("YAML 语法校验失败: {}", e)))?;
         }
 
-        let prev_yaml = store::read_provider_content(id);
+        let cached_path = store::provider_file_path(id);
+        let had_prev_file = cached_path.is_file();
+        let prev_yaml = if had_prev_file {
+            std::fs::read_to_string(&cached_path).ok()
+        } else {
+            None
+        };
+        let wrote_yaml = !yaml_content.trim().is_empty();
+
+        let restore_provider_file = || {
+            if wrote_yaml {
+                if let Some(ref raw) = prev_yaml {
+                    let _ = store::write_uploaded_provider_content(id, raw);
+                } else if !had_prev_file {
+                    let _ = std::fs::remove_file(&cached_path);
+                }
+            }
+        };
+
         let (prev_cfg, cfg) = {
             let mut guard = self.config.lock().await;
             let prev = guard.clone();
-            let Some(sub) = guard.subscriptions.iter_mut().find(|s| s.id == id) else {
+            let mut next = prev.clone();
+            let Some(sub) = next.subscriptions.iter_mut().find(|s| s.id == id) else {
                 return Err(ServiceError::not_found("未找到对应的订阅记录"));
             };
 
@@ -576,14 +819,14 @@ impl AppService {
             }
             if sub.kind == "file" && !allow_local_host_copy {
                 sub.url = updater::sanitize_filename(sub.url.trim());
-                if yaml_content.trim().is_empty() && !store::provider_file_path(id).is_file() {
+                if !wrote_yaml && !had_prev_file {
                     return Err(ServiceError::bad_request(
                         "请通过「上传本地配置」接口上传 YAML 内容",
                     ));
                 }
             }
 
-            if !yaml_content.trim().is_empty() {
+            if wrote_yaml {
                 store::write_uploaded_provider_content(id, yaml_content)
                     .map_err(|e| ServiceError::internal(e.to_string()))?;
                 if let Some(parsed_info) = sub_fetch::extract_traffic_info_from_yaml(yaml_content) {
@@ -593,21 +836,26 @@ impl AppService {
             sub.name = name.trim().to_string();
             if sub.kind == "http" {
                 sub.url = next_url;
+                if let Some(up) = next_update_proxy {
+                    sub.update_proxy = up;
+                }
             }
             sub.interval = interval;
             sub.updated_at = Some(Local::now().format("%Y-%m-%d %H:%M").to_string());
-            store::save_config(&guard).map_err(|e| ServiceError::internal(e.to_string()))?;
-            (prev, guard.clone())
+            if let Err(e) = store::save_config(&next) {
+                restore_provider_file();
+                return Err(ServiceError::internal(e.to_string()));
+            }
+            *guard = next.clone();
+            (prev, next)
         };
 
         if let Err(e) = self.core.reload_config(&cfg).await {
-            if !yaml_content.trim().is_empty() {
-                let _ = store::write_uploaded_provider_content(id, &prev_yaml);
-            }
+            restore_provider_file();
             self.rollback_config(prev_cfg).await;
             return Err(ServiceError::internal(e.to_string()));
         }
-        if !yaml_content.trim().is_empty() && cfg.settings.auto_close_connections {
+        if wrote_yaml && cfg.settings.auto_close_connections {
             let _ = self.core.close_all_connections(&cfg).await;
         }
         Ok(())
@@ -615,20 +863,21 @@ impl AppService {
 
     pub async fn activate_single_subscription(&self, id: &str) -> ServiceResult<()> {
         store::validate_sub_id(id).map_err(|e| ServiceError::bad_request(e.to_string()))?;
-        let cfg = {
+        let (prev_cfg, cfg) = {
             let mut guard = self.config.lock().await;
+            let prev = guard.clone();
             if !guard.subscriptions.iter().any(|s| s.id == id) {
                 return Err(ServiceError::not_found("未找到对应的订阅记录"));
             }
             guard.settings.active_single_sub_id = Some(id.to_string());
             store::save_config(&guard).map_err(|e| ServiceError::internal(e.to_string()))?;
-            guard.clone()
+            (prev, guard.clone())
         };
 
-        self.core
-            .reload_config(&cfg)
-            .await
-            .map_err(|e| ServiceError::internal(e.to_string()))?;
+        if let Err(e) = self.core.reload_config(&cfg).await {
+            self.rollback_config(prev_cfg).await;
+            return Err(ServiceError::internal(e.to_string()));
+        }
         if cfg.settings.auto_close_connections {
             let _ = self.core.close_all_connections(&cfg).await;
         }
@@ -642,8 +891,15 @@ impl AppService {
 
     pub async fn delete_subscription(&self, id: &str) -> ServiceResult<()> {
         store::validate_sub_id(id).map_err(|e| ServiceError::bad_request(e.to_string()))?;
-        let (removed, cfg) = {
+        let cached_path = store::provider_file_path(id);
+        let prev_yaml = if cached_path.is_file() {
+            std::fs::read_to_string(&cached_path).ok()
+        } else {
+            None
+        };
+        let (prev_cfg, removed, cfg) = {
             let mut guard = self.config.lock().await;
+            let prev = guard.clone();
             let before = guard.subscriptions.len();
             guard.subscriptions.retain(|s| s.id != id);
             let removed = guard.subscriptions.len() < before;
@@ -663,20 +919,20 @@ impl AppService {
                 guard.proxy_groups.clear();
             }
             store::save_config(&guard).map_err(|e| ServiceError::internal(e.to_string()))?;
-            (removed, guard.clone())
+            (prev, removed, guard.clone())
         };
 
-        if removed {
-            let cached = store::provider_file_path(id);
-            if cached.exists() {
-                let _ = std::fs::remove_file(cached);
-            }
+        if removed && cached_path.exists() {
+            let _ = std::fs::remove_file(&cached_path);
         }
 
-        self.core
-            .reload_config(&cfg)
-            .await
-            .map_err(|e| ServiceError::internal(e.to_string()))?;
+        if let Err(e) = self.core.reload_config(&cfg).await {
+            if let Some(raw) = prev_yaml {
+                let _ = store::write_uploaded_provider_content(id, &raw);
+            }
+            self.rollback_config(prev_cfg).await;
+            return Err(ServiceError::internal(e.to_string()));
+        }
         if removed && cfg.settings.auto_close_connections {
             let _ = self.core.close_all_connections(&cfg).await;
         }
@@ -684,31 +940,76 @@ impl AppService {
     }
 
     pub async fn toggle_subscription(&self, id: &str, enabled: bool) -> ServiceResult<()> {
-        let cfg = {
+        let (prev_cfg, cfg) = {
             let mut guard = self.config.lock().await;
-            if let Some(sub) = guard.subscriptions.iter_mut().find(|s| s.id == id) {
-                sub.enabled = enabled;
-            }
+            let prev = guard.clone();
+            let Some(sub) = guard.subscriptions.iter_mut().find(|s| s.id == id) else {
+                return Err(ServiceError::not_found("未找到对应的订阅记录"));
+            };
+            sub.enabled = enabled;
             if enabled && guard.settings.use_client_rules && guard.proxy_groups.is_empty() {
                 guard.proxy_groups = models::default_proxy_groups();
             }
             store::save_config(&guard).map_err(|e| ServiceError::internal(e.to_string()))?;
-            guard.clone()
+            (prev, guard.clone())
         };
 
-        self.core
-            .reload_config(&cfg)
-            .await
-            .map_err(|e| ServiceError::internal(e.to_string()))?;
+        if let Err(e) = self.core.reload_config(&cfg).await {
+            self.rollback_config(prev_cfg).await;
+            return Err(ServiceError::internal(e.to_string()));
+        }
         if !enabled && cfg.settings.auto_close_connections {
             let _ = self.core.close_all_connections(&cfg).await;
         }
         Ok(())
     }
 
-    pub async fn refresh_single_http_subscription(&self, sub_id: &str) -> ServiceResult<bool> {
+    pub async fn set_subscription_update_proxy(
+        &self,
+        id: &str,
+        update_proxy: Option<String>,
+    ) -> ServiceResult<()> {
+        store::validate_sub_id(id).map_err(|e| ServiceError::bad_request(e.to_string()))?;
+        let normalized = Self::normalize_update_proxy(update_proxy)?;
+        let (prev_cfg, cfg, needs_reload) = {
+            let mut guard = self.config.lock().await;
+            let prev = guard.clone();
+            let Some(sub) = guard.subscriptions.iter_mut().find(|s| s.id == id) else {
+                return Err(ServiceError::not_found("未找到对应的订阅记录"));
+            };
+            if sub.kind != "http" {
+                return Err(ServiceError::bad_request("本地文件订阅不支持配置远程更新代理"));
+            }
+            let was_direct = sub
+                .update_proxy
+                .as_deref()
+                .map(|v| v.eq_ignore_ascii_case("DIRECT"))
+                .unwrap_or(false);
+            let now_direct = normalized
+                .as_deref()
+                .map(|v| v.eq_ignore_ascii_case("DIRECT"))
+                .unwrap_or(false);
+            sub.update_proxy = normalized;
+            store::save_config(&guard).map_err(|e| ServiceError::internal(e.to_string()))?;
+            (prev, guard.clone(), was_direct != now_direct)
+        };
+        if needs_reload {
+            if let Err(e) = self.core.reload_config(&cfg).await {
+                self.rollback_config(prev_cfg).await;
+                return Err(ServiceError::internal(e.to_string()));
+            }
+        }
+        Ok(())
+    }
+
+    pub async fn refresh_single_http_subscription(
+        &self,
+        sub_id: &str,
+        override_proxy: Option<String>,
+    ) -> ServiceResult<(bool, Option<String>)> {
         store::validate_sub_id(sub_id).map_err(|e| ServiceError::bad_request(e.to_string()))?;
-        let (sub, proxy_port) = {
+        let override_normalized = Self::normalize_update_proxy(override_proxy)?;
+        let (cfg_snapshot, sub) = {
             let cfg = self.config.lock().await;
             let sub = cfg
                 .subscriptions
@@ -716,32 +1017,42 @@ impl AppService {
                 .find(|s| s.id == sub_id)
                 .cloned()
                 .ok_or_else(|| ServiceError::not_found("未找到该订阅"))?;
-            let (running, _) = self.core.is_running().await;
-            let port = if running {
-                Some(cfg.settings.mixed_port)
-            } else {
-                None
-            };
-            (sub, port)
+            (cfg.clone(), sub)
         };
 
         if sub.kind != "http" {
-            return Ok(false);
+            return Ok((false, None));
         }
 
-        let meta = sub_fetch::fetch_remote_subscription_meta(&sub.url, proxy_port).await;
+        let effective_proxy = override_normalized.or_else(|| sub.update_proxy.clone());
+        let (meta, used_proxy) = self
+            .fetch_subscription_with_proxy(
+                &cfg_snapshot,
+                &sub.url,
+                effective_proxy.as_deref(),
+                &sub.name,
+            )
+            .await?;
+
         let Some(yaml_text) = meta.body else {
             return Err(ServiceError::bad_gateway(format!(
                 "拉取订阅「{}」失败，请检查链接或网络",
                 sub.name
             )));
         };
+        let prev_path = store::provider_file_path(&sub.id);
+        let prev_yaml = if prev_path.is_file() {
+            std::fs::read_to_string(&prev_path).ok()
+        } else {
+            None
+        };
         store::write_uploaded_provider_content(&sub.id, &yaml_text)
             .map_err(|e| ServiceError::internal(e.to_string()))?;
 
         let now = Local::now().format("%Y-%m-%d %H:%M").to_string();
-        let cfg = {
+        let (prev_cfg, cfg) = {
             let mut guard = self.config.lock().await;
+            let prev = guard.clone();
             if let Some(item) = guard.subscriptions.iter_mut().find(|s| s.id == sub.id) {
                 item.updated_at = Some(now);
                 if meta.traffic_info.is_some() {
@@ -749,17 +1060,19 @@ impl AppService {
                 }
             }
             let _ = store::save_config(&guard);
-            guard.clone()
+            (prev, guard.clone())
         };
 
-        self.core
-            .reload_config(&cfg)
-            .await
-            .map_err(|e| ServiceError::internal(e.to_string()))?;
-        if cfg.settings.use_client_rules {
-            let _ = self.core.refresh_single_provider(&cfg, &sub.id).await;
+        if let Err(e) = self.core.reload_config(&cfg).await {
+            if let Some(raw) = prev_yaml {
+                let _ = store::write_uploaded_provider_content(&sub.id, &raw);
+            } else {
+                let _ = std::fs::remove_file(&prev_path);
+            }
+            self.rollback_config(prev_cfg).await;
+            return Err(ServiceError::internal(e.to_string()));
         }
-        Ok(true)
+        Ok((true, used_proxy))
     }
 
     pub async fn refresh_providers(&self) -> ServiceResult<usize> {
@@ -773,30 +1086,108 @@ impl AppService {
                 .or_else(|| cfg.subscriptions.iter().find(|s| s.enabled).map(|s| s.id.clone()))
                 .or_else(|| cfg.subscriptions.first().map(|s| s.id.clone()));
             if let Some(sid) = active_id {
-                if self.refresh_single_http_subscription(&sid).await? {
+                let (refreshed, _) = self.refresh_single_http_subscription(&sid, None).await?;
+                if refreshed {
                     return Ok(1);
                 }
             }
             return Ok(0);
         }
 
-        let count = self
-            .core
-            .refresh_providers(&cfg)
-            .await
-            .map_err(|e| ServiceError::internal(e.to_string()))?;
+        let custom_http_ids: Vec<String> = cfg
+            .subscriptions
+            .iter()
+            .filter(|s| {
+                s.enabled
+                    && s.kind == "http"
+                    && s.update_proxy
+                        .as_deref()
+                        .map(|v| !v.trim().is_empty())
+                        .unwrap_or(false)
+            })
+            .map(|s| s.id.clone())
+            .collect();
 
-        if count > 0 {
+        if custom_http_ids.is_empty() {
+            let count = self
+                .core
+                .refresh_providers(&cfg)
+                .await
+                .map_err(|e| ServiceError::internal(e.to_string()))?;
+
+            if count > 0 {
+                let now = Local::now().format("%Y-%m-%d %H:%M").to_string();
+                let live_infos = self
+                    .core
+                    .get_proxies(&cfg)
+                    .await
+                    .map(|o| o.subscription_infos)
+                    .unwrap_or_default();
+                let next_cfg = {
+                    let mut guard = self.config.lock().await;
+                    for sub in guard.subscriptions.iter_mut().filter(|s| s.enabled) {
+                        sub.updated_at = Some(now.clone());
+                        if let Some(info) = live_infos.get(&sub.id) {
+                            sub.traffic_info = Some(info.clone());
+                        }
+                    }
+                    let _ = store::save_config(&guard);
+                    guard.clone()
+                };
+                let _ = self.core.reload_config(&next_cfg).await;
+            }
+            return Ok(count);
+        }
+
+        let mut refreshed_total = 0usize;
+        let mut errors: Vec<String> = Vec::new();
+        for sid in &custom_http_ids {
+            match self.refresh_single_http_subscription(sid, None).await {
+                Ok((true, _)) => refreshed_total += 1,
+                Ok((false, _)) => {}
+                Err(e) => errors.push(e.to_string()),
+            }
+        }
+
+        let latest_cfg = self.config.lock().await.clone();
+        let default_http_ids: Vec<String> = latest_cfg
+            .subscriptions
+            .iter()
+            .filter(|s| {
+                s.enabled
+                    && s.kind == "http"
+                    && !custom_http_ids.iter().any(|cid| cid == &s.id)
+            })
+            .map(|s| s.id.clone())
+            .collect();
+
+        let mut default_refreshed_ids: Vec<String> = Vec::new();
+        for sid in &default_http_ids {
+            match self.core.refresh_single_provider(&latest_cfg, sid).await {
+                Ok(true) => {
+                    refreshed_total += 1;
+                    default_refreshed_ids.push(sid.clone());
+                }
+                Ok(false) => {}
+                Err(e) => errors.push(format!("{}: {}", sid, e)),
+            }
+        }
+
+        if !default_refreshed_ids.is_empty() {
             let now = Local::now().format("%Y-%m-%d %H:%M").to_string();
             let live_infos = self
                 .core
-                .get_proxies(&cfg)
+                .get_proxies(&latest_cfg)
                 .await
                 .map(|o| o.subscription_infos)
                 .unwrap_or_default();
             let next_cfg = {
                 let mut guard = self.config.lock().await;
-                for sub in guard.subscriptions.iter_mut().filter(|s| s.enabled) {
+                for sub in guard
+                    .subscriptions
+                    .iter_mut()
+                    .filter(|s| default_refreshed_ids.iter().any(|id| id == &s.id))
+                {
                     sub.updated_at = Some(now.clone());
                     if let Some(info) = live_infos.get(&sub.id) {
                         sub.traffic_info = Some(info.clone());
@@ -807,7 +1198,11 @@ impl AppService {
             };
             let _ = self.core.reload_config(&next_cfg).await;
         }
-        Ok(count)
+
+        if refreshed_total == 0 && !errors.is_empty() {
+            return Err(ServiceError::bad_gateway(errors.join("；")));
+        }
+        Ok(refreshed_total)
     }
 
     // ---------- Proxy Groups & Rules ----------
@@ -893,6 +1288,11 @@ impl AppService {
                             }
                         }
                     }
+                    for sub in &mut guard.subscriptions {
+                        if sub.update_proxy.as_deref() == Some(old_name.as_str()) {
+                            sub.update_proxy = Some(group.name.clone());
+                        }
+                    }
                 }
             } else {
                 guard.proxy_groups.push(group);
@@ -914,8 +1314,9 @@ impl AppService {
     }
 
     pub async fn reorder_proxy_groups(&self, ids: Vec<String>) -> ServiceResult<()> {
-        let cfg = {
+        let (prev_cfg, cfg) = {
             let mut guard = self.config.lock().await;
+            let prev = guard.clone();
             let mut reordered = Vec::with_capacity(guard.proxy_groups.len());
             for id in &ids {
                 if let Some(pos) = guard.proxy_groups.iter().position(|g| &g.id == id) {
@@ -925,13 +1326,13 @@ impl AppService {
             reordered.extend(guard.proxy_groups.drain(..));
             guard.proxy_groups = reordered;
             store::save_config(&guard).map_err(|e| ServiceError::internal(e.to_string()))?;
-            guard.clone()
+            (prev, guard.clone())
         };
 
-        self.core
-            .reload_config(&cfg)
-            .await
-            .map_err(|e| ServiceError::internal(e.to_string()))?;
+        if let Err(e) = self.core.reload_config(&cfg).await {
+            self.rollback_config(prev_cfg).await;
+            return Err(ServiceError::internal(e.to_string()));
+        }
         Ok(())
     }
 
@@ -981,6 +1382,11 @@ impl AppService {
                         cn.dialer_proxy = None;
                     }
                 }
+                for sub in &mut guard.subscriptions {
+                    if sub.update_proxy.as_deref() == Some(rname.as_str()) {
+                        sub.update_proxy = None;
+                    }
+                }
             }
             store::save_config(&guard).map_err(|e| ServiceError::internal(e.to_string()))?;
             (prev, guard.clone(), removed_name)
@@ -999,32 +1405,48 @@ impl AppService {
     }
 
     pub async fn apply_builtin_ruleset(&self) -> ServiceResult<()> {
-        let cfg = {
+        let (prev_cfg, cfg) = {
             let mut guard = self.config.lock().await;
+            let prev = guard.clone();
             if !guard.subscriptions.is_empty() {
-                guard.proxy_groups = models::default_proxy_groups();
+                let old_group_names: std::collections::HashSet<String> = guard
+                    .proxy_groups
+                    .iter()
+                    .map(|g| g.name.clone())
+                    .collect();
+                let next_groups = models::default_proxy_groups();
+                let next_group_names: std::collections::HashSet<String> =
+                    next_groups.iter().map(|g| g.name.clone()).collect();
+                for sub in &mut guard.subscriptions {
+                    if let Some(ref up) = sub.update_proxy {
+                        if old_group_names.contains(up) && !next_group_names.contains(up) {
+                            sub.update_proxy = None;
+                        }
+                    }
+                }
+                guard.proxy_groups = next_groups;
             }
             let custom_rules: Vec<CustomRule> = guard
                 .rules
                 .iter()
-                .filter(|r| !r.id.starts_with("builtin-") && r.id != "default-cloudonward")
+                .filter(|r| !r.id.starts_with("builtin-"))
                 .cloned()
                 .collect();
             let mut next_rules = models::default_rules();
             if !custom_rules.is_empty() {
                 for (offset, cr) in custom_rules.into_iter().enumerate() {
-                    next_rules.insert(1 + offset, cr);
+                    next_rules.insert(offset, cr);
                 }
             }
             guard.rules = next_rules;
             store::save_config(&guard).map_err(|e| ServiceError::internal(e.to_string()))?;
-            guard.clone()
+            (prev, guard.clone())
         };
 
-        self.core
-            .reload_config(&cfg)
-            .await
-            .map_err(|e| ServiceError::internal(e.to_string()))?;
+        if let Err(e) = self.core.reload_config(&cfg).await {
+            self.rollback_config(prev_cfg).await;
+            return Err(ServiceError::internal(e.to_string()));
+        }
         if cfg.settings.auto_close_connections {
             let _ = self.core.close_all_connections(&cfg).await;
         }
@@ -1230,17 +1652,18 @@ impl AppService {
     }
 
     pub async fn delete_rule(&self, id: &str) -> ServiceResult<()> {
-        let cfg = {
+        let (prev_cfg, cfg) = {
             let mut guard = self.config.lock().await;
+            let prev = guard.clone();
             guard.rules.retain(|r| r.id != id);
             store::save_config(&guard).map_err(|e| ServiceError::internal(e.to_string()))?;
-            guard.clone()
+            (prev, guard.clone())
         };
 
-        self.core
-            .reload_config(&cfg)
-            .await
-            .map_err(|e| ServiceError::internal(e.to_string()))?;
+        if let Err(e) = self.core.reload_config(&cfg).await {
+            self.rollback_config(prev_cfg).await;
+            return Err(ServiceError::internal(e.to_string()));
+        }
         if cfg.settings.auto_close_connections {
             let _ = self.core.close_all_connections(&cfg).await;
         }
@@ -1660,6 +2083,11 @@ impl AppService {
                             other.dialer_proxy = Some(node.name.clone());
                         }
                     }
+                    for sub in &mut guard.subscriptions {
+                        if sub.update_proxy.as_deref() == Some(old_name.as_str()) {
+                            sub.update_proxy = Some(node.name.clone());
+                        }
+                    }
                 }
             } else {
                 guard.custom_nodes.push(node.clone());
@@ -1719,6 +2147,11 @@ impl AppService {
                         other.dialer_proxy = None;
                     }
                 }
+                for sub in &mut guard.subscriptions {
+                    if sub.update_proxy.as_deref() == Some(rname.as_str()) {
+                        sub.update_proxy = None;
+                    }
+                }
             }
             store::save_config(&guard).map_err(|e| ServiceError::internal(e.to_string()))?;
             (prev, guard.clone())
@@ -1754,6 +2187,19 @@ impl AppService {
         passphrase: Option<String>,
     ) -> ServiceResult<BackupExportResult> {
         let cfg = self.config.lock().await.clone();
+        sync::export_backup(&cfg, &scopes, passphrase.as_deref())
+            .map_err(|e| ServiceError::internal(e.to_string()))
+    }
+
+    /// Safe variant for MCP: scrubs private subscription tokens, custom-node URIs, and WebDAV
+    /// credentials before serializing, and never dumps raw local provider YAML credentials.
+    pub async fn export_backup_redacted_for_mcp(
+        &self,
+        mut scopes: BackupScopes,
+        passphrase: Option<String>,
+    ) -> ServiceResult<BackupExportResult> {
+        let cfg = self.config.lock().await.redacted_for_mcp();
+        scopes.include_local_yaml = false;
         sync::export_backup(&cfg, &scopes, passphrase.as_deref())
             .map_err(|e| ServiceError::internal(e.to_string()))
     }
@@ -2164,12 +2610,11 @@ fn merge_builtin_rule_providers(live: Vec<RuleProviderItem>) -> Vec<RuleProvider
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::Mutex as StdMutex;
-
-    static ENV_LOCK: StdMutex<()> = StdMutex::new(());
 
     fn make_test_service() -> (AppService, std::path::PathBuf, std::sync::MutexGuard<'static, ()>) {
-        let guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let guard = store::TEST_DATA_DIR_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         let tmp = std::env::temp_dir().join(format!("kaze-service-test-{}", Uuid::new_v4()));
         std::fs::create_dir_all(&tmp).unwrap();
         std::env::set_var("KAZE_DATA_DIR", &tmp);
@@ -2429,6 +2874,7 @@ mod tests {
                     prefix: String::new(),
                     updated_at: None,
                     traffic_info: None,
+                    update_proxy: None,
                 },
                 false,
             )

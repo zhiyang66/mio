@@ -72,6 +72,7 @@ export interface Subscription {
   prefix: string;
   updatedAt?: string | null;
   trafficInfo?: SubscriptionTrafficInfo | null;
+  updateProxy?: string | null;
 }
 
 export interface CustomProxyGroup {

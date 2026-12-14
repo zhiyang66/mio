@@ -52,7 +52,7 @@ interface RulesViewProps {
   ruleProviders: RuleProviderItem[];
   updatingProvider: string | null;
   searchQuery: string;
-  onGoSubscriptions: () => void;
+  onGoSettings: () => void;
   onGoDevices?: () => void;
   onApplyBuiltinRuleset: () => void;
   onUpdateRuleProvider: (name: string) => void;
@@ -175,7 +175,7 @@ export function RulesView({
   ruleProviders,
   updatingProvider,
   searchQuery,
-  onGoSubscriptions,
+  onGoSettings,
   onGoDevices,
   onApplyBuiltinRuleset,
   onUpdateRuleProvider,
@@ -567,8 +567,8 @@ export function RulesView({
           <button
             type="button"
             className="mode-status-pill"
-            onClick={onGoSubscriptions}
-            title="前往「订阅」页切换多合一合并 / 单订阅独占模式"
+            onClick={onGoSettings}
+            title="前往「设置」页切换多合一合并 / 单订阅独占模式"
           >
             <span
               className={`mode-status-dot ${useClientRules ? "multi" : "single"}`}

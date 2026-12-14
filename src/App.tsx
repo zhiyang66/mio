@@ -1431,9 +1431,6 @@ export function App() {
                   },
                 })
               }
-              onToggleClientRules={(en) =>
-                void handleUpdateSettings({ ...settings, useClientRules: en })
-              }
               onCopyUrl={(u, name) => {
                 void handleCopyText(u, `已复制「${name}」订阅链接`);
               }}
@@ -1597,7 +1594,7 @@ export function App() {
               ruleProviders={ruleProviders}
               updatingProvider={updatingProvider}
               searchQuery={searchQuery}
-              onGoSubscriptions={() => navigateTab("subscriptions")}
+              onGoSettings={() => navigateTab("settings")}
               onGoDevices={() => navigateTab("devices")}
               onApplyBuiltinRuleset={() =>
                 setDangerDialog({
@@ -1715,7 +1712,6 @@ export function App() {
                   .then(setGenYamlPreview)
                   .catch((err) => notify(String(err), true))
               }
-              onGoSubscriptions={() => navigateTab("subscriptions")}
               onRequestRestartCore={requestRestartCoreDialog}
               onRequestClearCache={() =>
                 setDangerDialog({

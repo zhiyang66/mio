@@ -1,6 +1,5 @@
 import { useEffect, useState } from "react";
 import {
-  ArrowRight,
   BookOpen,
   Bot,
   Check,
@@ -77,7 +76,6 @@ interface SettingsViewProps {
   onOpenLogs: () => void;
   onOpenConfigDir: () => void;
   onInspectGeneratedYaml: () => void;
-  onGoSubscriptions: () => void;
   onRequestRestartCore: () => void;
   onRequestClearCache: () => void;
 }
@@ -129,7 +127,6 @@ export function SettingsView({
   onOpenLogs,
   onOpenConfigDir,
   onInspectGeneratedYaml,
-  onGoSubscriptions,
   onRequestRestartCore,
   onRequestClearCache,
 }: SettingsViewProps) {
@@ -567,35 +564,51 @@ export function SettingsView({
               <h2 className="settings-group-title">系统与分流模式</h2>
             </div>
             <section aria-label="系统与分流模式" className="card setting-section">
-              <div className="setting-row">
+              <div
+                className="setting-row clickable-row"
+                onClick={() =>
+                  onUpdateSettings({
+                    ...settings,
+                    useClientRules: !settings.useClientRules,
+                  })
+                }
+              >
                 <div className="setting-info">
                   <div className="setting-title">
-                    <span>订阅与规则模式</span>
+                    <span>多合一合并模式</span>
                     <span
                       className={`badge ${settings.useClientRules ? "badge-success" : "badge-neutral"}`}
                     >
-                      {settings.useClientRules ? "多合一合并" : "单订阅独占"}
+                      {settings.useClientRules ? "已开启" : "单订阅独占"}
                     </span>
                     <HelpTip
-                      title="订阅与规则模式"
-                      summary="多合一合并模式会把所有启用的订阅合并进同一节点池，并使用 25 份内置规则集统一分流；单订阅独占模式则沿用单个机场自带的分组与规则。"
-                      scenario="该开关统一收纳在「订阅」页顶部，便于切换时直接管理各订阅的启用状态。"
-                      recommend="多订阅或开箱即用推荐多合一模式"
+                      title="多合一合并模式"
+                      summary="开启后将所有已启用的订阅合并进同一节点池，并使用 25 份客户端内置规则集统一分流；关闭后切换为单订阅独占模式，完整沿用单个机场自带的策略分组与规则。"
+                      scenario="多订阅组合使用、希望自定义场景分组与内置规则分流时开启；若更偏好单个机场原生分组与规则可关闭。"
+                      recommend="多订阅或开箱即用推荐开启"
                     />
                   </div>
                   <div className="setting-desc">
                     {settings.useClientRules
                       ? "当前启用多订阅节点池合并与客户端内置场景分流"
-                      : "当前沿用单个订阅自带分组与规则（手动规则仍置顶生效）"}
+                      : "当前沿用单个订阅自带分组与规则（我的手动规则仍置顶生效）"}
                   </div>
                 </div>
                 <button
                   type="button"
-                  className="btn btn-secondary btn-sm"
-                  onClick={onGoSubscriptions}
+                  role="switch"
+                  aria-label="切换多合一合并模式"
+                  aria-checked={settings.useClientRules}
+                  className="switch"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onUpdateSettings({
+                      ...settings,
+                      useClientRules: !settings.useClientRules,
+                    });
+                  }}
                 >
-                  <span>前往订阅页</span>
-                  <ArrowRight size={13} />
+                  <span className="switch-thumb" />
                 </button>
               </div>
 

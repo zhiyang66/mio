@@ -46,7 +46,6 @@ interface SubscriptionsViewProps {
   onActivateSingleSub: (id: string) => void;
   onEditYaml: (sub: Subscription) => void;
   onRequestDelete: (sub: Subscription) => void;
-  onToggleClientRules?: (enable: boolean) => void;
   onCopyUrl?: (url: string, name: string) => void;
   onGoSettings: () => void;
   onOpenAddCustomNode?: (preset?: ChainPresetKind) => void;
@@ -77,7 +76,6 @@ export function SubscriptionsView({
   onActivateSingleSub,
   onEditYaml,
   onRequestDelete,
-  onToggleClientRules,
   onCopyUrl,
   onGoSettings,
   onOpenAddCustomNode,
@@ -295,27 +293,9 @@ export function SubscriptionsView({
           </span>
         </div>
 
-        {onToggleClientRules ? (
-          <div style={{ display: "inline-flex", alignItems: "center", gap: 10 }}>
-            <span style={{ fontSize: 12.5, fontWeight: 500, color: "var(--text)" }}>
-              多合一模式
-            </span>
-            <button
-              type="button"
-              role="switch"
-              aria-label="切换多合一模式"
-              aria-checked={useClientRules}
-              className="switch sm"
-              onClick={() => onToggleClientRules(!useClientRules)}
-            >
-              <span className="switch-thumb" />
-            </button>
-          </div>
-        ) : (
-          <button type="button" className="text-link" onClick={onGoSettings}>
-            前往设置调整
-          </button>
-        )}
+        <button type="button" className="text-link" onClick={onGoSettings}>
+          前往设置调整
+        </button>
       </section>
 
       {/* Section 3: 2-Column Subscription Cards Grid (Stitch 03_subscriptions exact) */}

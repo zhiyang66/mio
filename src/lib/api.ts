@@ -155,7 +155,7 @@ export async function initRuntime(): Promise<RuntimeInfo> {
     currentRuntimeMode = "desktop";
     currentRuntimeInfo = {
       runtime: "desktop",
-      version: "1.2.3",
+      version: "1.2.4",
       arch: "desktop",
       authRequired: false,
       authenticated: true,
@@ -192,7 +192,7 @@ export async function initRuntime(): Promise<RuntimeInfo> {
   currentRuntimeMode = "preview";
   currentRuntimeInfo = {
     runtime: "preview",
-    version: "1.2.3",
+    version: "1.2.4",
     arch: "preview",
     authRequired: false,
     authenticated: true,
@@ -514,7 +514,7 @@ let previewState: AppStateSnapshot = {
   core: {
     running: true,
     version: "v1.19.34",
-    appVersion: "1.2.3",
+    appVersion: "1.2.4",
     binaryPath: "src-tauri/binaries/mihomo-x86_64-unknown-linux-gnu",
     configPath: "~/.config/kaze/runtime/config.yaml",
     dataDir: "~/.config/kaze",
@@ -1836,24 +1836,24 @@ export const api = {
     if (isTauri()) return invoke("check_app_update");
     if (isOpenWrt()) return owrtFetch<AppUpdateInfo>("/api/updates/app");
     return {
-      currentVersion: "1.2.3",
-      latestVersion: "1.2.3",
+      currentVersion: "1.2.4",
+      latestVersion: "1.2.4",
       hasUpdate: false,
-      releaseName: "Mio v1.2.3",
+      releaseName: "Mio v1.2.4",
       releaseNotes: [
-        "### Mio v1.2.3 全新 3D 矢量全球节点雷达、路由流转流水线与交互收口",
-        "- **全新 3D 矢量「全球节点雷达」**：以 176 国精确 3D 球面矢量大陆与国界轮廓全面取代旧版 2D 世界地图，采用左满屏地球 + 右可收起/展开独立滚动节点面板的双栏驾驶舱布局，内置 6 套工作室主题光照、默认勾选的「实时流向」飞线开关、文字标签/雷达光点/国家板块三合一点击选中及全量/按地区延迟测速。",
-        "- **可视化「路由流转流水线」**：规则页分流模拟诊断与连接页活跃/历史/按进程明细全面升级为多阶段路由流转卡片，直观呈现请求来源、运行模式、命中规则、策略分组链、链式前置中转与物理出口，支持一键触发出口 IP 与解锁探测。",
-        "- **设置与订阅体验收口及发布前稳定性加固**：多合一合并模式主控开关回迁设置页并清理订阅页冗余横幅；修复雷达冷启动画布未挂载、「全部物理节点」测速流式刷新、触控板慢拖误触、Firefox 滚轮缩放与键盘无障碍焦点等边界问题。",
+        "### Mio v1.2.4 全覆盖原生 MCP、订阅代理组逐节点轮询更新与热重载自愈加固",
+        "- **全覆盖原生 MCP Server（纯 `POST /mcp`）**：引入跨端 `McpHostBridge` 将全部手动操作接入标准 Streamable HTTP MCP（每端 65 个原生工具），新增原生 `save_proxy_group`、`set_subscription_update_proxy` 等工具；桌面端移除冗余旧版 REST `/api/*` 入口并同步刷新托盘与界面，全面强化敏感字段脱敏与安全边界。",
+        "- **新增/更新订阅支持指定代理组逐节点轮询或单节点通道**：导入订阅、订阅卡片与 YAML 编辑器均可配置「自动 / 仅直连 / 指定代理组（复用 `__MioProbe` 隔离通道按活跃与低延迟优先挨个轮询直到成功即停，不打断现有连接）/ 指定单个节点」。",
+        "- **热重载原子回滚、悬空覆写自愈与默认规则精简**：修复全局覆写引用已停用订阅或切单订阅时的热重载崩溃，全路径补齐配置与缓存 YAML 原子回滚；新安装移除内置 `cloudonward.net` 规则（老用户既有规则原样保留）。",
       ].join("\n"),
       publishedAt: new Date().toISOString(),
       htmlUrl: "https://github.com/zhiyang66/mio/releases",
-      assetName: "Mio_1.2.3_amd64.deb",
+      assetName: "Mio_1.2.4_amd64.deb",
       assetSize: 26_800_000,
       downloadUrl:
-        "https://github.com/zhiyang66/mio/releases/download/v1.2.3/Mio_1.2.3_amd64.deb",
+        "https://github.com/zhiyang66/mio/releases/download/v1.2.4/Mio_1.2.4_amd64.deb",
       repoUrl: "https://github.com/zhiyang66/mio",
-      message: "当前已是最新版本 v1.2.3",
+      message: "当前已是最新版本 v1.2.4",
     };
   },
   async downloadAppUpdate(
@@ -2146,7 +2146,7 @@ export const api = {
         encrypted: Boolean(passphrase),
         exportedAt: new Date().toISOString().slice(0, 19).replace("T", " "),
         sourcePlatform: "preview-web",
-        sourceAppVersion: "1.2.3",
+        sourceAppVersion: "1.2.4",
         scopes,
         payload: {
           subscriptions: scopes.subscriptions ? previewState.config.subscriptions : undefined,
@@ -2189,7 +2189,7 @@ export const api = {
       needsPassphrase: Boolean(parsed.encrypted && !passphrase),
       exportedAt: parsed.exportedAt || "刚刚",
       sourcePlatform: parsed.sourcePlatform || "linux-x86_64",
-      sourceAppVersion: parsed.sourceAppVersion || "1.2.3",
+      sourceAppVersion: parsed.sourceAppVersion || "1.2.4",
       availableScopes: parsed.scopes || {
         subscriptions: true,
         manualRules: true,

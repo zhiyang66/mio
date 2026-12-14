@@ -1,5 +1,29 @@
 # 更新日志 (Changelog)
 
+## v1.2.4
+
+### 全覆盖原生 MCP Server（移除旧版桌面 REST `/api/*`）
+- **全部手动操作原生接入 MCP（每端 65 个工具）**：
+  - 引入跨端 `McpHostBridge` 抽象，将桌面端（Windows / macOS / Linux）与 OpenWrt 路由器端的全部手动配置与运维操作统一接入标准 Streamable HTTP / JSON-RPC 2.0 MCP（`POST /mcp`），按平台自动过滤桌面专属与路由器专属工具。
+  - 新增原生 `save_proxy_group`（支持 `selectedNodes` 指定物理节点与 `filter` 正则）、`set_subscription_update_proxy`、`save_custom_node`、`save_subscription_yaml`、`apply_builtin_ruleset`、`probe_node_exit`、`export_backup` / `import_backup`、`test_webdav` / `push_webdav` / `pull_webdav_inspect`、`toggle_system_proxy`、`toggle_tun`、`get_system_processes`、`get_lan_devices`、`save_device_policy`、`get_router_logs` 等全量工具，避免 AI 助手绕路在全局覆写中手写脆弱的 `proxy-groups`。
+  - 桌面端 `local_api.rs` 彻底移除旧版冗余 REST `/api/*` 接口，仅保留受 Bearer 鉴权 + CSRF / `Origin` / DNS Rebinding 防护的纯 `POST /mcp`，并接入状态变更钩子实时同步桌面托盘菜单与前台窗口；OpenWrt 端保留 Web UI 依赖的 `/api/*` 并完整接入 `OpenWrtMcpBridge`。
+- **深度安全与脱敏加固**：
+  - 强化 `get_generated_yaml`、`export_backup`、`pull_webdav_inspect` 与 `webdav.url` 凭据脱敏，确保 Mihomo `secret`、订阅令牌 URL、节点 `password`/`uuid`/`private-key` 与 WebDAV 密码绝不经 MCP 泄露；`test_webdav` 严格复用同源同用户校验防止凭据外泄；编辑订阅/自建节点回传脱敏占位符时自动保留真实 URL/URI。
+
+### 订阅导入与更新支持指定「代理组逐节点轮询 / 单节点 / 直连」
+- **多模式订阅更新通道（桌面端 + OpenWrt + MCP 全端打通）**：
+  - 远程订阅新增 `updateProxy` 配置，在订阅页顶部导入栏、每张 HTTP 订阅卡片与 YAML 编辑弹窗均提供可搜索下拉菜单，支持选择 **自动（直连优先） / 仅直连（`DIRECT`） / 指定代理组（组内逐节点轮询） / 指定单个物理节点**。
+  - 选择代理组时，后端复用隔离探测通道 `__MioProbe` 按「当前活跃节点 → 低延迟可用节点 → 未测节点 → 不可用节点」顺序挨个轮询，拉取到有效 Clash/Mihomo YAML 即立刻停止，全程不切换、不打断当前上网连接；自动过滤流量/到期等提示信息节点、防止地区过滤分组越界展开全局自动组，并内置单次加锁防饿死与 24 节点 / 60s 安全预算上限。
+  - 策略分组或自建节点重命名、删除或重置内置分组时，自动同步维护或清理关联订阅的 `updateProxy`。
+
+### 热重载原子回滚、悬空覆写自愈与体验细节修复
+- **热重载崩溃根治与全路径原子回滚**：
+  - 新增 `reconcile_override_group_providers` 悬空 `use:` Provider 自愈机制：当全局覆写中引用了已停用订阅或切至单订阅模式缺少 `proxy-providers` 时，自动按筛选条件匹配顶层节点或安全兜底 `DIRECT` 并输出告警，彻底避免热重载失败。
+  - 补全订阅导入、切换、启停、编辑、删除、刷新以及策略组重排/规则重置等全路径原子回滚，同步恢复 `config.json` 与 `providers/*.yaml`，避免失败后状态残留或写出 0 字节残文件。
+- **新安装默认规则精简与界面交互打磨**：
+  - 新安装默认规则移除 `cloudonward.net`（已安装老用户既有规则保持原样不受影响）。
+  - 修复 `SelectMenu` / `HelpTip` 向上弹出时被 `popover-pop` 动画覆盖、可搜索下拉高度裁剪、菜单内滚动触发重绘与长提示徽标换行溢出等细节问题。
+
 ## v1.2.3
 
 ### 全新 3D 矢量「全球节点雷达」驾驶舱

@@ -1351,6 +1351,9 @@ export function App() {
               useClientRules={settings.useClientRules}
               activeSingleSubId={settings.activeSingleSubId}
               running={state.core.running}
+              runtimeMode={runtimeMode}
+              connections={connections}
+              traffic={traffic}
               searchQuery={searchQuery}
               testingNodes={testingNodes}
               groupTestProgress={groupTestProgress}

@@ -10,6 +10,7 @@ import {
   Pencil,
   Rss,
   ShieldCheck,
+  Sparkles,
   Zap,
 } from "lucide-react";
 import { detectNodeGeoRegion, type GeoRegionSpec } from "../lib/geoNodes";
@@ -21,15 +22,18 @@ import {
   splitNodePrefix,
 } from "../lib/proxyNodes";
 import { HelpTip } from "./HelpTip";
+import { GlobeView } from "./GlobeView";
 import { NodeHealthView } from "./NodeHealthView";
 import { SelectMenu, type SelectOption } from "./SelectMenu";
 import { SlidingTabs } from "./SlidingTabs";
 import type {
+  ConnectionsSnapshot,
   CustomProxyGroup,
   CustomRule,
   ProxiesOverview,
   ProxyGroupItem,
   Subscription,
+  TrafficSnapshot,
 } from "../types";
 
 interface ProxiesViewProps {
@@ -40,6 +44,9 @@ interface ProxiesViewProps {
   useClientRules: boolean;
   activeSingleSubId?: string | null;
   running: boolean;
+  runtimeMode?: "desktop" | "openwrt" | "preview";
+  connections?: ConnectionsSnapshot;
+  traffic?: TrafficSnapshot;
   searchQuery: string;
   testingNodes: Set<string>;
   groupTestProgress: Record<string, { done: number; total: number }>;
@@ -56,7 +63,7 @@ interface ProxiesViewProps {
   onProbeNode?: (nodeName: string) => void;
 }
 
-type ProxiesSubView = "groups" | "radar";
+type ProxiesSubView = "groups" | "radar" | "globe";
 
 const RULESET_PLATFORM_LABELS: Record<string, string> = {
   "ai-intl": "Antigravity / ChatGPT / Claude / Gemini",
@@ -333,6 +340,9 @@ export function ProxiesView({
   useClientRules,
   activeSingleSubId,
   running,
+  runtimeMode,
+  connections,
+  traffic,
   searchQuery,
   testingNodes,
   groupTestProgress,
@@ -518,6 +528,16 @@ export function ProxiesView({
               <Activity size={14} />
               <span>全球节点雷达</span>
             </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={subView === "globe"}
+              className={`seg-btn ${subView === "globe" ? "active-blue" : ""}`}
+              onClick={() => setSubView("globe")}
+            >
+              <Sparkles size={14} />
+              <span>3D 地球</span>
+            </button>
           </SlidingTabs>
 
           {subView === "groups" && proxies.groups.length > 0 && (
@@ -558,7 +578,20 @@ export function ProxiesView({
         )}
       </section>
 
-      {subView === "radar" ? (
+      {subView === "globe" ? (
+        <GlobeView
+          proxies={proxies}
+          running={running}
+          runtimeMode={runtimeMode}
+          connections={connections}
+          traffic={traffic}
+          searchQuery={searchQuery}
+          testingNodes={testingNodes}
+          onSelectProxy={onSelectProxy}
+          onTestSingle={onTestSingle}
+          onProbeNode={onProbeNode}
+        />
+      ) : subView === "radar" ? (
         <NodeHealthView
           embedded
           proxies={proxies}

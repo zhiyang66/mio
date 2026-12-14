@@ -3475,3 +3475,465 @@
   gap: 8px;
   flex-shrink: 0;
 }
+
+/* ==================== 3D Interactive Particle Traffic Globe ==================== */
+
+.globe-view-root {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.globe-stage-card {
+  position: relative;
+  padding: 0;
+  overflow: hidden;
+  background: var(--map-canvas-bg);
+  box-shadow: var(--shadow-card);
+}
+
+.globe-top-bar {
+  position: absolute;
+  top: 14px;
+  left: 14px;
+  right: 14px;
+  z-index: 4;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  pointer-events: none;
+}
+
+.globe-top-left,
+.globe-top-right {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  pointer-events: auto;
+}
+
+.globe-mode-switch {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 3px;
+  border-radius: var(--radius-sm);
+  background: var(--map-hud-bg);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  box-shadow: var(--shadow-sm);
+}
+
+.globe-mode-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 5px 10px;
+  border: none;
+  border-radius: var(--radius-xs);
+  background: transparent;
+  color: var(--text-sub);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background 0.16s ease, color 0.16s ease;
+}
+
+.globe-mode-btn:hover {
+  background: var(--surface-hover);
+  color: var(--text);
+}
+
+.globe-mode-btn.active {
+  background: var(--primary);
+  color: var(--on-primary);
+}
+
+.globe-group-select {
+  min-width: 150px;
+  max-width: 240px;
+}
+
+.globe-live-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 10px;
+  border-radius: 999px;
+  background: var(--map-hud-bg);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  box-shadow: var(--shadow-sm);
+  font-size: 11.5px;
+  color: var(--text);
+}
+
+.globe-live-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--success);
+  box-shadow: 0 0 8px var(--success);
+}
+
+.globe-live-sep {
+  color: var(--text-muted);
+}
+
+.globe-controls {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px;
+  border-radius: var(--radius-sm);
+  background: var(--map-hud-bg);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  box-shadow: var(--shadow-sm);
+}
+
+.globe-icon-btn {
+  width: 28px;
+  height: 28px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: none;
+  border-radius: var(--radius-xs);
+  background: transparent;
+  color: var(--text-sub);
+  cursor: pointer;
+  transition: background 0.15s ease, color 0.15s ease;
+}
+
+.globe-icon-btn:hover {
+  background: var(--surface-hover);
+  color: var(--text);
+}
+
+.globe-canvas-wrap {
+  position: relative;
+  width: 100%;
+  height: clamp(390px, 54vh, 520px);
+  user-select: none;
+  touch-action: none;
+}
+
+.globe-canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+  cursor: grab;
+}
+
+.globe-canvas.dragging {
+  cursor: grabbing;
+}
+
+.globe-canvas.hovering {
+  cursor: pointer;
+}
+
+.globe-hud-card {
+  position: absolute;
+  top: 60px;
+  right: 14px;
+  z-index: 3;
+  width: 248px;
+  padding: 12px 14px;
+  border-radius: var(--radius-md);
+  background: var(--map-hud-bg);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+  box-shadow: var(--shadow-sm);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.globe-hud-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.globe-hud-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.globe-hud-flag {
+  font-size: 15px;
+  line-height: 1;
+}
+
+.globe-hud-clear {
+  border: none;
+  background: transparent;
+  color: var(--primary);
+  font-size: 11.5px;
+  font-weight: 500;
+  cursor: pointer;
+  padding: 2px 4px;
+  border-radius: var(--radius-xs);
+}
+
+.globe-hud-clear:hover {
+  background: var(--primary-tint);
+}
+
+.globe-hud-stats {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.globe-hud-stat {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 6px 8px;
+  border-radius: var(--radius-xs);
+  background: var(--surface-tile);
+}
+
+.globe-hud-label {
+  font-size: 10.5px;
+  color: var(--text-muted);
+}
+
+.globe-hud-val {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.globe-hud-current {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 7px 9px;
+  border-radius: var(--radius-xs);
+  background: var(--surface-tile);
+}
+
+.globe-hud-exit {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--text);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.globe-hud-hint {
+  font-size: 11px;
+  color: var(--text-muted);
+  line-height: 1.45;
+}
+
+.globe-hud-action {
+  width: 100%;
+  justify-content: center;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.globe-region-chips {
+  position: absolute;
+  left: 14px;
+  bottom: 14px;
+  right: 14px;
+  z-index: 3;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  pointer-events: none;
+}
+
+.globe-region-chip {
+  pointer-events: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 5px 10px;
+  border: none;
+  border-radius: 999px;
+  background: var(--map-hud-bg);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  box-shadow: var(--shadow-sm);
+  color: var(--text);
+  font-size: 11.5px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: transform 0.15s ease, background 0.15s ease, color 0.15s ease;
+}
+
+.globe-region-chip:hover {
+  transform: translateY(-1px);
+  background: var(--surface-card);
+}
+
+.globe-region-chip.active {
+  background: var(--primary);
+  color: var(--on-primary);
+}
+
+.globe-nodes-card {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.globe-nodes-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.globe-nodes-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.globe-nodes-empty {
+  padding: 20px 12px;
+  text-align: center;
+  font-size: 12.5px;
+  color: var(--text-muted);
+}
+
+.globe-nodes-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+  gap: 10px;
+}
+
+.globe-node-tile {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: var(--radius);
+  background: var(--surface-tile);
+  cursor: pointer;
+  transition: background 0.15s ease, box-shadow 0.15s ease, transform 0.15s ease;
+}
+
+.globe-node-tile:hover {
+  background: var(--surface-tile-hover);
+  box-shadow: var(--shadow-sm);
+  transform: translateY(-1px);
+}
+
+.globe-node-tile.selected {
+  background: var(--primary-tint);
+  box-shadow: 0 0 0 1.5px var(--primary-border), var(--shadow-sm);
+}
+
+.globe-node-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.globe-node-name {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--text);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.globe-node-flag {
+  flex-shrink: 0;
+}
+
+.globe-node-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.globe-node-type {
+  font-size: 11px;
+  color: var(--text-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.globe-node-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.globe-mini-btn {
+  width: 24px;
+  height: 24px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: none;
+  border-radius: var(--radius-xs);
+  background: var(--surface-card);
+  color: var(--text-sub);
+  cursor: pointer;
+  transition: background 0.14s ease, color 0.14s ease;
+}
+
+.globe-mini-btn:hover:not(:disabled) {
+  background: var(--primary);
+  color: var(--on-primary);
+}
+
+.globe-mini-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+@media (max-width: 780px) {
+  .globe-hud-card {
+    position: static;
+    width: auto;
+    margin: 0 12px 12px;
+  }
+
+  .globe-canvas-wrap {
+    height: auto;
+    display: flex;
+    flex-direction: column;
+  }
+
+  .globe-canvas {
+    height: 320px;
+  }
+
+  .globe-region-chips {
+    position: static;
+    padding: 0 12px 12px;
+  }
+}

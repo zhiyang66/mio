@@ -47,7 +47,6 @@ interface SubscriptionsViewProps {
   onEditYaml: (sub: Subscription) => void;
   onRequestDelete: (sub: Subscription) => void;
   onCopyUrl?: (url: string, name: string) => void;
-  onGoSettings: () => void;
   onOpenAddCustomNode?: (preset?: ChainPresetKind) => void;
   onEditCustomNode?: (node: CustomNode) => void;
   onToggleCustomNode?: (id: string, enabled: boolean) => void;
@@ -77,7 +76,6 @@ export function SubscriptionsView({
   onEditYaml,
   onRequestDelete,
   onCopyUrl,
-  onGoSettings,
   onOpenAddCustomNode,
   onEditCustomNode,
   onToggleCustomNode,
@@ -271,34 +269,7 @@ export function SubscriptionsView({
         </div>
       </section>
 
-      {/* Section 2: White Multi-Subscription Mode Bar (Stitch 03_subscriptions exact) */}
-      <section aria-label="订阅启用模式" className="card sub-mode-bar">
-        <div
-          style={{
-            display: "flex",
-            flexWrap: "wrap",
-            alignItems: "center",
-            gap: 8,
-          }}
-        >
-          <span
-            className={`badge ${useClientRules ? "badge-success" : "badge-neutral"}`}
-          >
-            {useClientRules ? "多订阅合并已开启" : "单订阅独占模式"}
-          </span>
-          <span style={{ fontSize: 13, color: "var(--text-sub)" }}>
-            {useClientRules
-              ? "当前使用客户端代理规则与分组，可同时启用多个订阅并合并节点池自动测速切换"
-              : "当前沿用单个订阅自带的分组与规则，仅可激活一个订阅配置"}
-          </span>
-        </div>
-
-        <button type="button" className="text-link" onClick={onGoSettings}>
-          前往设置调整
-        </button>
-      </section>
-
-      {/* Section 3: 2-Column Subscription Cards Grid (Stitch 03_subscriptions exact) */}
+      {/* Section 2: 2-Column Subscription Cards Grid */}
       {filtered.length === 0 ? (
         <section className="card empty-state-box">
           <span className="empty-state-icon">

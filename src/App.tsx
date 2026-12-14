@@ -1434,7 +1434,6 @@ export function App() {
               onCopyUrl={(u, name) => {
                 void handleCopyText(u, `已复制「${name}」订阅链接`);
               }}
-              onGoSettings={() => navigateTab("settings")}
               onOpenAddCustomNode={(preset) =>
                 setCustomNodeModal({ editing: null, preset: preset ?? null })
               }

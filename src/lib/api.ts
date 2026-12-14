@@ -155,7 +155,7 @@ export async function initRuntime(): Promise<RuntimeInfo> {
     currentRuntimeMode = "desktop";
     currentRuntimeInfo = {
       runtime: "desktop",
-      version: "1.2.2",
+      version: "1.2.3",
       arch: "desktop",
       authRequired: false,
       authenticated: true,
@@ -192,7 +192,7 @@ export async function initRuntime(): Promise<RuntimeInfo> {
   currentRuntimeMode = "preview";
   currentRuntimeInfo = {
     runtime: "preview",
-    version: "1.2.2",
+    version: "1.2.3",
     arch: "preview",
     authRequired: false,
     authenticated: true,
@@ -514,7 +514,7 @@ let previewState: AppStateSnapshot = {
   core: {
     running: true,
     version: "v1.19.34",
-    appVersion: "1.2.2",
+    appVersion: "1.2.3",
     binaryPath: "src-tauri/binaries/mihomo-x86_64-unknown-linux-gnu",
     configPath: "~/.config/kaze/runtime/config.yaml",
     dataDir: "~/.config/kaze",
@@ -1766,25 +1766,24 @@ export const api = {
     if (isTauri()) return invoke("check_app_update");
     if (isOpenWrt()) return owrtFetch<AppUpdateInfo>("/api/updates/app");
     return {
-      currentVersion: "1.2.2",
-      latestVersion: "1.2.2",
+      currentVersion: "1.2.3",
+      latestVersion: "1.2.3",
       hasUpdate: false,
-      releaseName: "Mio v1.2.2",
+      releaseName: "Mio v1.2.3",
       releaseNotes: [
-        "### Mio v1.2.2 原生 MCP Server、历史流量统计与跨端自启/静默升级",
-        "- **原生 MCP Server（桌面 & OpenWrt 统一 `POST /mcp`）**：内置 Streamable HTTP / JSON-RPC 2.0 MCP 服务，提供配置查询、规则/覆写管理、路由模拟诊断、节点测速/切换等工具与 `mio://guide/yaml` 实时教程资源，支持设置页一键复制 MCP JSON，且严格执行敏感字段脱敏与跨站/DNS Rebinding 防护。",
-        "- **30 天轻量历史流量统计与首页双栏布局**：桌面端与 OpenWrt 双端记录 30 天每日上下行及应用/设备/落地节点流量排行，结合内核会话总量防漏算，首页升级为实时速率曲线 + 历史统计双栏视图。",
-        "- **Windows 后台静默更新与原生自启修复**：更新缓存统一迁至应用数据目录 `updates/`，Windows 端自动按安装目录匹配 `.msi` / `-setup.exe` 实现静默覆盖升级与自动重启；Windows 改用原生 Win32 注册表 API 管理开机自启（兼容任务管理器禁用状态），并在启动时三端自动修复迁移或更新后的路径。",
-        "- **Linux `.deb` 升级后 TUN 权限自动恢复**：修复 `pkexec` 提权安装时受限 `PATH` 丢失 `setcap` 的问题，新增 `.deb` `postinst` 钩子自动为已授权机器恢复 `cap_net_admin` / `cap_net_bind_service`。",
+        "### Mio v1.2.3 全新 3D 矢量全球节点雷达、路由流转流水线与交互收口",
+        "- **全新 3D 矢量「全球节点雷达」**：以 176 国精确 3D 球面矢量大陆与国界轮廓全面取代旧版 2D 世界地图，采用左满屏地球 + 右可收起/展开独立滚动节点面板的双栏驾驶舱布局，内置 6 套工作室主题光照、默认勾选的「实时流向」飞线开关、文字标签/雷达光点/国家板块三合一点击选中及全量/按地区延迟测速。",
+        "- **可视化「路由流转流水线」**：规则页分流模拟诊断与连接页活跃/历史/按进程明细全面升级为多阶段路由流转卡片，直观呈现请求来源、运行模式、命中规则、策略分组链、链式前置中转与物理出口，支持一键触发出口 IP 与解锁探测。",
+        "- **设置与订阅体验收口及发布前稳定性加固**：多合一合并模式主控开关回迁设置页并清理订阅页冗余横幅；修复雷达冷启动画布未挂载、「全部物理节点」测速流式刷新、触控板慢拖误触、Firefox 滚轮缩放与键盘无障碍焦点等边界问题。",
       ].join("\n"),
       publishedAt: new Date().toISOString(),
       htmlUrl: "https://github.com/zhiyang66/mio/releases",
-      assetName: "Mio_1.2.2_amd64.deb",
+      assetName: "Mio_1.2.3_amd64.deb",
       assetSize: 26_800_000,
       downloadUrl:
-        "https://github.com/zhiyang66/mio/releases/download/v1.2.2/Mio_1.2.2_amd64.deb",
+        "https://github.com/zhiyang66/mio/releases/download/v1.2.3/Mio_1.2.3_amd64.deb",
       repoUrl: "https://github.com/zhiyang66/mio",
-      message: "当前已是最新版本 v1.2.2",
+      message: "当前已是最新版本 v1.2.3",
     };
   },
   async downloadAppUpdate(
@@ -2077,7 +2076,7 @@ export const api = {
         encrypted: Boolean(passphrase),
         exportedAt: new Date().toISOString().slice(0, 19).replace("T", " "),
         sourcePlatform: "preview-web",
-        sourceAppVersion: "1.2.2",
+        sourceAppVersion: "1.2.3",
         scopes,
         payload: {
           subscriptions: scopes.subscriptions ? previewState.config.subscriptions : undefined,
@@ -2120,7 +2119,7 @@ export const api = {
       needsPassphrase: Boolean(parsed.encrypted && !passphrase),
       exportedAt: parsed.exportedAt || "刚刚",
       sourcePlatform: parsed.sourcePlatform || "linux-x86_64",
-      sourceAppVersion: parsed.sourceAppVersion || "1.2.2",
+      sourceAppVersion: parsed.sourceAppVersion || "1.2.3",
       availableScopes: parsed.scopes || {
         subscriptions: true,
         manualRules: true,

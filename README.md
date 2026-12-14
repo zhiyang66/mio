@@ -30,12 +30,12 @@
 ### 1. 多订阅池编排、链式代理与全球节点雷达
 - **多合一合并 & 单订阅独占无缝切换**：支持远程订阅链接（自动识别机场名、解析 `Subscription-Userinfo` 响应头及 YAML 信息节点展示流量进度条与到期天数）与本地 YAML 拖拽导入；自动合并订阅 `hosts` 映射，按「主力 / 备用」编排双层 `fallback + url-test` 自动容灾。
 - **小白友好链式代理（`dialer-proxy`）与独立节点导入**：三步可视化向导支持从已有订阅克隆落地节点，或直接粘贴 `vless://`（含 Reality/XTLS）、`vmess://`、`trojan://`、`ss://`、`hy2://`、`socks5://`、`http://` 与 `ip:port:user:pass` 住宅代理，自动生成防自循环隐藏中转组 `__MioRelay_N`。
-- **全球节点拓扑雷达 & 单节点静默解锁探测**：离线内置 Natural Earth 110m 全球 176 国精确轮廓地图，按国家聚合节点并渲染延迟光点；支持通过隔离的回环探针通道（`__mio_probe_in` + `__MioProbe`）静默探测任意单节点的真实出口 IP、归属地、ASN、住宅倾向及 **OpenAI / Claude / Gemini / YouTube / Netflix / Disney+** 解锁状态，全程不切换、不打断当前上网线路。
+- **3D 矢量全球节点雷达 & 单节点静默解锁探测**：离线内置 Natural Earth 110m 全球 176 国 3D 球面矢量地球（`worldGlobeGeo.json`），采用左满屏交互式 3D 地球 + 右可收起节点态势面板双栏驾驶舱，支持 6 套主题光照、活跃国家轮廓染色、默认开启的实时代理流量大圆飞线、文字标签/光点/国家板块三合一点击聚焦与全量/分地区流式测速；同时支持通过隔离回环探针通道（`__mio_probe_in` + `__MioProbe`）静默探测任意单节点的真实出口 IP、归属地、ASN、住宅倾向及 **OpenAI / Claude / Gemini / YouTube / Netflix / Disney+** 解锁状态，全程不切换、不打断当前上网线路。
 
 ### 2. 四层规则引擎、内置规则集与分流模拟诊断
 - **清晰优先级模型**：统一按 `① 局域网设备策略（OpenWrt）` → `② 我的手动规则` → `③ 客户端内置规则 / 订阅规则` → `④ 兜底策略` 生效，规则页采用独立 Tab 彻底分离「我的规则」「内置场景规则」「内置规则集」。
 - **25 份内置 `.mrs` 规则集 & 十万级高性能查阅**：编译期随包内嵌 `MetaCubeX/meta-rules-dat` 二进制规则集（覆盖 AI 服务含 Antigravity/OpenAI/Claude/Google、流媒体、社交通讯、GitHub、苹果与微软、游戏、广告拦截及国内直连），桌面端支持按需懒解码 + 有界 LRU 缓存跨全量规则集高速检索，并可一键「迁入我的规则」覆写策略。
-- **离线分流模拟诊断**：在规则页输入任意域名、IPv4/IPv6（及桌面进程名 / OpenWrt 设备 IP），实时推演命中规则、解析链与最终落地节点，并支持一键覆写为自定义规则。
+- **可视化路由流转流水线 & 离线分流模拟诊断**：在规则页输入任意域名、IPv4/IPv6（及桌面进程名 / OpenWrt 设备 IP），实时以多阶段可视化流水线推演命中规则、策略分组链、链式前置中转与最终落地节点并支持一键覆写；连接页活跃/历史/按进程连接同样支持展开路由流转流水线与一键出口解锁探测。
 
 ### 3. 实时连接监测、30 天历史流量统计与原生跨端进程管理
 - **Rust 后端常驻连接追踪（后台不丢记录）**：桌面端内置 `500ms` 轻量后台连接追踪器与 `300` 条已关闭环形缓冲，即使窗口最小化到托盘或被全屏应用遮挡，也能在零 WebView2 唤醒开销下持续记录最近关闭的连接。
@@ -81,7 +81,7 @@
 
 ```mermaid
 flowchart TB
-    UI["React 19 + TypeScript 控制面板<br/>(6 套主题 · 全球地图雷达 · 规则诊断 · 链式代理 · 覆写编辑器)"]
+    UI["React 19 + TypeScript 控制面板<br/>(6 套主题 · 3D 全球节点雷达 · 路由流水线 · 链式代理 · 覆写编辑器)"]
 
     subgraph Desktop["桌面端 (Tauri v2 · Windows / macOS / Linux)"]
         Tauri["src-tauri<br/>系统托盘 · 原生系统代理 · TUN 提权 · 自启 · 自动安装"]
@@ -199,7 +199,7 @@ Mio 原生支持让 Claude Code、Codex、Cursor、Antigravity 等本地 AI 编�
 ├── openwrt/                   # OpenWrt 静态 musl Web 服务、UCI/procd/LuCI 集成
 │   ├── files/                 # LuCI 视图、init.d 脚本、UCI 默认配置
 │   └── server/src/            # Axum 路由、fw4 透明代理、设备分流与安全自升级
-├── src/                       # React 19 + TypeScript 前端界面
+├── src/                       # React 19 + TypeScript 前端界面（3D 球面雷达 GlobeView · 路由流水线 RoutePipeline）
 ├── docs/AI_GUIDE.md           # 完整 AI 运维接口与 YAML 覆写参考手册
 ├── llms.txt                   # 面向 LLM / AI Agent 的精简项目索引
 └── scripts/                   # Mihomo 内核下载、OpenWrt .ipk 打包与世界地图生成脚本
@@ -248,8 +248,8 @@ cargo test --manifest-path openwrt/server/Cargo.toml
 npm run tauri build
 
 # 推送版本标签触发 GitHub Actions 全平台（Windows / macOS / Linux / OpenWrt）自动构建与 Release
-git tag -a v1.2.2 -m "发布 v1.2.2"
-git push origin v1.2.2
+git tag -a v1.2.3 -m "发布 v1.2.3"
+git push origin v1.2.3
 ```
 
 ---

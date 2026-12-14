@@ -93,6 +93,8 @@ const ORIGIN_LON = 106.5;
 const ORIGIN_LAT = 33.0;
 const DEFAULT_ROT_LON = 108;
 const DEFAULT_ROT_LAT = 20;
+const MIN_ZOOM = 0.78;
+const MAX_ZOOM = 1.85;
 
 function lonLatToUnit(lonDeg: number, latDeg: number): [number, number, number] {
   const phi = latDeg * DEG2RAD;
@@ -465,11 +467,14 @@ export function GlobeView({
     velLon: 0,
     velLat: 0,
     zoom: 1,
+    targetZoom: 1,
     dragging: false,
     dragMoved: false,
     lastX: 0,
     lastY: 0,
+    pinchDist: 0,
   });
+  const activePointersRef = useRef<Map<number, { x: number; y: number }>>(new Map());
 
   const renderDataRef = useRef({
     clusters,
@@ -502,15 +507,15 @@ export function GlobeView({
     setSelectedRegionCode(null);
     camRef.current.targetLon = DEFAULT_ROT_LON;
     camRef.current.targetLat = DEFAULT_ROT_LAT;
-    camRef.current.zoom = 1;
+    camRef.current.targetZoom = 1;
     camRef.current.velLon = 0;
     camRef.current.velLat = 0;
   };
 
   const handleZoomStep = (delta: number) => {
-    camRef.current.zoom = Math.max(
-      0.82,
-      Math.min(1.45, camRef.current.zoom + delta),
+    camRef.current.targetZoom = Math.max(
+      MIN_ZOOM,
+      Math.min(MAX_ZOOM, camRef.current.targetZoom + delta),
     );
   };
 
@@ -613,6 +618,14 @@ export function GlobeView({
 
       const cam = camRef.current;
       const data = renderDataRef.current;
+
+      // Smoothly ease zoom toward targetZoom
+      const zoomDiff = cam.targetZoom - cam.zoom;
+      if (Math.abs(zoomDiff) > 0.0008) {
+        cam.zoom += zoomDiff * (1 - Math.exp(-12 * dt));
+      } else {
+        cam.zoom = cam.targetZoom;
+      }
 
       // Update camera rotation / inertia / smooth target focus
       if (!cam.dragging) {
@@ -1163,12 +1176,26 @@ export function GlobeView({
       }
     };
 
+    const handleWheel = (e: WheelEvent) => {
+      e.preventDefault();
+      // Trackpad pinch sets ctrlKey=true with smaller deltaY; mouse wheel uses larger deltaY
+      const factor = e.ctrlKey ? 0.0085 : 0.0016;
+      const rawStep = -e.deltaY * factor;
+      const clampedStep = Math.max(-0.22, Math.min(0.22, rawStep));
+      camRef.current.targetZoom = Math.max(
+        MIN_ZOOM,
+        Math.min(MAX_ZOOM, camRef.current.targetZoom + clampedStep),
+      );
+    };
+
+    canvas.addEventListener("wheel", handleWheel, { passive: false });
     document.addEventListener("visibilitychange", handleVisibilityChange);
     startLoop();
 
     return () => {
       disposed = true;
       stopLoop();
+      canvas.removeEventListener("wheel", handleWheel);
       document.removeEventListener("visibilitychange", handleVisibilityChange);
       resizeObserver.disconnect();
       themeObserver.disconnect();
@@ -1195,21 +1222,57 @@ export function GlobeView({
     return null;
   };
 
+  const getPinchDistance = (): number => {
+    const pts = Array.from(activePointersRef.current.values());
+    if (pts.length < 2) return 0;
+    return Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
+  };
+
   const handlePointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
     e.currentTarget.setPointerCapture(e.pointerId);
-    camRef.current.dragging = true;
-    camRef.current.dragMoved = false;
-    camRef.current.lastX = e.clientX;
-    camRef.current.lastY = e.clientY;
-    camRef.current.targetLon = null;
-    camRef.current.targetLat = null;
-    camRef.current.velLon = 0;
-    camRef.current.velLat = 0;
+    activePointersRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+
+    const cam = camRef.current;
+    cam.targetLon = null;
+    cam.targetLat = null;
+    cam.velLon = 0;
+    cam.velLat = 0;
+
+    if (activePointersRef.current.size >= 2) {
+      cam.pinchDist = getPinchDistance();
+      cam.dragMoved = true;
+      cam.dragging = false;
+      setIsDragging(false);
+      return;
+    }
+
+    cam.dragging = true;
+    cam.dragMoved = false;
+    cam.lastX = e.clientX;
+    cam.lastY = e.clientY;
     setIsDragging(true);
   };
 
   const handlePointerMove = (e: React.PointerEvent<HTMLCanvasElement>) => {
     const cam = camRef.current;
+    if (activePointersRef.current.has(e.pointerId)) {
+      activePointersRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    }
+
+    if (activePointersRef.current.size >= 2) {
+      const nextDist = getPinchDistance();
+      if (cam.pinchDist > 8 && nextDist > 8) {
+        const ratio = nextDist / cam.pinchDist;
+        cam.targetZoom = Math.max(
+          MIN_ZOOM,
+          Math.min(MAX_ZOOM, cam.targetZoom * ratio),
+        );
+      }
+      cam.pinchDist = nextDist;
+      cam.dragMoved = true;
+      return;
+    }
+
     if (cam.dragging) {
       const dx = e.clientX - cam.lastX;
       const dy = e.clientY - cam.lastY;
@@ -1236,8 +1299,24 @@ export function GlobeView({
     if (e.currentTarget.hasPointerCapture(e.pointerId)) {
       e.currentTarget.releasePointerCapture(e.pointerId);
     }
-    const wasClick = !camRef.current.dragMoved;
-    camRef.current.dragging = false;
+    activePointersRef.current.delete(e.pointerId);
+
+    const cam = camRef.current;
+    if (activePointersRef.current.size < 2) {
+      cam.pinchDist = 0;
+    }
+
+    if (activePointersRef.current.size === 1) {
+      const remaining = Array.from(activePointersRef.current.values())[0];
+      cam.dragging = true;
+      cam.lastX = remaining.x;
+      cam.lastY = remaining.y;
+      setIsDragging(true);
+      return;
+    }
+
+    const wasClick = !cam.dragMoved;
+    cam.dragging = false;
     setIsDragging(false);
 
     if (wasClick) {
@@ -1474,7 +1553,7 @@ export function GlobeView({
                 )}
 
                 <div className="globe-hud-hint">
-                  拖拽 360° 旋转 · 点击光点聚焦区域与节点
+                  拖拽旋转 · 滚轮/双指缩放 · 点击光点聚焦
                 </div>
               </>
             )}

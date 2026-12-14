@@ -129,6 +129,7 @@ export function App() {
   const [yamlPayload, setYamlPayload] = useState<SubscriptionYamlPayload | null>(null);
   const [importLocalOpen, setImportLocalOpen] = useState(false);
   const [logsModalOpen, setLogsModalOpen] = useState(false);
+  const [globeActive, setGlobeActive] = useState(false);
   const [genYamlPreview, setGenYamlPreview] = useState<string | null>(null);
   const [customNodeModal, setCustomNodeModal] = useState<{
     editing: CustomNode | null;
@@ -250,6 +251,7 @@ export function App() {
     authRequired,
     authenticated,
     logsModalOpen,
+    globeActive: tab === "proxies" && globeActive,
     windowVisible,
     onBootPoll: () => void loadAllRef.current(),
   });
@@ -1351,9 +1353,11 @@ export function App() {
               useClientRules={settings.useClientRules}
               activeSingleSubId={settings.activeSingleSubId}
               running={state.core.running}
+              windowVisible={windowVisible}
               runtimeMode={runtimeMode}
               connections={connections}
               traffic={traffic}
+              onGlobeActiveChange={setGlobeActive}
               searchQuery={searchQuery}
               testingNodes={testingNodes}
               groupTestProgress={groupTestProgress}

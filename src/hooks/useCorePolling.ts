@@ -38,6 +38,7 @@ interface UseCorePollingOptions {
   authRequired: boolean;
   authenticated: boolean;
   logsModalOpen: boolean;
+  globeActive?: boolean;
   windowVisible: boolean;
   onBootPoll: () => void;
 }
@@ -49,6 +50,7 @@ export function useCorePolling({
   authRequired,
   authenticated,
   logsModalOpen,
+  globeActive = false,
   windowVisible,
   onBootPoll,
 }: UseCorePollingOptions) {
@@ -77,9 +79,16 @@ export function useCorePolling({
   const coreRunning = Boolean(state?.core.running);
   const hasBootError = Boolean(state?.core.lastError);
   const hasBinary = Boolean(state?.core.binaryPath);
-  const needsTraffic = tab === "home" || tab === "connections";
+  const needsTraffic =
+    tab === "home" || tab === "connections" || (tab === "proxies" && globeActive);
   const connPollMs =
-    tab === "connections" ? 1000 : tab === "home" ? 4000 : 8000;
+    tab === "connections"
+      ? 1000
+      : tab === "proxies" && globeActive
+        ? 2500
+        : tab === "home"
+          ? 4000
+          : 8000;
 
   const seedPreviewTraffic = useCallback(() => {
     setDownHistory(PREVIEW_SEED_DOWN);

@@ -3616,8 +3616,13 @@
 .globe-canvas-wrap {
   position: relative;
   width: 100%;
-  height: clamp(390px, 54vh, 520px);
   user-select: none;
+}
+
+.globe-canvas-box {
+  position: relative;
+  width: 100%;
+  height: clamp(390px, 54vh, 520px);
   touch-action: none;
 }
 
@@ -3831,8 +3836,12 @@
   padding: 10px 12px;
   border-radius: var(--radius);
   background: var(--surface-tile);
-  cursor: pointer;
+  cursor: default;
   transition: background 0.15s ease, box-shadow 0.15s ease, transform 0.15s ease;
+}
+
+.globe-node-tile.clickable {
+  cursor: pointer;
 }
 
 .globe-node-tile:hover {
@@ -3923,12 +3932,11 @@
   }
 
   .globe-canvas-wrap {
-    height: auto;
     display: flex;
     flex-direction: column;
   }
 
-  .globe-canvas {
+  .globe-canvas-box {
     height: 320px;
   }
 

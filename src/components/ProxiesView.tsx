@@ -44,7 +44,9 @@ interface ProxiesViewProps {
   useClientRules: boolean;
   activeSingleSubId?: string | null;
   running: boolean;
+  windowVisible?: boolean;
   runtimeMode?: "desktop" | "openwrt" | "preview";
+  onGlobeActiveChange?: (active: boolean) => void;
   connections?: ConnectionsSnapshot;
   traffic?: TrafficSnapshot;
   searchQuery: string;
@@ -340,9 +342,11 @@ export function ProxiesView({
   useClientRules,
   activeSingleSubId,
   running,
+  windowVisible = true,
   runtimeMode,
   connections,
   traffic,
+  onGlobeActiveChange,
   searchQuery,
   testingNodes,
   groupTestProgress,
@@ -359,6 +363,11 @@ export function ProxiesView({
   onProbeNode,
 }: ProxiesViewProps) {
   const [subView, setSubView] = useState<ProxiesSubView>("groups");
+
+  useEffect(() => {
+    onGlobeActiveChange?.(subView === "globe");
+    return () => onGlobeActiveChange?.(false);
+  }, [subView, onGlobeActiveChange]);
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
   const [regionByGroup, setRegionByGroup] = useState<Record<string, string>>({});
   const [subFilterByGroup, setSubFilterByGroup] = useState<Record<string, string>>({});
@@ -582,6 +591,7 @@ export function ProxiesView({
         <GlobeView
           proxies={proxies}
           running={running}
+          windowVisible={windowVisible}
           runtimeMode={runtimeMode}
           connections={connections}
           traffic={traffic}

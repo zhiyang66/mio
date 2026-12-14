@@ -21,9 +21,11 @@ import {
   type GeoRegionSpec,
 } from "../lib/geoNodes";
 import {
+  clusterLatencyTier,
   delayBadgeClass,
   isPhysicalNode,
   splitNodePrefix,
+  tierColor,
 } from "../lib/proxyNodes";
 import { SelectMenu, type SelectOption } from "./SelectMenu";
 import type {
@@ -31,13 +33,15 @@ import type {
   ProxiesOverview,
   ProxyGroupItem,
   ProxyNodeItem,
+  RuntimeMode,
   TrafficSnapshot,
 } from "../types";
 
 export interface GlobeViewProps {
   proxies: ProxiesOverview;
   running: boolean;
-  runtimeMode?: "desktop" | "openwrt" | "preview";
+  windowVisible?: boolean;
+  runtimeMode?: RuntimeMode;
   connections?: ConnectionsSnapshot;
   traffic?: TrafficSnapshot;
   searchQuery: string;
@@ -55,6 +59,7 @@ interface RegionCluster {
   bestNode: ProxyNodeItem | null;
   bestDelay: number | null;
   aliveCount: number;
+  unhealthyCount: number;
   activeConnections: number;
   activeBytes: number;
   hasSelectedNode: boolean;
@@ -64,17 +69,11 @@ interface RegionCluster {
 }
 
 interface GlobePalette {
-  bg: string;
   glowCenter: string;
-  landBase: string;
   graticule: string;
   origin: string;
   primary: string;
-  success: string;
-  warning: string;
-  error: string;
   download: string;
-  upload: string;
   labelBg: string;
   labelFg: string;
   isDark: boolean;
@@ -95,6 +94,7 @@ const DEFAULT_ROT_LON = 108;
 const DEFAULT_ROT_LAT = 20;
 const MIN_ZOOM = 0.78;
 const MAX_ZOOM = 1.85;
+const ALL_NODES_KEY = "__all__";
 
 function lonLatToUnit(lonDeg: number, latDeg: number): [number, number, number] {
   const phi = latDeg * DEG2RAD;
@@ -105,7 +105,7 @@ function lonLatToUnit(lonDeg: number, latDeg: number): [number, number, number] 
 
 const ORIGIN_UNIT = lonLatToUnit(ORIGIN_LON, ORIGIN_LAT);
 
-// Cached unit-sphere coordinates [x0, y0, z0, x1, y1, z1, ...] sampled once from worldCountries.json
+// Cached unit-sphere coordinates [x0, y0, z0, ...] sampled once from worldCountries.json
 let cachedLandPoints: Float32Array | null = null;
 
 function getLandPoints(): Float32Array {
@@ -144,7 +144,7 @@ function getLandPoints(): Float32Array {
     const latDeg = Math.asin(y) / DEG2RAD;
     if (latDeg < -57 || latDeg > 82) continue;
     const theta = goldenAngle * i;
-    let lonDeg = ((theta / DEG2RAD) % 360 + 540) % 360 - 180;
+    let lonDeg = (((theta / DEG2RAD) % 360) + 540) % 360 - 180;
     if (lonDeg === -180) lonDeg = 180;
 
     const [px, py] = projectLonLat(lonDeg, latDeg);
@@ -162,34 +162,28 @@ function getLandPoints(): Float32Array {
 }
 
 function readGlobePalette(): GlobePalette {
-  const style = getComputedStyle(document.documentElement);
+  const root = document.documentElement;
+  const style = getComputedStyle(root);
   const pick = (name: string, fallback: string) =>
     style.getPropertyValue(name).trim() || fallback;
-  const themeAttr = document.documentElement.getAttribute("data-theme") || "";
+
+  const themeMode = root.getAttribute("data-theme-mode");
   const isDark =
-    themeAttr === "dark" ||
-    themeAttr === "midnight" ||
-    themeAttr === "aurora" ||
-    document.documentElement.classList.contains("dark");
+    themeMode === "dark" ||
+    (themeMode !== "light" && root.classList.contains("dark"));
 
   return {
-    bg: pick("--map-canvas-bg", isDark ? "#0d1322" : "#eef4ff"),
     glowCenter: pick(
       "--map-glow-center",
       isDark ? "rgba(96, 165, 250, 0.22)" : "rgba(59, 130, 246, 0.16)",
     ),
-    landBase: pick("--map-land-fill", isDark ? "#60a5fa" : "#4b7be5"),
     graticule: pick(
       "--map-graticule",
       isDark ? "rgba(148, 163, 184, 0.14)" : "rgba(71, 85, 105, 0.14)",
     ),
     origin: pick("--map-origin-color", "#22d3ee"),
     primary: pick("--primary", "#3b82f6"),
-    success: pick("--success", "#10b981"),
-    warning: pick("--warning", "#f59e0b"),
-    error: pick("--error", "#ef4444"),
     download: pick("--download", "#38bdf8"),
-    upload: pick("--upload", "#a855f7"),
     labelBg: pick(
       "--map-label-bg",
       isDark ? "rgba(15, 23, 42, 0.84)" : "rgba(255, 255, 255, 0.88)",
@@ -229,12 +223,38 @@ function rgba(rgb: [number, number, number], alpha: number): string {
   return `rgba(${rgb[0]}, ${rgb[1]}, ${rgb[2]}, ${alpha.toFixed(3)})`;
 }
 
+function drawRoundedRect(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+  r: number,
+) {
+  if (typeof ctx.roundRect === "function") {
+    ctx.beginPath();
+    ctx.roundRect(x, y, w, h, r);
+    return;
+  }
+  const radius = Math.min(r, w / 2, h / 2);
+  ctx.beginPath();
+  ctx.moveTo(x + radius, y);
+  ctx.arcTo(x + w, y, x + w, y + h, radius);
+  ctx.arcTo(x + w, y + h, x, y + h, radius);
+  ctx.arcTo(x, y + h, x, y, radius);
+  ctx.arcTo(x, y, x + w, y, radius);
+  ctx.closePath();
+}
+
 function slerpUnit(
   a: [number, number, number],
   b: [number, number, number],
   t: number,
 ): [number, number, number] {
-  const dot = Math.max(-1, Math.min(1, a[0] * b[0] + a[1] * b[1] + a[2] * b[2]));
+  const dot = Math.max(
+    -1,
+    Math.min(1, a[0] * b[0] + a[1] * b[1] + a[2] * b[2]),
+  );
   const omega = Math.acos(dot);
   if (omega < 0.001) return a;
   const sinOmega = Math.sin(omega);
@@ -248,7 +268,7 @@ function slerpUnit(
 }
 
 function normalizeLon(deg: number): number {
-  let v = ((deg + 180) % 360 + 360) % 360 - 180;
+  let v = (((deg + 180) % 360) + 360) % 360 - 180;
   if (v === -180) v = 180;
   return v;
 }
@@ -257,9 +277,15 @@ function shortestLonDelta(fromDeg: number, toDeg: number): number {
   return normalizeLon(toDeg - fromDeg);
 }
 
+function prefersReducedMotion(): boolean {
+  if (typeof window === "undefined" || !window.matchMedia) return false;
+  return window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+}
+
 export function GlobeView({
   proxies,
   running,
+  windowVisible = true,
   runtimeMode = "desktop",
   connections,
   traffic,
@@ -271,15 +297,21 @@ export function GlobeView({
 }: GlobeViewProps) {
   const [mode, setMode] = useState<GlobeMode>("flow");
   const [selectedGroupName, setSelectedGroupName] = useState<string>("");
-  const [selectedRegionCode, setSelectedRegionCode] = useState<string | null>(null);
-  const [hoveredRegionCode, setHoveredRegionCode] = useState<string | null>(null);
-  const [autoRotate, setAutoRotate] = useState<boolean>(true);
+  const [selectedRegionCode, setSelectedRegionCode] = useState<string | null>(
+    null,
+  );
+  const [hoveredRegionCode, setHoveredRegionCode] = useState<string | null>(
+    null,
+  );
+  const [autoRotate, setAutoRotate] = useState<boolean>(
+    () => !prefersReducedMotion(),
+  );
   const [isDragging, setIsDragging] = useState<boolean>(false);
 
-  const stageRef = useRef<HTMLDivElement | null>(null);
+  const canvasBoxRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
 
-  // Selectable groups (prefer Selector groups, fallback to any group with physical nodes)
+  // Groups that contain physical nodes
   const candidateGroups = useMemo<ProxyGroupItem[]>(() => {
     const withNodes = proxies.groups.filter((g) =>
       g.nodes.some((n) => isPhysicalNode(n)),
@@ -287,31 +319,76 @@ export function GlobeView({
     return withNodes.length > 0 ? withNodes : proxies.groups;
   }, [proxies.groups]);
 
-  const activeGroup = useMemo<ProxyGroupItem | null>(() => {
-    if (candidateGroups.length === 0) return null;
-    if (selectedGroupName) {
-      const found = candidateGroups.find((g) => g.name === selectedGroupName);
-      if (found) return found;
+  const effectiveGroupKey = useMemo<string>(() => {
+    if (selectedGroupName === ALL_NODES_KEY) return ALL_NODES_KEY;
+    if (
+      selectedGroupName &&
+      candidateGroups.some((g) => g.name === selectedGroupName)
+    ) {
+      return selectedGroupName;
     }
     const firstSelector = candidateGroups.find(
       (g) => g.groupType.toLowerCase() === "selector",
     );
-    return firstSelector ?? candidateGroups[0];
+    return firstSelector?.name ?? candidateGroups[0]?.name ?? ALL_NODES_KEY;
   }, [candidateGroups, selectedGroupName]);
 
+  const activeGroup = useMemo<ProxyGroupItem | null>(() => {
+    if (effectiveGroupKey === ALL_NODES_KEY) return null;
+    return candidateGroups.find((g) => g.name === effectiveGroupKey) ?? null;
+  }, [candidateGroups, effectiveGroupKey]);
+
+  const canSelectInGroup = Boolean(
+    activeGroup && activeGroup.groupType.toLowerCase() === "selector",
+  );
+
   const groupOptions = useMemo<SelectOption[]>(
-    () =>
-      candidateGroups.map((g) => ({
+    () => [
+      { value: ALL_NODES_KEY, label: "全部物理节点" },
+      ...candidateGroups.map((g) => ({
         value: g.name,
-        label: g.resolvedNow || g.now ? `${g.name} (${g.resolvedNow || g.now})` : g.name,
+        label:
+          g.resolvedNow || g.now
+            ? `${g.name} (${g.resolvedNow || g.now})`
+            : g.name,
       })),
+    ],
     [candidateGroups],
   );
 
-  // Aggregate active connections by exit node & region
+  // Deduplicated all physical nodes across overview
+  const allPhysicalNodes = useMemo<ProxyNodeItem[]>(() => {
+    const seen = new Map<string, ProxyNodeItem>();
+    const raw = proxies.allNodes ?? [];
+    for (const n of raw) {
+      if (isPhysicalNode(n) && !seen.has(n.name)) seen.set(n.name, n);
+    }
+    if (seen.size === 0) {
+      for (const g of proxies.groups) {
+        for (const n of g.nodes) {
+          if (isPhysicalNode(n) && !seen.has(n.name)) seen.set(n.name, n);
+        }
+      }
+    }
+    return Array.from(seen.values());
+  }, [proxies.allNodes, proxies.groups]);
+
+  // Scoped physical nodes for current view
+  const physicalNodes = useMemo<ProxyNodeItem[]>(() => {
+    if (!activeGroup) return allPhysicalNodes;
+    return activeGroup.nodes.filter((n) => isPhysicalNode(n));
+  }, [activeGroup, allPhysicalNodes]);
+
+  const scopedNodeNames = useMemo(
+    () => new Set(physicalNodes.map((n) => n.name)),
+    [physicalNodes],
+  );
+
+  // Aggregate active connections strictly aligned with current scope (all vs activeGroup)
   const activeConnStats = useMemo(() => {
     const byRegion = new Map<string, { count: number; bytes: number }>();
     const byNode = new Map<string, { count: number; bytes: number }>();
+    let scopedProxyConns = 0;
     let totalProxyConns = 0;
 
     const list = connections?.connections ?? [];
@@ -319,15 +396,24 @@ export function GlobeView({
       if (!c.chains || c.chains.length === 0) continue;
       // Backend already reversed chains to [topGroup, ..., actualExitNode]
       const exitNode = c.chains[c.chains.length - 1];
+      const upper = (exitNode || "").trim().toUpperCase();
       if (
-        !exitNode ||
-        exitNode === "DIRECT" ||
-        exitNode === "REJECT" ||
-        exitNode === "REJECT-DROP"
+        !upper ||
+        upper === "DIRECT" ||
+        upper === "REJECT" ||
+        upper === "REJECT-DROP" ||
+        upper === "PASS" ||
+        upper === "COMPATIBLE"
       ) {
         continue;
       }
       totalProxyConns += 1;
+
+      if (activeGroup && !scopedNodeNames.has(exitNode)) {
+        continue;
+      }
+
+      scopedProxyConns += 1;
       const bytes = (c.upload || 0) + (c.download || 0);
       const prevNode = byNode.get(exitNode);
       if (prevNode) {
@@ -349,19 +435,22 @@ export function GlobeView({
       }
     }
 
-    return { byRegion, byNode, totalProxyConns };
-  }, [connections]);
+    return { byRegion, byNode, scopedProxyConns, totalProxyConns };
+  }, [connections, activeGroup, scopedNodeNames]);
 
-  // Build region clusters from activeGroup (or all physical nodes)
-  const { clusters, physicalNodes, activeExitName } = useMemo(() => {
-    const sourceNodes: ProxyNodeItem[] = activeGroup
-      ? activeGroup.nodes.filter((n) => isPhysicalNode(n))
-      : (proxies.allNodes ?? []).filter((n) => isPhysicalNode(n));
+  // Build region clusters from scoped physical nodes
+  const { clusters, activeExitName } = useMemo(() => {
+    const currentExit = activeGroup
+      ? activeGroup.resolvedNow || activeGroup.now || null
+      : proxies.groups.find((g) => g.groupType.toLowerCase() === "selector")
+          ?.resolvedNow ||
+        proxies.groups[0]?.resolvedNow ||
+        proxies.groups[0]?.now ||
+        null;
 
-    const currentExit = activeGroup?.resolvedNow || activeGroup?.now || null;
     const map = new Map<string, RegionCluster>();
 
-    for (const node of sourceNodes) {
+    for (const node of physicalNodes) {
       const geo = detectNodeGeoRegion(node.name);
       if (!geo) continue;
 
@@ -375,6 +464,7 @@ export function GlobeView({
           bestNode: null,
           bestDelay: null,
           aliveCount: 0,
+          unhealthyCount: 0,
           activeConnections: connStat?.count ?? 0,
           activeBytes: connStat?.bytes ?? 0,
           hasSelectedNode: false,
@@ -395,6 +485,8 @@ export function GlobeView({
           cluster.bestDelay = node.delay;
           cluster.bestNode = node;
         }
+      } else if (node.alive === false) {
+        cluster.unhealthyCount += 1;
       }
     }
 
@@ -402,12 +494,11 @@ export function GlobeView({
       if (!c.bestNode && c.nodes.length > 0) {
         c.bestNode = c.nodes[0];
       }
-      // Sort nodes inside cluster: selected first, then lowest delay
       c.nodes.sort((a, b) => {
         if (currentExit && a.name === currentExit) return -1;
         if (currentExit && b.name === currentExit) return 1;
-        const da = a.delay && a.delay > 0 ? a.delay : 99999;
-        const db = b.delay && b.delay > 0 ? b.delay : 99999;
+        const da = a.delay && a.delay > 0 ? a.delay : a.alive === false ? 999999 : 99999;
+        const db = b.delay && b.delay > 0 ? b.delay : b.alive === false ? 999999 : 99999;
         if (da !== db) return da - db;
         return a.name.localeCompare(b.name);
       });
@@ -426,10 +517,9 @@ export function GlobeView({
 
     return {
       clusters: list,
-      physicalNodes: sourceNodes,
       activeExitName: currentExit,
     };
-  }, [activeGroup, proxies.allNodes, activeConnStats]);
+  }, [activeGroup, physicalNodes, proxies.groups, activeConnStats]);
 
   // Clear selected region if it disappeared after group switch
   useEffect(() => {
@@ -446,6 +536,15 @@ export function GlobeView({
     if (!code) return null;
     return clusters.find((c) => c.region.code === code) ?? null;
   }, [clusters, selectedRegionCode, hoveredRegionCode]);
+
+  const inspectedTier = useMemo(() => {
+    if (!inspectedCluster) return "untested" as const;
+    return clusterLatencyTier(
+      inspectedCluster.bestDelay,
+      inspectedCluster.aliveCount,
+      inspectedCluster.unhealthyCount,
+    );
+  }, [inspectedCluster]);
 
   const displayedNodes = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -474,7 +573,9 @@ export function GlobeView({
     lastY: 0,
     pinchDist: 0,
   });
-  const activePointersRef = useRef<Map<number, { x: number; y: number }>>(new Map());
+  const activePointersRef = useRef<Map<number, { x: number; y: number }>>(
+    new Map(),
+  );
 
   const renderDataRef = useRef({
     clusters,
@@ -483,6 +584,7 @@ export function GlobeView({
     selectedRegionCode,
     hoveredRegionCode,
     originLabel: runtimeMode === "openwrt" ? "路由器" : "本机",
+    windowVisible,
   });
   renderDataRef.current = {
     clusters,
@@ -491,9 +593,22 @@ export function GlobeView({
     selectedRegionCode,
     hoveredRegionCode,
     originLabel: runtimeMode === "openwrt" ? "路由器" : "本机",
+    windowVisible,
   };
 
   const projectedBeaconsRef = useRef<ProjectedBeacon[]>([]);
+  const loopControlRef = useRef<{ start: () => void; stop: () => void } | null>(
+    null,
+  );
+
+  // Immediately pause/resume RAF when Tauri windowVisible toggles (e.g. hide to tray)
+  useEffect(() => {
+    if (windowVisible) {
+      loopControlRef.current?.start();
+    } else {
+      loopControlRef.current?.stop();
+    }
+  }, [windowVisible]);
 
   // Focus camera smoothly on a region
   const focusRegion = (cluster: RegionCluster) => {
@@ -519,11 +634,11 @@ export function GlobeView({
     );
   };
 
-  // Main Canvas 3D render loop — strictly active ONLY while mounted & tab visible
+  // Main Canvas 3D render loop — strictly active ONLY while mounted, tab visible, & windowVisible
   useEffect(() => {
     const canvas = canvasRef.current;
-    const stage = stageRef.current;
-    if (!canvas || !stage) return;
+    const canvasBox = canvasBoxRef.current;
+    if (!canvas || !canvasBox) return;
 
     const ctx = canvas.getContext("2d");
     if (!ctx) return;
@@ -531,24 +646,16 @@ export function GlobeView({
     const landPoints = getLandPoints();
     let palette = readGlobePalette();
     let paletteRgbs = {
-      land: parseColorRgb(palette.landBase),
       primary: parseColorRgb(palette.primary),
       origin: parseColorRgb(palette.origin),
-      success: parseColorRgb(palette.success),
-      warning: parseColorRgb(palette.warning),
-      error: parseColorRgb(palette.error),
       download: parseColorRgb(palette.download),
     };
 
     const refreshPalette = () => {
       palette = readGlobePalette();
       paletteRgbs = {
-        land: parseColorRgb(palette.landBase),
         primary: parseColorRgb(palette.primary),
         origin: parseColorRgb(palette.origin),
-        success: parseColorRgb(palette.success),
-        warning: parseColorRgb(palette.warning),
-        error: parseColorRgb(palette.error),
         download: parseColorRgb(palette.download),
       };
     };
@@ -556,32 +663,39 @@ export function GlobeView({
     const themeObserver = new MutationObserver(refreshPalette);
     themeObserver.observe(document.documentElement, {
       attributes: true,
-      attributeFilter: ["data-theme", "class", "style"],
+      attributeFilter: ["data-theme", "data-theme-mode", "class", "style"],
     });
 
     let width = 0;
     let height = 0;
     let dpr = 1;
 
+    // Only update internal pixel buffer; never override CSS width/height to avoid ResizeObserver loops
     const resize = () => {
-      const rect = stage.getBoundingClientRect();
-      width = Math.max(280, Math.floor(rect.width));
-      height = Math.max(320, Math.floor(rect.height));
-      dpr = Math.min(window.devicePixelRatio || 1, 2);
+      const rect = canvasBox.getBoundingClientRect();
+      const nextW = Math.max(260, Math.round(rect.width));
+      const nextH = Math.max(260, Math.round(rect.height));
+      const nextDpr = Math.min(window.devicePixelRatio || 1, 2);
+      if (nextW === width && nextH === height && nextDpr === dpr) return;
+      width = nextW;
+      height = nextH;
+      dpr = nextDpr;
       canvas.width = Math.floor(width * dpr);
       canvas.height = Math.floor(height * dpr);
-      canvas.style.width = `${width}px`;
-      canvas.style.height = `${height}px`;
     };
 
     resize();
     const resizeObserver = new ResizeObserver(resize);
-    resizeObserver.observe(stage);
+    resizeObserver.observe(canvasBox);
 
     let rafId = 0;
     let disposed = false;
     let lastTs = performance.now();
     let elapsed = 0;
+
+    // Pre-allocated bucket arrays for batched land-dot rendering (5 draw calls instead of ~900)
+    const backDots: number[] = [];
+    const frontBuckets: [number[], number[], number[], number[]] = [[], [], [], []];
 
     const project3D = (
       ux: number,
@@ -605,12 +719,14 @@ export function GlobeView({
         sx: cx + x1 * radius * alt * persp,
         sy: cy + y2 * radius * alt * persp,
         z: z2,
-        persp,
       };
     };
 
     const drawFrame = (now: number) => {
-      if (disposed) return;
+      if (disposed || document.hidden || !renderDataRef.current.windowVisible) {
+        rafId = 0;
+        return;
+      }
 
       const dt = Math.min(0.05, Math.max(0.001, (now - lastTs) / 1000));
       lastTs = now;
@@ -665,7 +781,8 @@ export function GlobeView({
       ctx.scale(dpr, dpr);
       ctx.clearRect(0, 0, width, height);
 
-      const cx = width * 0.48;
+      const isWide = width > 720;
+      const cx = isWide ? width * 0.44 : width * 0.5;
       const cy = height * 0.52;
       const baseRadius = Math.min(width * 0.34, height * 0.41);
       const radius = baseRadius * cam.zoom;
@@ -716,14 +833,13 @@ export function GlobeView({
       ctx.arc(cx, cy, radius, 0, Math.PI * 2);
       ctx.fill();
 
-      // Subtle atmosphere rim ring
       ctx.strokeStyle = rgba(paletteRgbs.primary, palette.isDark ? 0.34 : 0.26);
       ctx.lineWidth = 1.25;
       ctx.beginPath();
       ctx.arc(cx, cy, radius, 0, Math.PI * 2);
       ctx.stroke();
 
-      // 3. Subtle latitude/longitude graticule lines
+      // 3. Subtle latitude graticule lines
       ctx.strokeStyle = palette.graticule;
       ctx.lineWidth = 0.75;
       const latLines = [-45, 0, 45];
@@ -758,7 +874,13 @@ export function GlobeView({
         ctx.stroke();
       }
 
-      // 4. World land dot matrix (back hemisphere faint, front hemisphere crisp)
+      // 4. World land dot matrix — batched into 5 depth buckets for low CPU overhead
+      backDots.length = 0;
+      frontBuckets[0].length = 0;
+      frontBuckets[1].length = 0;
+      frontBuckets[2].length = 0;
+      frontBuckets[3].length = 0;
+
       const dotCount = landPoints.length / 3;
       const frontColor = paletteRgbs.primary;
       for (let i = 0; i < dotCount; i += 1) {
@@ -776,19 +898,42 @@ export function GlobeView({
         const sy = cy + y2 * radius * persp;
 
         if (z2 < 0) {
-          const backAlpha = (0.06 + (z2 + 1) * 0.08) * (palette.isDark ? 1 : 0.75);
-          ctx.fillStyle = rgba(frontColor, backAlpha);
-          ctx.fillRect(sx - 0.8, sy - 0.8, 1.6, 1.6);
+          backDots.push(sx, sy);
         } else {
-          const alpha = palette.isDark
-            ? 0.28 + z2 * 0.56
-            : 0.24 + z2 * 0.52;
-          const rDot = (1.15 + z2 * 0.95) * Math.min(1.25, cam.zoom);
-          ctx.fillStyle = rgba(frontColor, alpha);
-          ctx.beginPath();
-          ctx.arc(sx, sy, rDot, 0, Math.PI * 2);
-          ctx.fill();
+          const bucketIdx = Math.min(3, Math.floor(z2 * 4));
+          frontBuckets[bucketIdx].push(sx, sy);
         }
+      }
+
+      // Draw back hemisphere dots in 1 batch
+      if (backDots.length > 0) {
+        ctx.fillStyle = rgba(frontColor, palette.isDark ? 0.1 : 0.08);
+        ctx.beginPath();
+        for (let i = 0; i < backDots.length; i += 2) {
+          ctx.rect(backDots[i] - 0.8, backDots[i + 1] - 0.8, 1.6, 1.6);
+        }
+        ctx.fill();
+      }
+
+      // Draw front hemisphere dots in 4 depth-alpha buckets
+      const zoomDotScale = Math.min(1.25, Math.max(0.88, cam.zoom));
+      const bucketAlphas = palette.isDark
+        ? [0.34, 0.5, 0.68, 0.84]
+        : [0.3, 0.46, 0.62, 0.78];
+      const bucketRadii = [1.2, 1.45, 1.75, 2.05];
+      for (let b = 0; b < 4; b += 1) {
+        const arr = frontBuckets[b];
+        if (arr.length === 0) continue;
+        const rDot = bucketRadii[b] * zoomDotScale;
+        ctx.fillStyle = rgba(frontColor, bucketAlphas[b]);
+        ctx.beginPath();
+        for (let i = 0; i < arr.length; i += 2) {
+          const x = arr[i];
+          const y = arr[i + 1];
+          ctx.moveTo(x + rDot, y);
+          ctx.arc(x, y, rDot, 0, Math.PI * 2);
+        }
+        ctx.fill();
       }
 
       // 5. 3D Great-Circle SLERP Arcs + Animated Flow Particles
@@ -809,7 +954,9 @@ export function GlobeView({
             ? isFlowActive ||
               isHighlighted ||
               (!hasAnyFlow && cluster.hasSelectedNode)
-            : cluster.hasSelectedNode || isHighlighted || data.clusters.length <= 14;
+            : cluster.hasSelectedNode ||
+              isHighlighted ||
+              data.clusters.length <= 14;
 
         if (!shouldDrawArc) continue;
 
@@ -830,17 +977,15 @@ export function GlobeView({
         const angDist = Math.acos(dotAB);
         const arcPeak = 0.12 + Math.min(0.32, (angDist / Math.PI) * 0.36);
 
-        const d = cluster.bestDelay;
+        const tier = clusterLatencyTier(
+          cluster.bestDelay,
+          cluster.aliveCount,
+          cluster.unhealthyCount,
+        );
         const arcRgb =
           data.mode === "flow" && isFlowActive
             ? paletteRgbs.download
-            : d && d > 0
-              ? d < 120
-                ? paletteRgbs.success
-                : d < 260
-                  ? paletteRgbs.warning
-                  : paletteRgbs.error
-              : paletteRgbs.primary;
+            : parseColorRgb(tierColor(tier));
 
         const intensity = isFlowActive
           ? 0.45 + 0.55 * (cluster.activeConnections / maxFlowCount)
@@ -881,7 +1026,8 @@ export function GlobeView({
         }
         ctx.strokeStyle = rgba(
           arcRgb,
-          (isHighlighted ? 0.92 : intensity * 0.72) * (palette.isDark ? 1 : 0.9),
+          (isHighlighted ? 0.92 : intensity * 0.72) *
+            (palette.isDark ? 1 : 0.9),
         );
         ctx.lineWidth = isHighlighted
           ? 2.2
@@ -899,14 +1045,17 @@ export function GlobeView({
           const particleCount = isFlowActive
             ? Math.min(3, 1 + Math.floor(cluster.activeConnections / 4))
             : 1;
-          const speed = isFlowActive ? 0.42 + (cluster.activeConnections / maxFlowCount) * 0.25 : 0.32;
+          const speed = isFlowActive
+            ? 0.42 + (cluster.activeConnections / maxFlowCount) * 0.25
+            : 0.32;
           const phaseOffset =
             (cluster.region.code.charCodeAt(0) * 0.17 +
               cluster.region.code.charCodeAt(1) * 0.29) %
             1;
 
           for (let k = 0; k < particleCount; k += 1) {
-            const tHead = (elapsed * speed + phaseOffset + k / particleCount) % 1;
+            const tHead =
+              (elapsed * speed + phaseOffset + k / particleCount) % 1;
             const ptHead = slerpUnit(ORIGIN_UNIT, destUnit, tHead);
             const altHead = 1 + Math.sin(tHead * Math.PI) * arcPeak;
             const pHead = project3D(
@@ -924,7 +1073,6 @@ export function GlobeView({
             );
             if (pHead.z <= -0.1) continue;
 
-            // Short luminous tail
             const tTail = Math.max(0, tHead - 0.08);
             const ptTail = slerpUnit(ORIGIN_UNIT, destUnit, tTail);
             const altTail = 1 + Math.sin(tTail * Math.PI) * arcPeak;
@@ -957,7 +1105,6 @@ export function GlobeView({
             ctx.lineTo(pHead.sx, pHead.sy);
             ctx.stroke();
 
-            // Glowing meteor head
             ctx.fillStyle = "#ffffff";
             ctx.beginPath();
             ctx.arc(pHead.sx, pHead.sy, 2.3, 0, Math.PI * 2);
@@ -1029,20 +1176,18 @@ export function GlobeView({
 
       const hitList: ProjectedBeacon[] = [];
       const drawnLabels: Array<{ x: number; y: number }> = [];
+      const hudSafeRight = isWide ? width - 270 : width - 14;
 
       for (const item of projectedList) {
         const { cluster, sx, sy, z } = item;
         const isSelected = cluster.region.code === data.selectedRegionCode;
         const isHovered = cluster.region.code === data.hoveredRegionCode;
-        const d = cluster.bestDelay;
-        const pinRgb =
-          d && d > 0
-            ? d < 120
-              ? paletteRgbs.success
-              : d < 260
-                ? paletteRgbs.warning
-                : paletteRgbs.error
-            : paletteRgbs.primary;
+        const tier = clusterLatencyTier(
+          cluster.bestDelay,
+          cluster.aliveCount,
+          cluster.unhealthyCount,
+        );
+        const pinRgb = parseColorRgb(tierColor(tier));
 
         const basePinR =
           isSelected || isHovered
@@ -1061,13 +1206,11 @@ export function GlobeView({
           ctx.stroke();
         }
 
-        // Outer glow
         ctx.fillStyle = rgba(pinRgb, 0.28 * depthAlpha);
         ctx.beginPath();
         ctx.arc(sx, sy, basePinR + 3.5, 0, Math.PI * 2);
         ctx.fill();
 
-        // Pin core
         ctx.fillStyle = rgba(pinRgb, depthAlpha);
         ctx.beginPath();
         ctx.arc(sx, sy, basePinR, 0, Math.PI * 2);
@@ -1086,7 +1229,6 @@ export function GlobeView({
           radius: Math.max(14, basePinR + 10),
         });
 
-        // Draw crisp pill labels for front-facing important regions (collision-avoided)
         const shouldLabel =
           z > 0.25 &&
           (isSelected ||
@@ -1104,17 +1246,24 @@ export function GlobeView({
             );
           if (!overlaps) {
             const text = `${cluster.region.nameZh} ${cluster.nodes.length}`;
-            ctx.font = isSelected || isHovered ? "600 11px system-ui, sans-serif" : "500 10.5px system-ui, sans-serif";
+            ctx.font =
+              isSelected || isHovered
+                ? "600 11px system-ui, sans-serif"
+                : "500 10.5px system-ui, sans-serif";
             const tw = ctx.measureText(text).width;
             const padX = 6;
             const boxW = tw + padX * 2;
             const boxH = 19;
-            const bx = sx + basePinR + 6;
+            // Flip label to the left of the pin when near right-side HUD card or right edge
+            const rightBx = sx + basePinR + 6;
+            const bx =
+              rightBx + boxW > hudSafeRight
+                ? Math.max(8, sx - basePinR - 6 - boxW)
+                : rightBx;
             const by = sy - boxH / 2;
 
             ctx.fillStyle = palette.labelBg;
-            ctx.beginPath();
-            ctx.roundRect(bx, by, boxW, boxH, 6);
+            drawRoundedRect(ctx, bx, by, boxW, boxH, 6);
             ctx.fill();
 
             if (isSelected || isHovered) {
@@ -1131,7 +1280,7 @@ export function GlobeView({
         }
       }
 
-      // Draw origin label if visible and clear
+      // Draw origin label if visible
       if (pOrigin.z > 0.25) {
         const label = data.originLabel;
         ctx.font = "600 10.5px system-ui, sans-serif";
@@ -1139,8 +1288,7 @@ export function GlobeView({
         const bx = pOrigin.sx - tw / 2 - 6;
         const by = pOrigin.sy + 9;
         ctx.fillStyle = palette.labelBg;
-        ctx.beginPath();
-        ctx.roundRect(bx, by, tw + 12, 18, 6);
+        drawRoundedRect(ctx, bx, by, tw + 12, 18, 6);
         ctx.fill();
         ctx.fillStyle = palette.origin;
         ctx.textBaseline = "middle";
@@ -1150,13 +1298,22 @@ export function GlobeView({
       projectedBeaconsRef.current = hitList;
       ctx.restore();
 
-      if (!disposed && !document.hidden) {
+      if (!disposed && !document.hidden && renderDataRef.current.windowVisible) {
         rafId = requestAnimationFrame(drawFrame);
+      } else {
+        rafId = 0;
       }
     };
 
     const startLoop = () => {
-      if (disposed || document.hidden || rafId !== 0) return;
+      if (
+        disposed ||
+        document.hidden ||
+        !renderDataRef.current.windowVisible ||
+        rafId !== 0
+      ) {
+        return;
+      }
       lastTs = performance.now();
       rafId = requestAnimationFrame(drawFrame);
     };
@@ -1168,6 +1325,8 @@ export function GlobeView({
       }
     };
 
+    loopControlRef.current = { start: startLoop, stop: stopLoop };
+
     const handleVisibilityChange = () => {
       if (document.hidden) {
         stopLoop();
@@ -1176,16 +1335,24 @@ export function GlobeView({
       }
     };
 
+    // Wheel zoom: always allow Ctrl/Meta pinch; for plain wheel, release scroll at zoom boundaries
     const handleWheel = (e: WheelEvent) => {
-      e.preventDefault();
-      // Trackpad pinch sets ctrlKey=true with smaller deltaY; mouse wheel uses larger deltaY
-      const factor = e.ctrlKey ? 0.0085 : 0.0016;
+      const isPinch = e.ctrlKey || e.metaKey;
+      if (!isPinch && Math.abs(e.deltaX) > Math.abs(e.deltaY)) return;
+
+      const factor = isPinch ? 0.0085 : 0.0016;
       const rawStep = -e.deltaY * factor;
       const clampedStep = Math.max(-0.22, Math.min(0.22, rawStep));
-      camRef.current.targetZoom = Math.max(
-        MIN_ZOOM,
-        Math.min(MAX_ZOOM, camRef.current.targetZoom + clampedStep),
-      );
+      const cur = camRef.current.targetZoom;
+      const next = Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, cur + clampedStep));
+
+      if (!isPinch && Math.abs(next - cur) < 0.0005) {
+        // Already at min/max zoom boundary — let outer page scroll naturally
+        return;
+      }
+
+      e.preventDefault();
+      camRef.current.targetZoom = next;
     };
 
     canvas.addEventListener("wheel", handleWheel, { passive: false });
@@ -1195,6 +1362,7 @@ export function GlobeView({
     return () => {
       disposed = true;
       stopLoop();
+      loopControlRef.current = null;
       canvas.removeEventListener("wheel", handleWheel);
       document.removeEventListener("visibilitychange", handleVisibilityChange);
       resizeObserver.disconnect();
@@ -1210,7 +1378,6 @@ export function GlobeView({
     const x = clientX - rect.left;
     const y = clientY - rect.top;
     const beacons = projectedBeaconsRef.current;
-    // Search front-to-back
     for (let i = beacons.length - 1; i >= 0; i -= 1) {
       const b = beacons[i];
       const dx = x - b.sx;
@@ -1229,6 +1396,9 @@ export function GlobeView({
   };
 
   const handlePointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    // Ignore right-click / middle-click on mouse
+    if (e.pointerType === "mouse" && e.button !== 0) return;
+
     e.currentTarget.setPointerCapture(e.pointerId);
     activePointersRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
 
@@ -1256,7 +1426,10 @@ export function GlobeView({
   const handlePointerMove = (e: React.PointerEvent<HTMLCanvasElement>) => {
     const cam = camRef.current;
     if (activePointersRef.current.has(e.pointerId)) {
-      activePointersRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+      activePointersRef.current.set(e.pointerId, {
+        x: e.clientX,
+        y: e.clientY,
+      });
     }
 
     if (activePointersRef.current.size >= 2) {
@@ -1344,7 +1517,11 @@ export function GlobeView({
         {/* Top Overlay Bar */}
         <div className="globe-top-bar">
           <div className="globe-top-left">
-            <div className="globe-mode-switch" role="tablist" aria-label="地球仪显示模式">
+            <div
+              className="globe-mode-switch"
+              role="tablist"
+              aria-label="地球仪显示模式"
+            >
               <button
                 type="button"
                 role="tab"
@@ -1367,10 +1544,10 @@ export function GlobeView({
               </button>
             </div>
 
-            {groupOptions.length > 0 && activeGroup && (
+            {groupOptions.length > 0 && (
               <div className="globe-group-select">
                 <SelectMenu
-                  value={activeGroup.name}
+                  value={effectiveGroupKey}
                   options={groupOptions}
                   onChange={(val) => {
                     setSelectedGroupName(val);
@@ -1405,7 +1582,7 @@ export function GlobeView({
                 type="button"
                 className="globe-icon-btn"
                 title="放大"
-                onClick={() => handleZoomStep(0.14)}
+                onClick={() => handleZoomStep(0.18)}
               >
                 <ZoomIn size={14} />
               </button>
@@ -1413,7 +1590,7 @@ export function GlobeView({
                 type="button"
                 className="globe-icon-btn"
                 title="缩小"
-                onClick={() => handleZoomStep(-0.14)}
+                onClick={() => handleZoomStep(-0.18)}
               >
                 <ZoomOut size={14} />
               </button>
@@ -1430,16 +1607,18 @@ export function GlobeView({
         </div>
 
         {/* Interactive 3D Canvas Stage */}
-        <div className="globe-canvas-wrap" ref={stageRef}>
-          <canvas
-            ref={canvasRef}
-            className={`globe-canvas ${isDragging ? "dragging" : hoveredRegionCode ? "hovering" : ""}`}
-            onPointerDown={handlePointerDown}
-            onPointerMove={handlePointerMove}
-            onPointerUp={handlePointerUp}
-            onPointerCancel={handlePointerUp}
-            onPointerLeave={handlePointerLeave}
-          />
+        <div className="globe-canvas-wrap">
+          <div className="globe-canvas-box" ref={canvasBoxRef}>
+            <canvas
+              ref={canvasRef}
+              className={`globe-canvas ${isDragging ? "dragging" : hoveredRegionCode ? "hovering" : ""}`}
+              onPointerDown={handlePointerDown}
+              onPointerMove={handlePointerMove}
+              onPointerUp={handlePointerUp}
+              onPointerCancel={handlePointerUp}
+              onPointerLeave={handlePointerLeave}
+            />
+          </div>
 
           {/* Floating Glass HUD Card */}
           <aside className="globe-hud-card" aria-label="区域与流量详情">
@@ -1476,11 +1655,14 @@ export function GlobeView({
                   <div className="globe-hud-stat">
                     <span className="globe-hud-label">最优延迟</span>
                     <span
-                      className={`globe-hud-val mono ${delayBadgeClass(inspectedCluster.bestDelay)}`}
+                      className="globe-hud-val mono"
+                      style={{ color: tierColor(inspectedTier) }}
                     >
                       {inspectedCluster.bestDelay
                         ? `${inspectedCluster.bestDelay} ms`
-                        : "未测速"}
+                        : inspectedCluster.unhealthyCount > 0
+                          ? "超时"
+                          : "未测速"}
                     </span>
                   </div>
                   <div className="globe-hud-stat">
@@ -1497,7 +1679,7 @@ export function GlobeView({
                   </div>
                 </div>
 
-                {activeGroup && inspectedCluster.bestNode && (
+                {canSelectInGroup && activeGroup && inspectedCluster.bestNode && (
                   <button
                     type="button"
                     className="btn btn-primary btn-sm globe-hud-action"
@@ -1511,7 +1693,8 @@ export function GlobeView({
                   >
                     <Zap size={13} />
                     <span>
-                      切换最优：{splitNodePrefix(inspectedCluster.bestNode.name).label}
+                      切换最优：
+                      {splitNodePrefix(inspectedCluster.bestNode.name).label}
                     </span>
                   </button>
                 )}
@@ -1536,9 +1719,20 @@ export function GlobeView({
                     </span>
                   </div>
                   <div className="globe-hud-stat">
-                    <span className="globe-hud-label">代理连接</span>
-                    <span className="globe-hud-val mono">
-                      {activeConnStats.totalProxyConns}
+                    <span className="globe-hud-label">
+                      {activeGroup ? "分组连接" : "代理连接"}
+                    </span>
+                    <span
+                      className="globe-hud-val mono"
+                      title={
+                        activeGroup &&
+                        activeConnStats.totalProxyConns !==
+                          activeConnStats.scopedProxyConns
+                          ? `全局代理连接：${activeConnStats.totalProxyConns}`
+                          : undefined
+                      }
+                    >
+                      {activeConnStats.scopedProxyConns}
                     </span>
                   </div>
                 </div>
@@ -1603,6 +1797,11 @@ export function GlobeView({
             <span className="badge badge-neutral mono">
               {displayedNodes.length}
             </span>
+            {activeGroup && !canSelectInGroup && (
+              <span className="badge badge-neutral">
+                {activeGroup.groupType} 自动调度
+              </span>
+            )}
           </div>
           {selectedRegionCode && (
             <button
@@ -1629,42 +1828,48 @@ export function GlobeView({
               const connInfo = activeConnStats.byNode.get(node.name);
               const { label } = splitNodePrefix(node.name);
               const geoFlag = detectNodeGeoRegion(node.name)?.flag;
+              const isAlive = node.alive !== false;
+              const clickable = canSelectInGroup && Boolean(activeGroup) && running;
 
               return (
                 <div
                   key={node.name}
-                  className={`globe-node-tile ${isSelected ? "selected" : ""}`}
-                  onClick={() => {
-                    if (activeGroup && running) {
-                      onSelectProxy(activeGroup.name, node.name);
-                    }
-                  }}
-                  role="button"
-                  tabIndex={0}
-                  onKeyDown={(e) => {
-                    if (
-                      (e.key === "Enter" || e.key === " ") &&
-                      activeGroup &&
-                      running
-                    ) {
-                      e.preventDefault();
-                      onSelectProxy(activeGroup.name, node.name);
-                    }
-                  }}
+                  className={`globe-node-tile ${isSelected ? "selected" : ""} ${clickable ? "clickable" : ""}`}
+                  onClick={
+                    clickable
+                      ? () => onSelectProxy(activeGroup!.name, node.name)
+                      : undefined
+                  }
+                  role={clickable ? "button" : undefined}
+                  tabIndex={clickable ? 0 : undefined}
+                  onKeyDown={
+                    clickable
+                      ? (e) => {
+                          if (e.key === "Enter" || e.key === " ") {
+                            e.preventDefault();
+                            onSelectProxy(activeGroup!.name, node.name);
+                          }
+                        }
+                      : undefined
+                  }
                 >
                   <div className="globe-node-top">
                     <span className="globe-node-name" title={node.name}>
-                      {geoFlag && !label.includes(geoFlag) && <span className="globe-node-flag">{geoFlag}</span>}
+                      {geoFlag && !label.includes(geoFlag) && (
+                        <span className="globe-node-flag">{geoFlag}</span>
+                      )}
                       <span>{label}</span>
                     </span>
                     <span
-                      className={`badge mono ${delayBadgeClass(node.delay)}`}
+                      className={`${delayBadgeClass(node.delay, isAlive)} mono`}
                     >
                       {isTesting
                         ? "测速中"
                         : node.delay && node.delay > 0
                           ? `${node.delay} ms`
-                          : "—"}
+                          : !isAlive
+                            ? "超时"
+                            : "—"}
                     </span>
                   </div>
 

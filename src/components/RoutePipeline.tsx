@@ -57,7 +57,8 @@ function isRealOutboundNode(name?: string | null): boolean {
     upper !== "DIRECT" &&
     upper !== "REJECT" &&
     upper !== "REJECT-DROP" &&
-    upper !== "PASS"
+    upper !== "PASS" &&
+    upper !== "COMPATIBLE"
   );
 }
 

@@ -1702,13 +1702,13 @@ export function ConnectionsView({
                 : undefined
             }
             actions={
-              onQuickCreateRule && pipelineConn.host ? (
+              onQuickCreateRule && pipelineConn.host.trim() ? (
                 <button
                   type="button"
                   className="btn btn-tint btn-xs"
                   onClick={() => {
                     const out = parseOutbound(pipelineConn.chains);
-                    const host = pipelineConn.host;
+                    const host = pipelineConn.host.trim();
                     setPipelineConn(null);
                     onQuickCreateRule(host, out.isDirect);
                   }}

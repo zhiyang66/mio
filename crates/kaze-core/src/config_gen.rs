@@ -9,6 +9,7 @@ use std::fs;
 use std::path::Path;
 
 pub const PROBE_GROUP_NAME: &str = "__MioProbe";
+const URL_TEST_TOLERANCE_MS: u64 = 50;
 pub const PROBE_LISTENER_NAME: &str = "__mio_probe_in";
 
 /// Deterministic local loopback port for silent single-node exit & unlock probing.
@@ -654,6 +655,9 @@ fn build_base_settings(root: &mut Mapping, cfg: &AppConfig, openwrt_mode: bool) 
             ),
         );
     } else {
+        // Match common Windows Ethernet and Hyper-V links instead of the jumbo TUN default.
+        #[cfg(windows)]
+        insert(&mut tun, "mtu", y_u64(1500));
         // On Windows, strict-route prevents IPv6 physical-NIC bypass and SMHNR DNS race leaks
         // that otherwise let dual-stack apps escape kaze-tun completely.
         // Always pair strict-route with private/LAN/WSL2/Tailscale/AirDrop route exclusions so
@@ -1046,15 +1050,10 @@ fn generate_mihomo_yaml_with_mode_and_report(
 ) -> Result<(String, crate::override_yaml::OverrideApplyReport)> {
     store::ensure_dirs()?;
 
+    let url_test_interval = cfg.settings.url_test_interval.clamp(30, 86400);
     // Mode B: Single-subscription exclusive mode (keep active subscription's own groups & rules)
     if !cfg.settings.use_client_rules {
-        let active_sub = cfg
-            .settings
-            .active_single_sub_id
-            .as_ref()
-            .and_then(|id| cfg.subscriptions.iter().find(|s| &s.id == id))
-            .or_else(|| cfg.subscriptions.iter().find(|s| s.enabled))
-            .or_else(|| cfg.subscriptions.first());
+        let active_sub = cfg.active_single_subscription();
 
         if let Some(sub) = active_sub {
             let cached = runtime_dir.join("providers").join(format!("{}.yaml", sub.id));
@@ -1080,6 +1079,14 @@ fn generate_mihomo_yaml_with_mode_and_report(
                                 sub_map.remove(&y_str(conflict_key));
                             }
                             build_base_settings(&mut sub_map, cfg, openwrt_mode);
+                            if let Some(Value::Sequence(groups)) = sub_map.get_mut("proxy-groups") {
+                                for group in groups.iter_mut().filter_map(Value::as_mapping_mut) {
+                                    if group.get("type").and_then(Value::as_str) == Some("url-test") {
+                                        insert(group, "interval", y_u64(url_test_interval));
+                                        group.entry(y_str("tolerance")).or_insert(y_u64(URL_TEST_TOLERANCE_MS));
+                                    }
+                                }
+                            }
 
                             // Preserve user's custom (non-builtin) rules at the top of single-sub rules
                             // when targeting DIRECT, REJECT, or a valid group present in this subscription.
@@ -1307,12 +1314,7 @@ fn generate_mihomo_yaml_with_mode_and_report(
             .filter(|sub| sub.enabled && !sub.url.trim().is_empty())
             .collect()
     } else {
-        cfg.settings
-            .active_single_sub_id
-            .as_ref()
-            .and_then(|id| cfg.subscriptions.iter().find(|x| &x.id == id))
-            .or_else(|| cfg.subscriptions.iter().find(|x| x.enabled))
-            .or_else(|| cfg.subscriptions.first())
+        cfg.active_single_subscription()
             .into_iter()
             .collect()
     };
@@ -1330,7 +1332,11 @@ fn generate_mihomo_yaml_with_mode_and_report(
         let mut p = Mapping::new();
         let rel_path = format!("./providers/{}.yaml", sub.id);
 
-        if sub.kind == "file" {
+        // AppService schedules validated HTTP updates on desktop and routers. Keep the
+        // native HTTP bootstrap for legacy profiles without a local copy.
+        let managed_http = sub.kind == "http"
+            && runtime_dir.join(&rel_path).is_file();
+        if sub.kind == "file" || managed_http {
             let cached = runtime_dir.join("providers").join(format!("{}.yaml", sub.id));
             if !cached.is_file() {
                 continue;
@@ -1367,7 +1373,7 @@ fn generate_mihomo_yaml_with_mode_and_report(
         let mut hc = Mapping::new();
         insert(&mut hc, "enable", y_bool(true));
         insert(&mut hc, "url", y_str(&s.test_url));
-        insert(&mut hc, "interval", y_u64(180));
+        insert(&mut hc, "interval", y_u64(url_test_interval));
         insert(&mut hc, "lazy", y_bool(false));
         insert(&mut p, "health-check", Value::Mapping(hc));
 
@@ -1460,8 +1466,8 @@ fn generate_mihomo_yaml_with_mode_and_report(
                 insert(&mut g, "use", y_seq(ids.iter().map(|i| y_str(i)).collect()));
                 insert(&mut g, "exclude-filter", y_str(EXCLUDE_INFO_REGEX));
                 insert(&mut g, "url", y_str(&s.test_url));
-                insert(&mut g, "interval", y_u64(180));
-                insert(&mut g, "tolerance", y_u64(50));
+                insert(&mut g, "interval", y_u64(url_test_interval));
+                insert(&mut g, "tolerance", y_u64(URL_TEST_TOLERANCE_MS));
                 insert(&mut g, "lazy", y_bool(false));
                 groups.push(Value::Mapping(g));
                 valid_group_names.insert(gname.to_string());
@@ -1627,8 +1633,8 @@ fn generate_mihomo_yaml_with_mode_and_report(
                                 cg.test_url.trim()
                             };
                             insert(&mut hg, "url", y_str(turl));
-                            insert(&mut hg, "interval", y_u64(cg.interval.max(30)));
-                            insert(&mut hg, "tolerance", y_u64(50));
+                            insert(&mut hg, "interval", y_u64(url_test_interval));
+                            insert(&mut hg, "tolerance", y_u64(URL_TEST_TOLERANCE_MS));
                             insert(&mut hg, "lazy", y_bool(false));
                             hidden_auto_groups.push(Value::Mapping(hg));
                             valid_group_names.insert(helper_name.clone());
@@ -1678,9 +1684,14 @@ fn generate_mihomo_yaml_with_mode_and_report(
                     cg.test_url.trim()
                 };
                 insert(&mut g, "url", y_str(turl));
-                insert(&mut g, "interval", y_u64(cg.interval.max(30)));
+                let interval = if gtype == "url-test" && cg.interval == 0 {
+                    url_test_interval
+                } else {
+                    cg.interval.max(30)
+                };
+                insert(&mut g, "interval", y_u64(interval));
                 if gtype == "url-test" {
-                    insert(&mut g, "tolerance", y_u64(50));
+                    insert(&mut g, "tolerance", y_u64(URL_TEST_TOLERANCE_MS));
                 }
                 insert(&mut g, "lazy", y_bool(false));
             }
@@ -2001,6 +2012,16 @@ mod tests {
         assert!(yaml.contains("Proxy 节点选择"));
         assert!(yaml.contains("Auto 自动测速"));
         assert!(yaml.contains("自动容灾"));
+        let doc: Value = serde_yaml::from_str(&yaml).unwrap();
+        let groups = doc["proxy-groups"].as_sequence().unwrap();
+        let mut tested = 0;
+        for group in groups.iter().filter(|g| g["type"] == "url-test") {
+            assert_eq!(group["interval"], 3600);
+            assert_eq!(group["tolerance"], 50);
+            tested += 1;
+        }
+        assert!(tested >= 3); // Auto, primary, backup
+        assert_eq!(doc["proxy-providers"]["sub-p1"]["health-check"]["interval"], 3600);
 
         let cfg_path = tmp.join("config.yaml");
         fs::write(&cfg_path, &yaml).unwrap();
@@ -2097,6 +2118,11 @@ proxy-groups:
   - name: "Final"
     type: select
     proxies: ["HK-01", "US-01", "DIRECT"]
+  - name: "Auto"
+    type: url-test
+    proxies: ["HK-01", "US-01"]
+    url: https://www.gstatic.com/generate_204
+    interval: 120
 rules:
   - MATCH,Final
 "#;
@@ -2120,6 +2146,7 @@ rules:
         );
         cfg.settings.use_client_rules = false;
         cfg.settings.active_single_sub_id = Some(sub_id.into());
+        cfg.settings.url_test_interval = 7200;
         cfg.subscriptions.push(Subscription {
             id: sub_id.into(),
             name: "测试单订阅".into(),
@@ -2135,6 +2162,10 @@ rules:
         });
 
         let single_out = generate_mihomo_yaml(&cfg, &tmp).unwrap();
+        let single_doc: Value = serde_yaml::from_str(&single_out).unwrap();
+        assert_eq!(single_doc["proxy-groups"][1]["interval"], 7200);
+        assert_eq!(single_doc["proxy-groups"][1]["tolerance"], 50);
+        assert_eq!(fs::read_to_string(&cached).unwrap(), sub_yaml);
         let idx_custom = single_out
             .find("DOMAIN-SUFFIX,custom-direct.example.com,DIRECT")
             .expect("custom DIRECT rule missing in single-sub mode");
@@ -2168,7 +2199,17 @@ rules:
         // 2. Multi-sub mode places regional hidden helper first in AI 服务 when US nodes exist
         //    AND merges subscription-level `hosts:` with `use-hosts: true` & `proxy-server-nameserver`.
         cfg.settings.use_client_rules = true;
+        cfg.proxy_groups = crate::models::default_proxy_groups();
+        cfg.proxy_groups.iter_mut().find(|g| g.id == "grp-auto").unwrap().interval = 90;
         let multi_out = generate_mihomo_yaml(&cfg, &tmp).unwrap();
+        let multi: Value = serde_yaml::from_str(&multi_out).unwrap();
+        let interval = |name: &str| {
+            multi["proxy-groups"].as_sequence().unwrap().iter()
+                .find(|g| g["name"] == name).unwrap()["interval"].as_u64().unwrap()
+        };
+        assert_eq!(interval("Auto 自动测速"), 90);
+        assert_eq!(interval("AI 服务 · 自动优选"), 7200);
+        assert_eq!(interval("自动容灾"), 180);
         assert!(multi_out.contains("AI 服务 · 自动优选"));
         assert!(multi_out.contains("daily-cloudcode-pa.sandbox.googleapis.com,AI 服务"));
         assert!(multi_out.contains("aiplatform.googleapis.com,AI 服务"));
@@ -2676,6 +2717,7 @@ rules:
             .and_then(|v| v.as_mapping())
             .expect("tun section missing");
         assert_eq!(tun.get(&y_str("strict-route")), Some(&y_bool(true)));
+        assert_eq!(tun.get("mtu").and_then(Value::as_u64), cfg!(windows).then_some(1500));
         let excludes = tun
             .get(&y_str("route-exclude-address"))
             .and_then(|v| v.as_sequence())
@@ -2699,6 +2741,7 @@ rules:
             Some(&y_bool(false))
         );
         assert!(non_strict_tun.get(&y_str("route-exclude-address")).is_none());
+        assert_eq!(non_strict_tun.get("mtu"), tun.get("mtu"));
 
         let sniffer = desktop_doc
             .get(&y_str("sniffer"))
@@ -2720,6 +2763,7 @@ rules:
             .and_then(|v| v.as_mapping())
             .expect("openwrt tun missing");
         assert_eq!(owrt_tun.get(&y_str("strict-route")), Some(&y_bool(false)));
+        assert!(!owrt_tun.contains_key("mtu"));
 
         let bin = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("../../src-tauri/binaries")

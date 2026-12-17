@@ -1,6 +1,6 @@
 use crate::models::ConnectionItem;
 use crate::store;
-use chrono::{Datelike, Duration as ChronoDuration, Local, NaiveDate, Utc};
+use chrono::{Datelike, Duration as ChronoDuration, Local, NaiveDate, Timelike, Utc};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs::{self, File};
@@ -8,7 +8,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-pub const MAX_RETENTION_DAYS: usize = 30;
+pub const MAX_RETENTION_DAYS: usize = 90;
 const MAX_DAILY_RANK_ENTRIES: usize = 64;
 const TOP_RESULT_LIMIT: usize = 8;
 const DESKTOP_FLUSH_INTERVAL: Duration = Duration::from_secs(60);
@@ -44,6 +44,11 @@ pub struct TrafficStatsSnapshot {
     pub daily: Vec<DailyTrafficBucket>,
     pub top_apps: Vec<TrafficRankItem>,
     pub top_nodes: Vec<TrafficRankItem>,
+    pub top_domains: Vec<TrafficRankItem>,
+    pub hourly: Vec<DailyTrafficBucket>,
+    pub direct_bytes: u64,
+    pub proxy_bytes: u64,
+    pub partial_history: bool,
     pub is_openwrt: bool,
     pub updated_at: Option<String>,
 }
@@ -70,6 +75,14 @@ struct StoredDailyRecord {
     apps: HashMap<String, StoredCounter>,
     #[serde(default)]
     nodes: HashMap<String, StoredCounter>,
+    #[serde(default)]
+    domains: HashMap<String, StoredCounter>,
+    #[serde(default)]
+    hours: BTreeMap<u8, StoredCounter>,
+    #[serde(default)]
+    direct: u64,
+    #[serde(default)]
+    proxy: u64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -89,7 +102,7 @@ fn default_version() -> u32 {
 impl Default for PersistedTrafficStats {
     fn default() -> Self {
         Self {
-            version: 1,
+            version: 2,
             updated_at: None,
             daily: BTreeMap::new(),
         }
@@ -104,6 +117,8 @@ pub struct TrafficStatsStore {
     /// Tracks last-seen Mihomo session-wide `(uploadTotal, downloadTotal)` so short-lived
     /// connections finishing between polls (especially 10s OpenWrt ticks) are never lost.
     last_session_totals: Option<(u64, u64)>,
+    // Bytes charged from visible connections before the session counters became available.
+    prepaid: (u64, u64),
     dirty: bool,
     last_flush: Instant,
 }
@@ -127,12 +142,14 @@ impl TrafficStatsStore {
         let today = Local::now().date_naive();
         if today.year() >= 2020 {
             prune_old_days(&mut data.daily, today);
+            data.version = 2;
         }
         Self {
             path,
             data,
             active_seen: HashMap::new(),
             last_session_totals: None,
+            prepaid: (0, 0),
             dirty: false,
             last_flush: Instant::now(),
         }
@@ -149,7 +166,7 @@ impl TrafficStatsStore {
             conns,
             session_upload_total,
             session_download_total,
-            Local::now().date_naive(),
+            Local::now().naive_local(),
             is_openwrt,
         );
     }
@@ -159,9 +176,21 @@ impl TrafficStatsStore {
         conns: &[ConnectionItem],
         session_upload_total: u64,
         session_download_total: u64,
-        today: NaiveDate,
+        at: chrono::NaiveDateTime,
         is_openwrt: bool,
     ) {
+        let today = at.date();
+        let limit = if is_openwrt {
+            24
+        } else {
+            MAX_DAILY_RANK_ENTRIES
+        };
+        if self
+            .last_session_totals
+            .is_some_and(|(u, d)| session_upload_total < u && session_download_total < d)
+        {
+            self.active_seen.clear();
+        }
         // Ignore unsynced RTC dates (e.g. OpenWrt 1970-01-01 before NTP sync)
         if today.year() < 2020 {
             return;
@@ -203,49 +232,72 @@ impl TrafficStatsStore {
 
             let day_rec = self.data.daily.entry(today_key.clone()).or_default();
             let app_label = extract_app_label(conn, is_openwrt);
-            let app_entry = day_rec.apps.entry(app_label).or_default();
-            app_entry.upload = app_entry.upload.saturating_add(du);
-            app_entry.download = app_entry.download.saturating_add(dd);
-            if is_new {
-                app_entry.connections = app_entry.connections.saturating_add(1);
-            }
-
+            accumulate(
+                day_rec.apps.entry(app_label).or_default(),
+                du,
+                dd,
+                is_new as u64,
+            );
             let node_label = extract_node_label(conn);
-            let node_entry = day_rec.nodes.entry(node_label).or_default();
-            node_entry.upload = node_entry.upload.saturating_add(du);
-            node_entry.download = node_entry.download.saturating_add(dd);
-            if is_new {
-                node_entry.connections = node_entry.connections.saturating_add(1);
+            let bytes = du.saturating_add(dd);
+            match node_label.as_str() {
+                "DIRECT" => day_rec.direct = day_rec.direct.saturating_add(bytes),
+                "REJECT" | "REJECT-DROP" | "PASS" | "COMPATIBLE" | "未知" => {}
+                _ => day_rec.proxy = day_rec.proxy.saturating_add(bytes),
             }
-
+            accumulate(
+                day_rec.nodes.entry(node_label).or_default(),
+                du,
+                dd,
+                is_new as u64,
+            );
+            if let Some(domain) = domain_label(&conn.host) {
+                accumulate(
+                    day_rec.domains.entry(domain).or_default(),
+                    du,
+                    dd,
+                    is_new as u64,
+                );
+            }
+            for map in [&mut day_rec.apps, &mut day_rec.nodes, &mut day_rec.domains] {
+                if map.len() > limit * 2 {
+                    trim_rank_map(map, limit);
+                }
+            }
             changed = true;
         }
 
         // Reconcile against Mihomo's cumulative session totals so short-lived connections
         // that finish between polling ticks (e.g. 10s OpenWrt intervals) are never undercounted.
-        let (session_du, session_dd) = match self.last_session_totals {
-            Some((prev_u, prev_d)) => {
-                if session_upload_total < prev_u || session_download_total < prev_d {
-                    // Core restarted / counter rolled over
-                    (session_upload_total, session_download_total)
-                } else {
-                    (
-                        session_upload_total - prev_u,
-                        session_download_total - prev_d,
-                    )
+        // Session counters are authoritative. Mixing max(session, visible)
+        // per poll can charge the same bytes twice when samples are staggered.
+        // A single direction rolling over does not reset the other one.
+        let (prev_u, prev_d) = self.last_session_totals.unwrap_or_default();
+        let delta = |now: u64, prev: u64, visible: u64, prepaid: &mut u64| {
+            if now == 0 && prev == 0 {
+                *prepaid = prepaid.saturating_add(visible);
+                visible
+            } else {
+                if now < prev {
+                    *prepaid = 0;
                 }
+                let increase = now.checked_sub(prev).unwrap_or(now);
+                let covered = increase.min(*prepaid);
+                *prepaid -= covered;
+                increase - covered
             }
-            None => (session_upload_total, session_download_total),
         };
-        if session_upload_total > 0 || session_download_total > 0 || self.last_session_totals.is_some()
-        {
-            self.last_session_totals = Some((session_upload_total, session_download_total));
-        }
-
-        let effective_du = session_du.max(conn_sum_du);
-        let effective_dd = session_dd.max(conn_sum_dd);
+        let effective_du = delta(session_upload_total, prev_u, conn_sum_du, &mut self.prepaid.0);
+        let effective_dd = delta(session_download_total, prev_d, conn_sum_dd, &mut self.prepaid.1);
+        self.last_session_totals = Some((session_upload_total, session_download_total));
         if effective_du > 0 || effective_dd > 0 || new_conn_count > 0 {
             let day_rec = self.data.daily.entry(today_key).or_default();
+            accumulate(
+                day_rec.hours.entry(at.hour() as u8).or_default(),
+                effective_du,
+                effective_dd,
+                new_conn_count,
+            );
             day_rec.upload = day_rec.upload.saturating_add(effective_du);
             day_rec.download = day_rec.download.saturating_add(effective_dd);
             day_rec.connections = day_rec.connections.saturating_add(new_conn_count);
@@ -265,6 +317,7 @@ impl TrafficStatsStore {
     pub fn reset_active_watermarks(&mut self) {
         self.active_seen.clear();
         self.last_session_totals = None;
+        self.prepaid = (0, 0);
     }
 
     pub fn flush_if_due(&mut self, is_openwrt: bool) {
@@ -295,6 +348,7 @@ impl TrafficStatsStore {
         for rec in self.data.daily.values_mut() {
             trim_rank_map(&mut rec.apps, MAX_DAILY_RANK_ENTRIES);
             trim_rank_map(&mut rec.nodes, MAX_DAILY_RANK_ENTRIES);
+            trim_rank_map(&mut rec.domains, MAX_DAILY_RANK_ENTRIES);
         }
         write_json_atomic(&self.path, &self.data)?;
         self.dirty = false;
@@ -312,8 +366,32 @@ impl TrafficStatsStore {
         Ok(())
     }
 
+    /// Look up the retained counters directly, even for nodes outside the top eight.
+    pub fn node_bytes(&self, name: &str) -> Option<u64> {
+        let today = Local::now().date_naive();
+        let oldest = today - ChronoDuration::days(MAX_RETENTION_DAYS as i64 - 1);
+        self.data.daily.range(oldest.to_string()..=today.to_string())
+            .filter_map(|(_, day)| day.nodes.get(name))
+            .map(|c| c.upload.saturating_add(c.download))
+            .reduce(u64::saturating_add)
+    }
+
     pub fn snapshot(&self, requested_days: usize, is_openwrt: bool) -> TrafficStatsSnapshot {
         self.snapshot_at(requested_days, Local::now().date_naive(), is_openwrt)
+    }
+
+    pub fn range(&self, days: usize, end: Option<&str>, is_openwrt: bool) -> TrafficStatsSnapshot {
+        let today = Local::now().date_naive();
+        let oldest = today - ChronoDuration::days(MAX_RETENTION_DAYS as i64 - 1);
+        let end = end
+            .and_then(|s| NaiveDate::parse_from_str(s, "%Y-%m-%d").ok())
+            .unwrap_or(today)
+            .clamp(oldest, today);
+        self.snapshot_at(
+            days.min((end - oldest).num_days() as usize + 1),
+            end,
+            is_openwrt,
+        )
     }
 
     fn snapshot_at(
@@ -330,6 +408,10 @@ impl TrafficStatsStore {
         let mut total_upload: u64 = 0;
         let mut total_download: u64 = 0;
         let mut total_connections: u64 = 0;
+        let mut hourly = Vec::new();
+        let mut domain_totals = HashMap::new();
+        let (mut direct_bytes, mut proxy_bytes) = (0u64, 0u64);
+        let mut partial_history = false;
         let mut app_totals: HashMap<String, StoredCounter> = HashMap::new();
         let mut node_totals: HashMap<String, StoredCounter> = HashMap::new();
 
@@ -340,6 +422,29 @@ impl TrafficStatsStore {
                 total_upload = total_upload.saturating_add(rec.upload);
                 total_download = total_download.saturating_add(rec.download);
                 total_connections = total_connections.saturating_add(rec.connections);
+                direct_bytes = direct_bytes.saturating_add(rec.direct);
+                proxy_bytes = proxy_bytes.saturating_add(rec.proxy);
+                let mut known = 0u64;
+                for (hour, c) in &rec.hours {
+                    known = known.saturating_add(c.upload).saturating_add(c.download);
+                    if days == 1 {
+                        hourly.push(DailyTrafficBucket {
+                            date: format!("{hour:02}:00"),
+                            upload: c.upload,
+                            download: c.download,
+                            connections: c.connections,
+                        });
+                    }
+                }
+                partial_history |= known < rec.upload.saturating_add(rec.download);
+                for (name, c) in &rec.domains {
+                    accumulate(
+                        domain_totals.entry(name.clone()).or_default(),
+                        c.upload,
+                        c.download,
+                        c.connections,
+                    );
+                }
                 daily.push(DailyTrafficBucket {
                     date: key,
                     upload: rec.upload,
@@ -385,10 +490,35 @@ impl TrafficStatsStore {
             daily,
             top_apps: rank_top_items(app_totals, TOP_RESULT_LIMIT),
             top_nodes: rank_top_items(node_totals, TOP_RESULT_LIMIT),
+            top_domains: rank_top_items(domain_totals, TOP_RESULT_LIMIT),
+            hourly,
+            direct_bytes,
+            proxy_bytes,
+            partial_history,
             is_openwrt,
             updated_at: self.data.updated_at.clone(),
         }
     }
+}
+
+fn accumulate(c: &mut StoredCounter, up: u64, down: u64, count: u64) {
+    c.upload = c.upload.saturating_add(up);
+    c.download = c.download.saturating_add(down);
+    c.connections = c.connections.saturating_add(count);
+}
+
+fn domain_label(host: &str) -> Option<String> {
+    let host = host.trim().trim_end_matches('.');
+    if host.len() > 253
+        || !host.contains('.')
+        || host.parse::<std::net::IpAddr>().is_ok()
+        || !host
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-')
+    {
+        return None;
+    }
+    Some(host.to_ascii_lowercase())
 }
 
 fn extract_app_label(conn: &ConnectionItem, is_openwrt: bool) -> String {
@@ -396,10 +526,6 @@ fn extract_app_label(conn: &ConnectionItem, is_openwrt: bool) -> String {
         let ip = conn.source_ip.trim();
         if !ip.is_empty() {
             return ip.to_string();
-        }
-        let proc = conn.process.trim();
-        if !proc.is_empty() {
-            return proc.to_string();
         }
         return "未知设备".to_string();
     }
@@ -422,7 +548,7 @@ fn extract_node_label(conn: &ConnectionItem) -> String {
             return trimmed.to_string();
         }
     }
-    "DIRECT".to_string()
+    "未知".to_string()
 }
 
 fn prune_old_days(daily: &mut BTreeMap<String, StoredDailyRecord>, today: NaiveDate) {
@@ -483,18 +609,7 @@ fn write_json_atomic(path: &Path, data: &PersistedTrafficStats) -> anyhow::Resul
         f.write_all(serialized.as_bytes())?;
         let _ = f.sync_all();
     }
-    if let Err(first_err) = fs::rename(&tmp, path) {
-        #[cfg(target_os = "windows")]
-        {
-            let _ = fs::remove_file(path);
-            fs::rename(&tmp, path)?;
-        }
-        #[cfg(not(target_os = "windows"))]
-        {
-            let _ = fs::remove_file(&tmp);
-            return Err(first_err.into());
-        }
-    }
+    fs::rename(&tmp, path)?;
     Ok(())
 }
 
@@ -502,7 +617,14 @@ fn write_json_atomic(path: &Path, data: &PersistedTrafficStats) -> anyhow::Resul
 mod tests {
     use super::*;
 
-    fn sample_conn(id: &str, process: &str, ip: &str, node: &str, up: u64, down: u64) -> ConnectionItem {
+    fn sample_conn(
+        id: &str,
+        process: &str,
+        ip: &str,
+        node: &str,
+        up: u64,
+        down: u64,
+    ) -> ConnectionItem {
         ConnectionItem {
             id: id.to_string(),
             host: "example.com".to_string(),
@@ -538,7 +660,7 @@ mod tests {
             ],
             150,
             700,
-            day,
+            day.and_hms_opt(12, 0, 0).unwrap(),
             false,
         );
         // Second poll: c1 grows, c2 closes, and an untracked short connection added +1000 down
@@ -546,7 +668,7 @@ mod tests {
             &[sample_conn("c1", "chrome", "127.0.0.1", "HK-01", 250, 1500)],
             300,
             2700,
-            day,
+            day.and_hms_opt(12, 0, 0).unwrap(),
             false,
         );
         store.flush_now().unwrap();
@@ -568,7 +690,7 @@ mod tests {
             &[sample_conn("c1", "chrome", "127.0.0.1", "HK-01", 260, 1600)],
             310,
             2800,
-            day,
+            day.and_hms_opt(12, 0, 0).unwrap(),
             false,
         );
         let after_clear = store.snapshot_at(7, day, false);
@@ -579,29 +701,116 @@ mod tests {
     }
 
     #[test]
-    fn openwrt_groups_by_source_ip_and_prunes_past_30_days() {
+    fn legacy_history_and_midnight_rollover_keep_only_observed_details() {
+        let dir = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("stats.json");
+        let today = Local::now().date_naive();
+        let yesterday = today.pred_opt().unwrap();
+        let legacy = serde_json::json!({"version":1,"daily":{(yesterday.to_string()):{"upload":7,"download":15}}});
+        fs::write(&path, legacy.to_string()).unwrap();
+        let mut store = TrafficStatsStore::load_from_path(path.clone());
+        let old = store.range(1, Some(&yesterday.to_string()), false);
+        assert!(old.partial_history && old.top_domains.is_empty() && old.hourly.is_empty());
+        assert_eq!(old.total_upload, 7);
+        let mut conn = sample_conn("one", "browser", "", "DIRECT", 10, 20);
+        conn.host = "EXAMPLE.com.".into();
+        store.ingest_at(
+            &[conn.clone()],
+            10,
+            20,
+            yesterday.and_hms_opt(23, 59, 59).unwrap(),
+            false,
+        );
+        conn.upload += 5;
+        store.ingest_at(
+            &[conn.clone()],
+            15,
+            20,
+            today.and_hms_opt(0, 0, 1).unwrap(),
+            false,
+        );
+        store.ingest_at(
+            &[conn.clone()],
+            15,
+            20,
+            today.and_hms_opt(1, 0, 0).unwrap(),
+            false,
+        );
+        store.reset_active_watermarks();
+        let mut other = sample_conn("one", "browser", "", "Proxy", 4, 11);
+        other.host = "https://example.org/key?secret=foo".into();
+        store.ingest_at(&[other], 4, 11, today.and_hms_opt(2, 0, 0).unwrap(), false);
+        store.flush_now().unwrap();
+        assert!(!fs::read_to_string(&path).unwrap().contains("secret"));
+        let current = TrafficStatsStore::load_from_path(path).snapshot(1, false);
+        assert_eq!((current.total_upload, current.total_download), (9, 11));
+        assert_eq!((current.direct_bytes, current.proxy_bytes), (5, 15));
+        assert_eq!(current.hourly.len(), 2);
+        assert_eq!(current.hourly[1].date, "02:00");
+        assert_eq!(current.top_domains[0].name, "example.com");
+        assert_eq!(current.top_domains[0].upload, 5);
+        assert!(!current.partial_history);
+        assert_eq!(store.snapshot(2, false).total_upload, 26);
+        assert!(domain_label("192.0.2.1").is_none());
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn session_catching_up_to_visible_bytes_only_charges_the_difference() {
+        let mut store = TrafficStatsStore::load_from_path(
+            std::env::temp_dir().join(uuid::Uuid::new_v4().to_string()),
+        );
+        let t = Local::now().naive_local();
+        let c = sample_conn("early", "browser", "", "HK", 100, 200);
+        store.ingest_at(&[c], 0, 0, t, false);
+        store.ingest_at(&[], 40, 210, t, false);
+        store.ingest_at(&[], 120, 220, t, false);
+        let snap = store.snapshot(1, false);
+        assert_eq!((snap.total_upload, snap.total_download), (120, 220));
+        assert_eq!(store.node_bytes("HK"), Some(300));
+        assert_eq!(store.node_bytes("missing"), None);
+    }
+
+    #[test]
+    fn staggered_connection_and_one_sided_reset_do_not_recount_bytes() {
+        let mut store = TrafficStatsStore::load_from_path(
+            std::env::temp_dir().join(uuid::Uuid::new_v4().to_string()),
+        );
+        let t = Local::now().naive_local();
+        store.ingest_at(&[], 100, 200, t, false);
+        let c = sample_conn("late", "browser", "", "DIRECT", 100, 200);
+        store.ingest_at(&[c.clone()], 100, 200, t, false);
+        store.ingest_at(&[c], 2, 220, t, false);
+        let snap = store.snapshot(1, false);
+        assert_eq!((snap.total_upload, snap.total_download), (102, 220));
+    }
+
+    #[test]
+    fn openwrt_groups_by_source_ip_and_prunes_past_90_days() {
         let tmp_dir = std::env::temp_dir().join(format!("mio_stats_wrt_{}", uuid::Uuid::new_v4()));
         let path = tmp_dir.join("traffic_stats.json");
         let today = Local::now().date_naive();
-        let old_day = today - ChronoDuration::days(45);
+        let old_day = today - ChronoDuration::days(95);
 
         let mut store = TrafficStatsStore::load_from_path(path.clone());
         store.ingest_at(
             &[sample_conn("old", "", "192.168.1.10", "US-01", 1000, 2000)],
             1000,
             2000,
-            old_day,
+            old_day.and_hms_opt(12, 0, 0).unwrap(),
             true,
         );
         store.ingest_at(
             &[sample_conn("new", "", "192.168.1.25", "JP-02", 400, 800)],
             1400,
             2800,
-            today,
+            today.and_hms_opt(12, 0, 0).unwrap(),
             true,
         );
         prune_old_days(&mut store.data.daily, today);
 
+        assert_eq!(store.data.daily.len(), 1);
         let snap = store.snapshot_at(30, today, true);
         assert_eq!(snap.total_upload, 400);
         assert_eq!(snap.total_download, 800);

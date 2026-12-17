@@ -1,7 +1,11 @@
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
-pub const CURRENT_CONFIG_SCHEMA_VERSION: u32 = 2;
+pub const CURRENT_CONFIG_SCHEMA_VERSION: u32 = 3;
+
+fn default_url_test_interval() -> u64 {
+    3600
+}
 
 fn default_true() -> bool {
     true
@@ -53,6 +57,8 @@ pub struct AppSettings {
     #[serde(default = "default_update_check_interval_mins")]
     pub update_check_interval_mins: u64,
     pub test_url: String,
+    #[serde(default = "default_url_test_interval")]
+    pub url_test_interval: u64,
     pub theme: String, // "light" | "dark"
     pub bypass_domains: Vec<String>,
     #[serde(default = "default_true")]
@@ -103,6 +109,7 @@ impl Default for AppSettings {
             auto_close_connections: true,
             auto_check_update: true,
             update_check_interval_mins: 60,
+            url_test_interval: default_url_test_interval(),
             test_url: "https://www.gstatic.com/generate_204".to_string(),
             theme: "light".to_string(),
             bypass_domains: vec![
@@ -210,11 +217,11 @@ pub fn default_proxy_groups() -> Vec<CustomProxyGroup> {
             name: "Auto 自动测速".to_string(),
             group_type: "url-test".to_string(),
             test_url: "https://www.gstatic.com/generate_204".to_string(),
-            interval: 300,
+            interval: 0, // Inherit the global URL-Test interval.
             subscription_ids: Vec::new(),
             selected_nodes: Vec::new(),
             filter: String::new(),
-            comment: "合并全部已启用订阅节点池，每 300s 自动优选最低延迟节点".to_string(),
+            comment: "合并全部已启用订阅节点池，定时优选最低延迟节点".to_string(),
         },
         CustomProxyGroup {
             id: "grp-ai".to_string(),
@@ -830,7 +837,19 @@ pub struct LocalApiStatus {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct SubscriptionChange {
+    pub added: usize,
+    pub removed: usize,
+    pub changed: usize,
+    pub total: usize,
+    pub revision: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct AppConfig {
+    #[serde(default)]
+    pub subscription_changes: HashMap<String, SubscriptionChange>,
     #[serde(default)]
     pub config_schema_version: u32,
     pub settings: AppSettings,
@@ -858,6 +877,16 @@ pub fn redact_url_for_mcp(raw: &str) -> String {
 }
 
 impl AppConfig {
+    pub fn active_single_subscription(&self) -> Option<&Subscription> {
+        if self.settings.use_client_rules {
+            return None;
+        }
+        self.settings.active_single_sub_id.as_ref()
+            .and_then(|id| self.subscriptions.iter().find(|s| &s.id == id))
+            .or_else(|| self.subscriptions.iter().find(|s| s.enabled))
+            .or_else(|| self.subscriptions.first())
+    }
+
     /// Returns a copy safe to expose over external HTTP APIs (masks third-party WebDAV password & API token).
     pub fn redacted_for_external_api(&self) -> Self {
         let mut cloned = self.clone();
@@ -903,6 +932,7 @@ impl AppConfig {
 impl Default for AppConfig {
     fn default() -> Self {
         Self {
+            subscription_changes: HashMap::new(),
             config_schema_version: CURRENT_CONFIG_SCHEMA_VERSION,
             settings: AppSettings::default(),
             subscriptions: Vec::new(),
@@ -959,6 +989,8 @@ pub struct LogEntry {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProxyNodeItem {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cached_at: Option<i64>,
     pub name: String,
     pub node_type: String,
     pub delay: Option<u64>,
@@ -1136,6 +1168,8 @@ pub struct SystemAppProcess {
     pub name: String,
     pub rule_process_name: String,
     pub exe_path: String,
+    #[serde(default)]
+    pub pids: Vec<u32>,
     pub process_count: usize,
     pub memory_bytes: u64,
     pub child_names: Vec<String>,

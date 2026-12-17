@@ -265,6 +265,7 @@ let previewState: AppStateSnapshot = {
       launchAtLogin: false,
       autoCloseConnections: true,
       testUrl: "https://www.gstatic.com/generate_204",
+      urlTestInterval: 3600,
       theme: "light",
       bypassDomains: ["localhost", "127.0.0.0/8", "10.0.0.0/8", "192.168.0.0/16"],
       useClientRules: true,
@@ -352,10 +353,10 @@ let previewState: AppStateSnapshot = {
         name: "Auto 自动测速",
         groupType: "url-test",
         testUrl: "https://www.gstatic.com/generate_204",
-        interval: 300,
+        interval: 0,
         subscriptionIds: [],
         filter: "",
-        comment: "每 300s 自动切换最低延迟节点",
+        comment: "定时自动切换最低延迟节点",
       },
       {
         id: "grp-failover",
@@ -531,10 +532,10 @@ let previewState: AppStateSnapshot = {
 };
 
 let previewProxies: ProxiesOverview = {
-  totalNodes: 10,
+  totalNodes: 13,
   providers: {
     "sub-01": 6,
-    "sub-02": 4,
+    "sub-02": 7,
     "sub-03": 2,
   },
   subscriptionInfos: {
@@ -936,6 +937,12 @@ export const api = {
     if (isOpenWrt()) return this.getAppState();
     previewState.config.settings.launchAtLogin = enable;
     return structuredClone(previewState);
+  },
+  async tunPreflight(): Promise<string | null> {
+    return isTauri() ? invoke<string | null>("tun_preflight") : null;
+  },
+  async openHotspotSettings(): Promise<void> {
+    if (isTauri()) await this.openExternalUrl("ms-settings:network-mobilehotspot");
   },
   async toggleTun(enable: boolean): Promise<AppStateSnapshot> {
     if (isTauri()) return invoke("toggle_tun", { enable });
@@ -1690,13 +1697,13 @@ export const api = {
       down: Math.floor(3_400_000 + Math.random() * 12_000_000),
     };
   },
-  async getTrafficStats(days = 7): Promise<TrafficStatsSnapshot> {
-    if (isTauri()) return invoke("get_traffic_stats", { days });
+  async getTrafficStats(days = 7, end?: string): Promise<TrafficStatsSnapshot> {
+    if (isTauri()) return invoke("get_traffic_stats", { days, end });
     if (isOpenWrt()) {
-      return owrtFetch<TrafficStatsSnapshot>(`/api/traffic-stats?days=${encodeURIComponent(days)}`);
+      return owrtFetch<TrafficStatsSnapshot>(`/api/traffic-stats?days=${encodeURIComponent(days)}${end ? "&end=" + encodeURIComponent(end) : ""}`);
     }
-    const clamped = Math.max(1, Math.min(30, days));
-    const now = new Date();
+    const clamped = Math.max(1, Math.min(90, days));
+    const now = end ? new Date(end + "T12:00:00") : new Date();
     const daily = Array.from({ length: clamped }, (_, idx) => {
       const d = new Date(now);
       d.setDate(now.getDate() - (clamped - 1 - idx));
@@ -1756,6 +1763,10 @@ export const api = {
     previewConnections.uploadTotal += Math.floor(18_000 + Math.random() * 64_000);
     return structuredClone(previewConnections);
   },
+  async getAppIcon(key: string): Promise<string | null> {
+    return isTauri() ? invoke("get_app_icon", { key }) : null;
+  },
+
   async getSystemProcesses(): Promise<SystemAppProcess[]> {
     if (isTauri()) return invoke("get_system_processes");
     if (isOpenWrt()) return [];
@@ -2087,6 +2098,22 @@ export const api = {
       notes: [],
     };
   },
+  async nodeDetails(name: string): Promise<import("../types").NodeDetails> {
+    if (isTauri()) return invoke("node_details", { name });
+    if (isOpenWrt()) return owrtFetch("/api/proxies/details", {
+      method: "POST", body: JSON.stringify({ name }),
+    });
+    return { history: [], bytes: null };
+  },
+
+  async probeOutbound(node: string, specific = false): Promise<import("../types").OutboundResult> {
+    if (isTauri()) return invoke("probe_outbound", { node, specific });
+    if (isOpenWrt()) return owrtFetch("/api/diagnostics/outbound", {
+      method: "POST", body: JSON.stringify({ nodeName: node, specific }),
+    });
+    throw new Error("预览环境无法探测出口");
+  },
+
   async probeNodeExit(nodeName: string): Promise<NodeExitProbeResult> {
     if (isTauri()) return invoke("probe_node_exit", { nodeName });
     if (isOpenWrt()) {

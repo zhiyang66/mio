@@ -63,6 +63,31 @@ impl ConnectionTracker {
     }
 }
 
+// Use the same Mihomo series for the badge and the on-demand detail chart.
+fn delay_series<'a>(node: &'a Value, test_url: &str) -> &'a Value {
+    if let Some(extra) = node.get("extra").and_then(Value::as_object) {
+        if let Some(series) = extra.get(test_url).or_else(|| extra.values().next()) {
+            if series["history"].as_array().is_some_and(|v| !v.is_empty()) {
+                return series;
+            }
+        }
+    }
+    node
+}
+
+fn delay_history(node: &Value, test_url: &str) -> Vec<Value> {
+    let Some(history) = delay_series(node, test_url)["history"].as_array() else {
+        return Vec::new();
+    };
+    history[history.len().saturating_sub(20)..].iter().filter_map(|sample| {
+        let ms = sample.get("delay")?.as_u64()?;
+        let at = sample.get("time").and_then(Value::as_str)
+            .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok())
+            .map(|t| t.timestamp());
+        Some(serde_json::json!({"at": at, "ms": ms}))
+    }).collect()
+}
+
 fn parse_connections_payload(val: &Value) -> (u64, u64, u64, Vec<ConnectionItem>) {
     let download_total = val
         .get("downloadTotal")
@@ -202,6 +227,7 @@ pub struct MihomoManager {
     last_error: Arc<Mutex<Option<String>>>,
     version: Arc<Mutex<Option<String>>>,
     started_at: Arc<Mutex<Option<i64>>>,
+    delays: Arc<Mutex<crate::delay_cache::DelayCache>>,
     node_providers: Arc<Mutex<HashMap<String, String>>>,
     active_ctrl: Arc<Mutex<Option<(String, String, bool)>>>,
     conn_tracker: Arc<Mutex<ConnectionTracker>>,
@@ -236,6 +262,7 @@ impl MihomoManager {
             last_error: Arc::new(Mutex::new(None)),
             version: Arc::new(Mutex::new(None)),
             started_at: Arc::new(Mutex::new(None)),
+            delays: Arc::new(Mutex::new(crate::delay_cache::DelayCache::load())),
             node_providers: Arc::new(Mutex::new(HashMap::new())),
             active_ctrl: Arc::new(Mutex::new(None)),
             conn_tracker: Arc::new(Mutex::new(ConnectionTracker::default())),
@@ -438,7 +465,21 @@ impl MihomoManager {
 
     pub async fn start(&self, cfg: &AppConfig) -> Result<()> {
         let _guard = self.lifecycle_lock.lock().await;
-        self.start_unlocked(cfg).await
+        if self.is_running().await.0 { return Ok(()); }
+        self.start_checked(cfg, true).await
+    }
+
+    async fn start_checked(&self, cfg: &AppConfig, entering: bool) -> Result<()> {
+        use crate::diagnostics::network;
+        let before = network::baseline(entering && cfg.settings.enable_tun && !is_openwrt_runtime()).await;
+        self.start_unlocked(cfg).await?;
+        if network::lost_connectivity(before).await {
+            self.stop_unlocked().await?;
+            let reason = "启用 TUN 后两个原可达目标连续两轮均失败，已停止本次 TUN";
+            self.push_log("warn", reason).await;
+            return Err(anyhow!(reason));
+        }
+        Ok(())
     }
 
     async fn start_unlocked(&self, cfg: &AppConfig) -> Result<()> {
@@ -450,6 +491,12 @@ impl MihomoManager {
         let bin = Self::find_binary()
             .ok_or_else(|| anyhow!("未找到 mihomo 内核二进制文件，请运行 scripts/download-mihomo.sh"))?;
 
+        #[cfg(windows)]
+        if cfg.settings.enable_tun {
+            if let Some(message) = crate::diagnostics::tun_preflight() {
+                self.push_log("warn", message).await;
+            }
+        }
         config_gen::write_mihomo_config(cfg)?;
         let runtime_dir = store::runtime_dir();
         let config_path = store::mihomo_config_path();
@@ -626,6 +673,7 @@ impl MihomoManager {
         let is_openwrt = is_openwrt_runtime();
         let http = self.http.clone();
         let tracker = self.conn_tracker.clone();
+        let delays = self.delays.clone();
         let stats = self.traffic_stats.clone();
         let weak_child = Arc::downgrade(&self.child);
         let url = format!("{}/connections", base_url);
@@ -642,6 +690,7 @@ impl MihomoManager {
                     500
                 };
                 tokio::time::sleep(Duration::from_millis(delay_ms)).await;
+                delays.lock().await.flush(false, is_openwrt);
                 let Some(child_arc) = weak_child.upgrade() else {
                     break;
                 };
@@ -700,6 +749,7 @@ impl MihomoManager {
 
     async fn stop_connection_tracker(&self) {
         self.abort_tracker_task();
+        self.delays.lock().await.flush(true, is_openwrt_runtime());
         self.conn_tracker
             .lock()
             .await
@@ -712,6 +762,10 @@ impl MihomoManager {
     pub async fn get_traffic_stats(&self, days: usize) -> TrafficStatsSnapshot {
         let is_openwrt = is_openwrt_runtime();
         self.traffic_stats.lock().await.snapshot(days, is_openwrt)
+    }
+
+    pub async fn traffic_range(&self, days: usize, end: Option<&str>) -> TrafficStatsSnapshot {
+        self.traffic_stats.lock().await.range(days, end, is_openwrt_runtime())
     }
 
     pub async fn clear_traffic_stats(&self) -> Result<()> {
@@ -803,9 +857,46 @@ impl MihomoManager {
 
     pub async fn restart(&self, cfg: &AppConfig) -> Result<()> {
         let _guard = self.lifecycle_lock.lock().await;
+        let had_tun = self.active_ctrl.lock().await.as_ref().is_some_and(|v| v.2);
         self.stop_unlocked().await?;
         tokio::time::sleep(Duration::from_millis(120)).await;
-        self.start_unlocked(cfg).await
+        self.start_checked(cfg, !had_tun).await
+    }
+
+    // Re-check the PID under the lifecycle lock to respect a manual stop/restart.
+    pub async fn check_after_resume(
+        &self, current: &Mutex<AppConfig>, pid: u32,
+    ) -> Result<bool> {
+        let cfg = &current.lock().await.clone();
+        let Ok(_guard) = self.lifecycle_lock.try_lock() else { return Ok(false) };
+        if self.is_running().await != (true, Some(pid)) { return Ok(false); }
+        let mut controller_failed = false;
+        for _ in 0..2 {
+            controller_failed = self.fetch_version(cfg).await.is_err();
+            if !controller_failed && (!cfg.settings.enable_tun ||
+                crate::diagnostics::network::reachable().await != [false,false]) {
+                return Ok(false);
+            }
+            tokio::time::sleep(Duration::from_secs(2)).await;
+        }
+        if self.is_running().await != (true, Some(pid)) { return Ok(false); }
+        // A subscription edit can finish while the probes run. Never replay the old
+        // snapshot, and don't wait on a config writer that may need the lifecycle lock.
+        let Ok(latest) = current.try_lock() else { return Ok(false) };
+        if latest.settings.controller_port != cfg.settings.controller_port
+            || latest.settings.enable_tun != cfg.settings.enable_tun {
+            return Ok(false);
+        }
+        let cfg = &*latest;
+        if controller_failed {
+            self.push_log("warn", "换网或唤醒后控制接口无响应，重新启动内核").await;
+            self.stop_unlocked().await?;
+            self.start_unlocked(cfg).await?;
+        } else {
+            self.push_log("warn", "换网或唤醒后探测连续失败，重载当前 TUN 配置").await;
+            self.reload_config(cfg).await?;
+        }
+        Ok(true)
     }
 
     pub async fn reload_config(&self, cfg: &AppConfig) -> Result<()> {
@@ -943,12 +1034,7 @@ impl MihomoManager {
             let enabled_subs: Vec<_> = if cfg.settings.use_client_rules {
                 cfg.subscriptions.iter().filter(|s| s.enabled).collect()
             } else {
-                cfg.settings
-                    .active_single_sub_id
-                    .as_ref()
-                    .and_then(|id| cfg.subscriptions.iter().find(|x| &x.id == id))
-                    .or_else(|| cfg.subscriptions.iter().find(|x| x.enabled))
-                    .or_else(|| cfg.subscriptions.first())
+                cfg.active_single_subscription()
                     .into_iter()
                     .collect()
             };
@@ -1003,6 +1089,7 @@ impl MihomoManager {
                         .unwrap_or("Proxy")
                         .to_string();
                     out.push(ProxyNodeItem {
+                        cached_at: None,
                         name: full_name,
                         node_type,
                         delay: None,
@@ -1160,12 +1247,7 @@ impl MihomoManager {
                 }
             }
         } else {
-            let active_sub_id = cfg
-                .settings
-                .active_single_sub_id
-                .as_deref()
-                .or_else(|| cfg.subscriptions.iter().find(|s| s.enabled).map(|s| s.id.as_str()))
-                .or_else(|| cfg.subscriptions.first().map(|s| s.id.as_str()));
+            let active_sub_id = cfg.active_single_subscription().map(|s| s.id.as_str());
             if let Some(sid) = active_sub_id {
                 if let Some(custom_order) = cfg.settings.single_sub_group_orders.get(sid) {
                     for gname in custom_order {
@@ -1206,23 +1288,7 @@ impl MihomoManager {
             let Some(o) = nobj else {
                 return (None, true);
             };
-            // Prefer per-URL extra history matching current test_url
-            if let Some(extra_map) = o.get("extra").and_then(|e| e.as_object()) {
-                if let Some(entry) = extra_map.get(test_url).or_else(|| extra_map.values().next()) {
-                    let e_alive = entry
-                        .get("alive")
-                        .and_then(|v| v.as_bool())
-                        .unwrap_or(true);
-                    if let Some(last) = entry
-                        .get("history")
-                        .and_then(|h| h.as_array())
-                        .and_then(|arr| arr.last())
-                    {
-                        let d = last.get("delay").and_then(|v| v.as_u64()).filter(|&x| x > 0);
-                        return (d, e_alive && d.is_some());
-                    }
-                }
-            }
+            let o = delay_series(o, test_url);
             let alive = o.get("alive").and_then(|v| v.as_bool()).unwrap_or(true);
             let hist_last = o
                 .get("history")
@@ -1237,11 +1303,31 @@ impl MihomoManager {
 
         *self.node_providers.lock().await = node_provider_map.clone();
 
+        let single = cfg.active_single_subscription();
+        let custom_sources: HashMap<_, _> = cfg.custom_nodes.iter().filter(|n| n.enabled)
+            .map(|n| {
+                let chained = !n.dialer_proxy.as_deref().unwrap_or("").trim().is_empty();
+                (n.name.trim(), if chained { "链式代理" } else { "自建节点" })
+            }).collect();
         let sub_name_by_id: HashMap<&str, &str> = cfg
             .subscriptions
             .iter()
             .map(|s| (s.id.as_str(), s.name.as_str()))
             .collect();
+
+        // Keep the controller's internal provider ID for health checks, but expose
+        // the owning subscription ID to the picker, summaries and details.
+        let node_source = |name: &str| -> (Option<String>, Option<String>) {
+            if let Some(label) = custom_sources.get(name) {
+                return (Some("__custom__".into()), Some((*label).into()));
+            }
+            if let Some(sub) = single {
+                return (Some(sub.id.clone()), Some(sub.name.clone()));
+            }
+            let id = node_provider_map.get(name).cloned();
+            let label = id.as_deref().and_then(|sid| sub_name_by_id.get(sid).copied());
+            (id, label.map(str::to_owned))
+        };
 
         let resolve_leaf_name = |start: &str| -> String {
             let mut cur = start;
@@ -1314,13 +1400,16 @@ impl MihomoManager {
                         }
                     }
                 }
-                let subscription_id = node_provider_map.get(nname).cloned();
-                let subscription_name = subscription_id
-                    .as_deref()
-                    .and_then(|sid| sub_name_by_id.get(sid).copied())
-                    .map(|s| s.to_string());
+                let (subscription_id, subscription_name) = if is_group_item || matches!(
+                    node_type.as_str(), "Direct" | "Reject" | "RejectDrop" | "Pass" | "PassRule" | "Compatible"
+                ) {
+                    (None, None)
+                } else {
+                    node_source(nname)
+                };
 
                 nodes.push(ProxyNodeItem {
+                    cached_at: None,
                     name: nname.to_string(),
                     node_type,
                     delay,
@@ -1345,7 +1434,7 @@ impl MihomoManager {
         let mut seen_all_nodes: std::collections::HashSet<String> =
             std::collections::HashSet::new();
 
-        let mut push_physical_node = |nname: &str, sid_opt: Option<&str>| {
+        let mut push_physical_node = |nname: &str| {
             if exclude_re
                 .as_ref()
                 .map(|re| re.is_match(nname))
@@ -1379,14 +1468,9 @@ impl MihomoManager {
                 return;
             }
             let (delay, alive) = extract_delay_and_alive(nobj);
-            let subscription_id = sid_opt
-                .map(|s| s.to_string())
-                .or_else(|| node_provider_map.get(nname).cloned());
-            let subscription_name = subscription_id
-                .as_deref()
-                .and_then(|sid| sub_name_by_id.get(sid).copied())
-                .map(|s| s.to_string());
+            let (subscription_id, subscription_name) = node_source(nname);
             all_nodes.push(ProxyNodeItem {
+                cached_at: None,
                 name: nname.to_string(),
                 node_type,
                 delay,
@@ -1401,20 +1485,20 @@ impl MihomoManager {
         for sub in &cfg.subscriptions {
             if let Some(list) = provider_ordered_nodes.get(&sub.id) {
                 for nname in list {
-                    push_physical_node(nname, Some(&sub.id));
+                    push_physical_node(nname);
                 }
             }
         }
-        for (pid, list) in &provider_ordered_nodes {
+        for list in provider_ordered_nodes.values() {
             for nname in list {
-                push_physical_node(nname, Some(pid.as_str()));
+                push_physical_node(nname);
             }
         }
-        // Fallback for single-sub mode (top-level proxies without proxy-providers)
-        if provider_ordered_nodes.is_empty() {
-            for g in &groups {
-                for n in &g.nodes {
-                    push_physical_node(&n.name, n.subscription_id.as_deref());
+        // Exclusive profiles can mix top-level proxies and external providers.
+        if single.is_some() || provider_ordered_nodes.is_empty() {
+            for (name, entry) in &proxies_map {
+                if entry.get("all").is_none() && !custom_sources.contains_key(name.as_str()) {
+                    push_physical_node(name);
                 }
             }
         }
@@ -1434,6 +1518,7 @@ impl MihomoManager {
                         .to_string();
                     let (delay, alive) = extract_delay_and_alive(nobj);
                     custom_all_nodes.push(ProxyNodeItem {
+                        cached_at: None,
                         name: nm.to_string(),
                         node_type,
                         delay,
@@ -1467,13 +1552,15 @@ impl MihomoManager {
             })
             .count();
 
-        Ok(ProxiesOverview {
+        let mut result = ProxiesOverview {
             groups,
             total_nodes,
             providers: provider_counts,
             subscription_infos,
             all_nodes,
-        })
+        };
+        self.delays.lock().await.restore(cfg, &mut result, &node_provider_map);
+        Ok(result)
     }
 
     pub async fn select_proxy(&self, cfg: &AppConfig, group: &str, name: &str) -> Result<()> {
@@ -1530,6 +1617,38 @@ impl MihomoManager {
             .unwrap_or_default())
     }
 
+    /// Only fetch the requested node's measurements when its details are opened.
+    /// Never expose raw provider records or test URLs to the frontend.
+    pub async fn node_details(&self, cfg: &AppConfig, name: &str) -> Value {
+        let bytes = self.traffic_stats.lock().await.node_bytes(name);
+        let mut history = Vec::new();
+        if self.is_running().await.0 && !name.is_empty() {
+            let provider = self.node_providers.lock().await.get(name).cloned();
+            let path = match &provider {
+                Some(id) => format!("providers/proxies/{}", urlencoding::encode(id)),
+                None => format!("proxies/{}", urlencoding::encode(name)),
+            };
+            let response = self.http.get(format!("{}/{}", Self::base_url(cfg), path))
+                .header("Authorization", Self::auth_header(cfg))
+                .timeout(Duration::from_secs(4)).send().await;
+            if let Ok(resp) = response {
+                if let Ok(data) = resp.json::<Value>().await {
+                    let node = if provider.is_some() {
+                        data["proxies"].as_array().and_then(|nodes| {
+                            nodes.iter().find(|n| n["name"].as_str() == Some(name))
+                        })
+                    } else {
+                        Some(&data)
+                    };
+                    if let Some(node) = node {
+                        history = delay_history(node, &cfg.settings.test_url);
+                    }
+                }
+            }
+        }
+        serde_json::json!({"bytes": bytes, "history": history})
+    }
+
     pub async fn test_group_delay(
         &self,
         cfg: &AppConfig,
@@ -1552,6 +1671,11 @@ impl MihomoManager {
             return Ok(HashMap::new());
         }
         let map: HashMap<String, u64> = resp.json().await.unwrap_or_default();
+        let providers = self.node_providers.lock().await;
+        let mut cache = self.delays.lock().await;
+        for (name, &ms) in &map {
+            cache.record(cfg, name, providers.get(name).map(String::as_str), (ms > 0).then_some(ms));
+        }
         Ok(map)
     }
 
@@ -1626,10 +1750,26 @@ impl MihomoManager {
     }
 
     pub async fn test_proxy_delay(&self, cfg: &AppConfig, name: &str) -> Result<Option<u64>> {
+        let mut result = self.test_proxy_delay_once(cfg, name).await;
+        if matches!(result, Ok(None)) || result.as_ref().err()
+            .and_then(|e| e.downcast_ref::<reqwest::Error>()).is_some_and(|e| e.is_timeout())
+        {
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            result = self.test_proxy_delay_once(cfg, name).await;
+        }
+        if let Ok(ms) = result {
+            let provider = self.node_providers.lock().await.get(name).cloned();
+            self.delays.lock().await.record(cfg, name, provider.as_deref(), ms);
+        }
+        result
+    }
+
+    async fn test_proxy_delay_once(&self, cfg: &AppConfig, name: &str) -> Result<Option<u64>> {
         let cached_provider = self.node_providers.lock().await.get(name).cloned();
         if let Some(provider) = cached_provider {
             match self.fetch_provider_node_delay(cfg, &provider, name).await {
                 Ok((status, delay)) if status != reqwest::StatusCode::NOT_FOUND => return Ok(delay),
+                Err(e) => return Err(e),
                 _ => {
                     let refreshed = self.refresh_node_provider_map(cfg).await;
                     if let Some(next_prov) = refreshed.get(name) {
@@ -2422,6 +2562,30 @@ mod tests {
     use super::*;
     use crate::models::{AppConfig, Subscription};
 
+    #[tokio::test]
+    async fn single_delay_retries_only_once_and_never_selects_a_proxy() {
+        use tokio::io::{AsyncReadExt,AsyncWriteExt};
+        let server = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mut cfg = AppConfig::default();
+        cfg.settings.controller_port = server.local_addr().unwrap().port();
+        let task = tokio::spawn(async move {
+            for delay in [0,32,0,0] {
+                let (mut stream,_) = server.accept().await.unwrap();
+                let mut buffer = [0;2048];
+                let n = stream.read(&mut buffer).await.unwrap();
+                assert!(buffer[..n].starts_with(b"GET /proxies/Local/delay?"));
+                let body = serde_json::json!({"delay":delay}).to_string();
+                let response = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",body.len(),body);
+                stream.write_all(response.as_bytes()).await.unwrap();
+            }
+        });
+        let mgr = MihomoManager::new();
+        assert_eq!(mgr.test_proxy_delay(&cfg,"Local").await.unwrap(),Some(32));
+        assert_eq!(mgr.test_proxy_delay(&cfg,"Local").await.unwrap(),None);
+        task.await.unwrap();
+        assert!(!mgr.check_after_resume(&Mutex::new(cfg.clone()), 1234).await.unwrap());
+    }
+
     #[test]
     fn openwrt_go_mem_limits_scale_safely() {
         assert_eq!(openwrt_go_mem_limits(256 * 1024), ("64MiB".into(), "40".into()));
@@ -2484,6 +2648,21 @@ mod tests {
         tracker.ingest(&batch, 4_000);
         tracker.ingest(&[], 5_000);
         assert_eq!(tracker.snapshot_closed().len(), MAX_CLOSED_CONNECTIONS);
+    }
+
+    #[test]
+    fn details_keep_timeout_and_use_the_configured_probe_series() {
+        let raw = serde_json::json!({
+            "history": [{"delay": 800}],
+            "extra": {"url": {"history": [
+                {"time": "2026-01-01T08:00:00+08:00", "delay": 42, "other": "private"},
+                {"delay": 0}, {"delay": "invalid"}
+            ]}}
+        });
+        assert_eq!(delay_history(&raw, "url"), vec![
+            serde_json::json!({"at": 1767225600, "ms": 42}),
+            serde_json::json!({"at": null, "ms": 0})
+        ]);
     }
 
     #[tokio::test]

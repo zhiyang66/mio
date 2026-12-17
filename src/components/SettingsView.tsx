@@ -146,6 +146,26 @@ export function SettingsView({
   const [aiGuideMd, setAiGuideMd] = useState("");
   const [loadingAiGuide, setLoadingAiGuide] = useState(false);
   const [testUrlDraft, setTestUrlDraft] = useState(settings.testUrl);
+  const interval = settings.urlTestInterval ?? 3600;
+  const [intervalDraft, setIntervalDraft] = useState(String(interval));
+  const [tunWarning, setTunWarning] = useState<string | null>(null);
+  useEffect(() => setIntervalDraft(String(interval)), [interval]);
+
+  useEffect(() => {
+    if (activeTab !== "tun" || core.tunPermission.platform !== "windows") return;
+    let current = true;
+    const check = () => {
+      void api.tunPreflight()
+        .then((message) => { if (current) setTunWarning(message); })
+        .catch(() => { if (current) setTunWarning("无法读取 Windows 网络共享状态"); });
+    };
+    check();
+    window.addEventListener("focus", check);
+    return () => {
+      current = false;
+      window.removeEventListener("focus", check);
+    };
+  }, [activeTab, core.tunPermission.platform, settings.enableTun]);
   const [bypassInput, setBypassInput] = useState("");
   const [fakeIpInput, setFakeIpInput] = useState("");
 
@@ -912,6 +932,23 @@ export function SettingsView({
             </div>
           </section>
 
+          {tunWarning && (
+            <section className="card setting-section" aria-label="Windows 网络共享检查">
+              <div className="setting-row" role="status">
+                <div className="setting-info">
+                  <div className="setting-title">请检查 Windows 网络共享</div>
+                  <div className="setting-desc" style={{ overflowWrap: "anywhere" }}>{tunWarning}</div>
+                </div>
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-sm"
+                  onClick={() => void api.openHotspotSettings().catch((err) => onNotifyError(String(err)))}
+                >
+                  打开移动热点设置
+                </button>
+              </div>
+            </section>
+          )}
           <div className="settings-group">
             <div className="settings-group-head">
               <h2 className="settings-group-title">协议栈与域名解析</h2>
@@ -1257,6 +1294,37 @@ export function SettingsView({
                 </button>
               </div>
 
+              <div className="setting-row">
+                <div className="setting-info">
+                  <label className="setting-title" htmlFor="url-test-interval">URL-Test 自动测速间隔</label>
+                  <div className="setting-desc">
+                    用于自动优选与节点池健康检查。默认 3600 秒，单独指定间隔的自建分组除外。
+                  </div>
+                </div>
+                <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                  <input
+                    id="url-test-interval"
+                    className="input mono"
+                    type="number"
+                    style={{ width: 116, textAlign: "right" }}
+                    min={30}
+                    max={86400}
+                    value={intervalDraft}
+                    onChange={(e) => setIntervalDraft(e.target.value)}
+                    onKeyDown={(e) => { if (e.key === "Enter") e.currentTarget.blur(); }}
+                    onBlur={() => {
+                      const value = Number(intervalDraft);
+                      if (!Number.isInteger(value) || value < 30 || value > 86400) {
+                        setIntervalDraft(String(interval));
+                        onNotifyError("测速间隔请输入 30 至 86400 之间的整数秒");
+                      } else if (value !== interval) {
+                        onUpdateSettings({ ...settings, urlTestInterval: value });
+                      }
+                    }}
+                  />
+                  <span className="setting-desc">秒</span>
+                </div>
+              </div>
               <div className="setting-row vertical">
                 <div className="setting-info">
                   <div className="setting-title">

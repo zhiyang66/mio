@@ -1,3 +1,4 @@
+import { SubscriptionSummary } from "./SubscriptionSummary";
 import { useMemo, useState } from "react";
 import {
   ArrowRight,
@@ -45,6 +46,10 @@ interface SubscriptionsViewProps {
   subscriptions: Subscription[];
   customNodes?: CustomNode[];
   proxies: ProxiesOverview;
+  testingNodes: Set<string>;
+  healthTestProgress: { done: number; total: number } | null;
+  onTestSingle: (name: string) => void;
+  changes?: import("../types").AppConfig["subscriptionChanges"];
   providerCounts: Record<string, number>;
   subscriptionInfos?: Record<string, SubscriptionTrafficInfo>;
   useClientRules: boolean;
@@ -76,7 +81,10 @@ export function SubscriptionsView({
   subscriptions,
   customNodes = [],
   proxies,
-  providerCounts,
+  testingNodes,
+  healthTestProgress,
+  onTestSingle,
+  changes, providerCounts,
   subscriptionInfos = {},
   useClientRules,
   activeSingleSubId,
@@ -202,6 +210,12 @@ export function SubscriptionsView({
             <span>自建与链式节点 ({customNodes.length})</span>
           </button>
         </SlidingTabs>
+
+        {healthTestProgress && (
+          <span className="badge badge-primary mono" role="status">
+            全局测速 {healthTestProgress.done}/{healthTestProgress.total}
+          </span>
+        )}
 
         {subTab === "chain" && onOpenAddCustomNode && (
           <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
@@ -388,6 +402,7 @@ export function SubscriptionsView({
             return (
               <article
                 key={sub.id}
+                style={{ minWidth: 0 }}
                 className={`card sub-card ${isActive ? "active" : ""}`}
               >
                 <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
@@ -461,10 +476,12 @@ export function SubscriptionsView({
                       }`}
                       style={{ flexShrink: 0 }}
                     >
-                      {nodeCount > 0 ? `${nodeCount} 节点` : isActive ? "已就绪" : "待加载"}
+                      {nodeCount > 0 ? `${nodeCount} 节点` : "待加载"}
                     </span>
                   </header>
 
+                  <SubscriptionSummary id={sub.id} change={changes?.[sub.id]} running={running}
+                    proxies={proxies} testing={testingNodes} single={!useClientRules && isActive} />
                   {/* Subscription Traffic & Metadata Inset Box */}
                   {sub.kind === "file" && !hasAnyTraffic ? (
                     <div className="sub-inset-box">
@@ -532,9 +549,9 @@ export function SubscriptionsView({
                                 style={{ color: "var(--text)", fontWeight: 600 }}
                               >
                                 {nodeCount > 0
-                                  ? `${nodeCount} 个可用节点`
+                                  ? `${nodeCount} 个节点`
                                   : isActive
-                                    ? "已挂载 Provider"
+                                    ? "待加载"
                                     : "未启用"}
                               </strong>
                             </>
@@ -889,6 +906,8 @@ export function SubscriptionsView({
             <section aria-label="自建与链式节点列表" className="chain-list-grid">
               {filteredCustomNodes.map((node) => {
                 const isChained = Boolean(node.dialerProxy?.trim());
+                const testing = testingNodes.has(node.name);
+                const current = proxies.allNodes?.find((item) => item.name === node.name);
                 const relayLabel = node.dialerProxy
                   ? splitNodePrefix(node.dialerProxy).label
                   : "";
@@ -972,6 +991,17 @@ export function SubscriptionsView({
 
                     <footer className="sub-card-foot">
                       <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
+                        {node.enabled && (
+                          <button
+                            type="button"
+                            className="btn btn-secondary btn-sm"
+                            disabled={!running || testing}
+                            aria-label={`测速 ${node.name}`}
+                            onClick={() => onTestSingle(node.name)}
+                          >
+                            {testing ? "测速中" : current?.delay ? `${current.delay} ms` : current?.alive === false ? "超时" : "测速"}
+                          </button>
+                        )}
                         {onProbeNode && node.enabled && (
                           <button
                             type="button"

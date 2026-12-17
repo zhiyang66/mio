@@ -318,6 +318,70 @@ pub fn extract_traffic_info_from_yaml(yaml_content: &str) -> Option<Subscription
     }
 }
 
+/// A successful HTTP response can still be an expired subscription containing
+/// only quota placeholders. Use the same exclusions as the generated groups.
+pub(crate) async fn validate_provider(raw: &str, single: bool) -> Result<(), String> {
+    let doc: Value = serde_yaml::from_str(raw)
+        .map_err(|_| "订阅 YAML 无法解析，未替换节点".to_string())?;
+    let excluded = Regex::new(crate::config_gen::EXCLUDE_INFO_REGEX).unwrap();
+    if let Some(nodes) = doc["proxies"].as_sequence() {
+        let usable = nodes.iter().any(|node| {
+            let name = node["name"].as_str().unwrap_or("").trim();
+            let kind = node["type"].as_str().unwrap_or("").trim();
+            !kind.is_empty() && !is_meta_or_non_physical(name, kind) && !excluded.is_match(name)
+        });
+        if usable {
+            return crate::override_yaml::check_provider_nodes(&doc["proxies"]).await;
+        }
+    }
+    // A complete single profile may reference external providers exclusively.
+    if single {
+        if let (Some(providers), Some(groups)) = (
+            doc["proxy-providers"].as_mapping(),
+            doc["proxy-groups"].as_sequence(),
+        ) {
+            if !providers.is_empty() && groups.iter().any(|group| {
+                group["include-all-providers"].as_bool() == Some(true)
+                    || group["include-all"].as_bool() == Some(true)
+                    || group["use"].as_sequence().is_some_and(|ids| {
+                        ids.iter().any(|id| providers.contains_key(id))
+                    })
+            }) {
+                return Ok(());
+            }
+        }
+    }
+    Err("订阅中没有可用代理节点，请检查订阅是否过期或返回了空列表".into())
+}
+
+// Compare unprefixed names within one stable subscription ID. Never return
+// endpoints, credentials or even a fingerprint of the proxy definitions.
+pub(crate) fn changes(old: &str, new: &str) -> crate::models::SubscriptionChange {
+    let excluded = Regex::new(crate::config_gen::EXCLUDE_INFO_REGEX).unwrap();
+    let read = |raw: &str| {
+        let doc: Value = serde_yaml::from_str(raw).unwrap_or_default();
+        let mut map = HashMap::new();
+        if let Some(nodes) = doc["proxies"].as_sequence() {
+            for node in nodes {
+                let name = node["name"].as_str().unwrap_or("").trim();
+                let kind = node["type"].as_str().unwrap_or("");
+                if !is_meta_or_non_physical(name, kind) && !excluded.is_match(name) {
+                    map.insert(name.to_string(), node.clone());
+                }
+            }
+        }
+        map
+    };
+    let (before, after) = (read(old), read(new));
+    crate::models::SubscriptionChange {
+        added: after.keys().filter(|k| !before.contains_key(*k)).count(),
+        removed: before.keys().filter(|k| !after.contains_key(*k)).count(),
+        changed: after.iter().filter(|(k, v)| before.get(*k).is_some_and(|prev| prev != *v)).count(),
+        total: after.len(),
+        revision: uuid::Uuid::new_v4().simple().to_string(),
+    }
+}
+
 /// Counts non-info proxy nodes in a cached subscription YAML file.
 pub fn count_yaml_proxies(yaml_content: &str) -> usize {
     if yaml_content.trim().is_empty() {
@@ -669,6 +733,15 @@ mod tests {
     }
 
     #[test]
+    fn subscription_change_counts_do_not_store_node_details() {
+        let old = "proxies: [{name: A, type: http, password: OLD},{name: B, type: ss},{name: C, type: http}]";
+        let new = "proxies: [{type: http, name: C},{name: A, type: http, password: NEW},{name: D, type: ss},{name: COMPATIBLE, type: compatible}]";
+        let delta = changes(old,new);
+        assert_eq!((delta.added,delta.removed,delta.changed,delta.total),(1,1,1,3));
+        assert!(!serde_json::to_string(&delta).unwrap().contains("password"));
+    }
+
+    #[test]
     fn extracts_traffic_and_expiry_from_yaml_info_nodes_and_ignores_rate_tags() {
         let yaml = r#"proxies:
   - name: "Traffic: 12.5 GB | 150 GB"
@@ -728,6 +801,7 @@ mod tests {
     fn resolves_group_polling_candidates_with_priority_and_nested_expansion() {
         use crate::models::ProxyGroupItem;
         let mk = |name: &str, node_type: &str, delay: Option<u64>, alive: bool| ProxyNodeItem {
+            cached_at: None,
             name: name.into(),
             node_type: node_type.into(),
             delay,

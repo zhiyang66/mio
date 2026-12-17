@@ -40,6 +40,7 @@ export interface AppSettings {
   launchAtLogin?: boolean;
   autoCloseConnections?: boolean;
   testUrl: string;
+  urlTestInterval?: number;
   theme: ThemeMode;
   bypassDomains: string[];
   useClientRules: boolean;
@@ -184,7 +185,16 @@ export interface LocalApiStatus {
   lastError?: string | null;
 }
 
+export interface SubscriptionChange {
+  added: number;
+  removed: number;
+  changed: number;
+  total: number;
+  revision: string;
+}
+
 export interface AppConfig {
+  subscriptionChanges?: Record<string, SubscriptionChange>;
   settings: AppSettings;
   subscriptions: Subscription[];
   proxyGroups: CustomProxyGroup[];
@@ -240,6 +250,7 @@ export interface RouterDiagnosticsLog {
 }
 
 export interface ProxyNodeItem {
+  cachedAt?: number;
   name: string;
   nodeType: string;
   delay?: number | null;
@@ -384,6 +395,7 @@ export interface SystemAppProcess {
   name: string;
   ruleProcessName: string;
   exePath: string;
+  pids?: number[];
   processCount: number;
   memoryBytes: number;
   childNames: string[];
@@ -454,6 +466,24 @@ export interface NodeProbeServiceResult {
   status: "ok" | "partial" | "blocked" | "error" | string;
   detail: string;
   latencyMs?: number | null;
+}
+
+export interface NodeDetails {
+  history: { at: number | null; ms: number }[];
+  bytes: number | null;
+}
+
+export interface OutboundResult {
+  node: string;
+  direct: boolean;
+  ip: string;
+  country?: string;
+  region?: string;
+  city?: string;
+  isp?: string;
+  asn?: string;
+  samples: number[];
+  checkedAt: string;
 }
 
 export interface NodeExitProbeResult {
@@ -560,6 +590,11 @@ export interface TrafficStatsSnapshot {
   todayUpload: number;
   todayDownload: number;
   daily: DailyTrafficBucket[];
+  hourly?: DailyTrafficBucket[];
+  topDomains?: TrafficRankItem[];
+  directBytes?: number;
+  proxyBytes?: number;
+  partialHistory?: boolean;
   topApps: TrafficRankItem[];
   topNodes: TrafficRankItem[];
   isOpenwrt: boolean;

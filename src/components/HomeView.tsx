@@ -15,6 +15,10 @@ import {
 import { api } from "../lib/api";
 import { formatAxisRate, formatBytes, formatRate } from "../lib/format";
 import { SlidingTabs } from "./SlidingTabs";
+import { OutboundInfo } from "./OutboundInfo";
+import { RankIdentity } from "./AppIdentity";
+import { useNodeMenu } from "./useNodeMenu";
+import { NodeDelayBadge } from "./NodeDelayBadge";
 import {
   delayBadgeClass,
   delayToLatencyTier,
@@ -51,6 +55,10 @@ interface HomeViewProps {
   windowVisible?: boolean;
   deviceNameByIp?: Record<string, string>;
   upgradingCore?: boolean;
+  onProbeNode: (name: string) => void;
+  systemProcesses: import("../types").SystemAppProcess[];
+  onOpenStats: () => void;
+  onCopyText: (text: string, label: string) => unknown;
   testingNodes: Set<string>;
   groupTestProgress: Record<string, { done: number; total: number }>;
   onSetMode: (mode: ProxyMode) => void;
@@ -116,7 +124,8 @@ export function HomeView({
   windowVisible = true,
   deviceNameByIp,
   upgradingCore = false,
-  testingNodes,
+  onProbeNode, onOpenStats, systemProcesses,
+  onCopyText, testingNodes,
   groupTestProgress,
   onSetMode,
   onToggleSystemProxy,
@@ -134,7 +143,7 @@ export function HomeView({
   const [copiedCmd, setCopiedCmd] = useState(false);
 
   const enabledSubs = subscriptions.filter((s) => s.enabled);
-  const hasSubscriptions = subscriptions.length > 0 && proxies.groups.length > 0;
+  const hasSubscriptions = proxies.groups.length > 0;
   const mainGroup = proxies.groups[0];
 
   const resolved = useMemo(() => {
@@ -332,8 +341,10 @@ export function HomeView({
   const downCurve = buildSvgCurve(downHistory, niceMax, 64, 590, 20, 190);
   const upCurve = buildSvgCurve(upHistory, niceMax, 64, 590, 20, 190);
 
+  const menu = useNodeMenu(core.running, testingNodes, onTestSingle, onSelectProxy, onCopyText, onProbeNode, proxies);
   return (
     <div className="workspace-inner">
+      {menu.content}
       {/* Section 1: Quick Control Bar */}
       <section aria-label="快捷控制栏" className="card home-toolbar">
         <div className="home-toolbar-left">
@@ -519,6 +530,8 @@ export function HomeView({
               </div>
             );
           })()}
+          {core.running && (mainGroup || settings.mode === "direct" || !subscriptions.length) &&
+            <OutboundInfo key={resolved.name + core.pid} node={settings.mode === "direct" || !mainGroup ? "DIRECT" : resolved.name} copy={onCopyText} />}
         </article>
 
         <article
@@ -687,7 +700,7 @@ export function HomeView({
         >
           <div className="section-head-row">
             <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-              <h2 className="section-title">历史流量统计</h2>
+              <h2 className="section-title"><button type="button" style={{ padding: 0, border: 0, background: "none", font: "inherit", color: "inherit", cursor: "pointer" }} onClick={onOpenStats} title="查看流量统计详情">历史流量统计 ›</button></h2>
               <span className="badge badge-neutral">
                 近 {statsDays} 天
               </span>
@@ -717,7 +730,7 @@ export function HomeView({
                 type="button"
                 className={`btn btn-xs ${confirmClearStats ? "btn-danger" : "btn-ghost"}`}
                 aria-label={confirmClearStats ? "确认清空历史流量统计" : "清空历史流量统计"}
-                title={confirmClearStats ? "再次点击确认清空近 30 天历史统计" : "清空历史流量统计"}
+                title={confirmClearStats ? "再次点击确认清空全部历史统计" : "清空历史流量统计"}
                 disabled={clearingStats}
                 onClick={() => void handleClearStats()}
                 style={{ padding: confirmClearStats ? "3px 8px" : "4px 6px", fontSize: 11.5 }}
@@ -899,7 +912,7 @@ export function HomeView({
                   return (
                     <div key={item.name} className="stats-rank-row" title={item.name}>
                       <div className="stats-rank-meta">
-                        <span className="stats-rank-name">{label}</span>
+                        <span className="stats-rank-name">{statsRankTab === "apps" ? <RankIdentity apps={systemProcesses} router={isOwrtStats} name={item.name} devices={deviceNameByIp} /> : label}</span>
                         <span className="mono" style={{ color: "var(--text-sub)", flexShrink: 0 }}>
                           {formatBytes(total)}
                         </span>
@@ -1008,6 +1021,7 @@ export function HomeView({
                 <button
                   key={node.name}
                   type="button"
+                  {...menu.bind(node, mainGroup?.name ?? "", canSelect && !selected)}
                   className={`node-card ${selected ? "selected" : ""}`}
                   onClick={() => {
                     if (!mainGroup) return;
@@ -1018,28 +1032,12 @@ export function HomeView({
                 >
                   <header className="node-card-head">
                     <span className="node-card-name">{parsed.label}</span>
-                    {isTesting ? (
-                      <span className="badge badge-testing mono" aria-label="测速中">
-                        <Loader2 size={11} className="is-spinning" />
-                      </span>
-                    ) : (
-                      <span
-                        className={`${delayBadgeClass(d, node.alive)} mono`}
-                        title="点击单独测速"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          onTestSingle(node.name);
-                        }}
-                      >
-                        {node.nodeType === "Direct"
-                          ? "1 ms"
-                          : d && d > 0
-                            ? `${d} ms`
-                            : node.alive === false
-                              ? "超时"
-                              : "—"}
-                      </span>
-                    )}
+                    <NodeDelayBadge
+                      node={node}
+                      testing={isTesting}
+                      running={core.running}
+                      onTest={onTestSingle}
+                    />
                   </header>
                   <div className="node-card-foot">
                     <span

@@ -47,6 +47,7 @@ function shortRegionLabel(region: GeoRegionSpec): string {
 
 interface GroupModalProps {
   open: boolean;
+  urlTestInterval: number;
   initial: CustomProxyGroup | null;
   subscriptions: Subscription[];
   providerCounts: Record<string, number>;
@@ -71,6 +72,7 @@ const EMPTY_GROUP: CustomProxyGroup = {
 
 export function GroupModal({
   open,
+  urlTestInterval,
   initial,
   subscriptions,
   providerCounts,
@@ -99,7 +101,7 @@ export function GroupModal({
         }
       : { ...EMPTY_GROUP, selectedNodes: [] };
     setDraft(next);
-    setIntervalText(String(next.interval || 300));
+    setIntervalText(next.groupType === "url-test" && !next.interval ? "" : String(next.interval || 300));
     if (initial) {
       setSourceMode((initial.selectedNodes?.length ?? 0) > 0 ? "nodes" : "rules");
     } else {
@@ -290,15 +292,18 @@ export function GroupModal({
       return;
     }
     const parsedInt = Number(intervalText);
-    const clampedInterval = Number.isFinite(parsedInt)
-      ? Math.max(30, Math.min(3600, Math.round(parsedInt)))
-      : 300;
+    const inherit = draft.groupType === "url-test" && !intervalText;
+    const maxInterval = draft.groupType === "url-test" ? 86400 : 3600;
+    if (!inherit && (!Number.isInteger(parsedInt) || parsedInt < 30 || parsedInt > maxInterval)) {
+      setError(`测速间隔请输入 30 至 ${maxInterval} 之间的整数秒`);
+      return;
+    }
     setSaving(true);
     setError(null);
     try {
       await onSave({
         ...draft,
-        interval: clampedInterval,
+        interval: inherit ? 0 : parsedInt,
         subscriptionIds:
           isRejectGroup || sourceMode === "nodes"
             ? []
@@ -392,12 +397,14 @@ export function GroupModal({
               ariaLabel="调度策略"
               value={draft.groupType}
               options={STRATEGY_OPTIONS}
-              onChange={(val) =>
+              onChange={(val) => {
+                if (val === "url-test") setIntervalText("");
+                else if (draft.groupType === "url-test") setIntervalText("300");
                 setDraft({
                   ...draft,
                   groupType: val as CustomProxyGroup["groupType"],
-                })
-              }
+                });
+              }}
             />
           </div>
         </div>
@@ -428,17 +435,11 @@ export function GroupModal({
                 className="input bg-white mono"
                 style={{ textAlign: "right" }}
                 min={30}
-                max={3600}
+                max={draft.groupType === "url-test" ? 86400 : 3600}
+                placeholder={draft.groupType === "url-test" ? `全局 · ${urlTestInterval}` : undefined}
+                title={draft.groupType === "url-test" ? "留空沿用全局 URL-Test 间隔" : undefined}
                 value={intervalText}
                 onChange={(e) => setIntervalText(e.target.value)}
-                onBlur={() => {
-                  const n = Number(intervalText);
-                  if (!Number.isFinite(n) || n < 30 || n > 3600) {
-                    setIntervalText(
-                      String(Math.max(30, Math.min(3600, Math.round(n || 300))))
-                    );
-                  }
-                }}
               />
             </div>
           </div>

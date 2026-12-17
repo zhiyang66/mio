@@ -1992,10 +1992,12 @@ version = "1.2.4"
 dependencies = [
  "anyhow",
  "axum",
+ "base64 0.22.1",
  "chrono",
  "dirs 6.0.0",
  "flate2",
  "kaze-core",
+ "png",
  "regex",
  "reqwest 0.12.28",
  "serde",
@@ -2007,6 +2009,7 @@ dependencies = [
  "tower-http",
  "urlencoding",
  "uuid",
+ "windows-sys 0.61.2",
  "zip",
 ]
 
@@ -2033,6 +2036,7 @@ dependencies = [
  "url",
  "urlencoding",
  "uuid",
+ "windows-sys 0.61.2",
  "zip",
 ]
 

@@ -30,3 +30,11 @@ flate2 = "1"
 zip = { version = "2", default-features = false, features = ["deflate"] }
 regex = "1"
 ruzstd = { version = "0.7", optional = true }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = [
+    "Win32_NetworkManagement_IpHelper",
+    "Win32_NetworkManagement_Ndis",
+    "Win32_Networking_WinSock",
+    "Win32_System_Services",
+] }

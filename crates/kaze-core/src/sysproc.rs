@@ -641,6 +641,7 @@ fn list_linux_processes() -> Vec<SystemAppProcess> {
     struct GroupAccum {
         canonical: CanonicalApp,
         exe_path: String,
+        pids: Vec<u32>,
         process_count: usize,
         memory_bytes: u64,
         child_names: HashSet<String>,
@@ -705,12 +706,14 @@ fn list_linux_processes() -> Vec<SystemAppProcess> {
             .or_insert_with(|| GroupAccum {
                 canonical: canonical.clone(),
                 exe_path: root.exe_path.clone(),
+                pids: Vec::new(),
                 process_count: 0,
                 memory_bytes: 0,
                 child_names: HashSet::new(),
                 best_rank: rank,
             });
 
+        entry.pids.push(proc_item.pid);
         entry.process_count += 1;
         entry.memory_bytes = entry.memory_bytes.saturating_add(proc_item.rss_bytes);
         if rank > entry.best_rank {
@@ -739,6 +742,7 @@ fn list_linux_processes() -> Vec<SystemAppProcess> {
                 name: g.canonical.name,
                 rule_process_name: g.canonical.rule_process_name,
                 exe_path: g.exe_path,
+                pids: g.pids,
                 process_count: g.process_count,
                 memory_bytes: g.memory_bytes,
                 child_names,
@@ -962,6 +966,7 @@ fn list_macos_processes() -> Vec<SystemAppProcess> {
                     name: canonical.name,
                     rule_process_name: owner.base_name.clone(),
                     exe_path: owner.comm_path.clone(),
+                    pids: Vec::new(),
                     process_count: 0,
                     memory_bytes: 0,
                     child_names: Vec::new(),
@@ -970,6 +975,7 @@ fn list_macos_processes() -> Vec<SystemAppProcess> {
                 child_set: HashSet::new(),
             });
 
+        entry.item.pids.push(p.pid);
         entry.item.process_count += 1;
         entry.item.memory_bytes = entry.item.memory_bytes.saturating_add(p.rss_bytes);
         if rank > entry.best_rank {
@@ -1209,6 +1215,7 @@ fn aggregate_windows_processes(
                     name: canonical.name,
                     rule_process_name: owner_exe.to_string(),
                     exe_path: owner_path.to_string(),
+                    pids: Vec::new(),
                     process_count: 0,
                     memory_bytes: 0,
                     child_names: Vec::new(),
@@ -1217,6 +1224,7 @@ fn aggregate_windows_processes(
                 child_set: HashSet::new(),
             });
 
+        entry.item.pids.push(proc.pid);
         entry.item.process_count += 1;
         entry.item.memory_bytes = entry
             .item

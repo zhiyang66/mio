@@ -1023,6 +1023,7 @@ async fn get_traffic(State(state): State<ServerState>) -> Json<TrafficSnapshot> 
 
 #[derive(Deserialize)]
 struct TrafficStatsQuery {
+    end: Option<String>,
     #[serde(default)]
     days: Option<usize>,
 }
@@ -1031,7 +1032,7 @@ async fn get_traffic_stats(
     State(state): State<ServerState>,
     Query(q): Query<TrafficStatsQuery>,
 ) -> Json<TrafficStatsSnapshot> {
-    Json(state.service.get_traffic_stats(q.days.unwrap_or(7)).await)
+    Json(state.service.core.traffic_range(q.days.unwrap_or(7), q.end.as_deref()).await)
 }
 
 async fn clear_traffic_stats(State(state): State<ServerState>) -> ApiResult<serde_json::Value> {
@@ -1162,6 +1163,19 @@ async fn test_route_api(
 #[serde(rename_all = "camelCase")]
 struct ProbeNodeReq {
     node_name: String,
+    #[serde(default)]
+    specific: bool,
+}
+
+async fn node_details(State(state): State<ServerState>, Json(req): Json<NameReq>) -> Json<serde_json::Value> {
+    let cfg = state.service.config_clone().await;
+    Json(state.service.core.node_details(&cfg, &req.name).await)
+}
+
+async fn probe_outbound(State(state): State<ServerState>, Json(req): Json<ProbeNodeReq>) -> ApiResult<serde_json::Value> {
+    let cfg = state.service.config_clone().await;
+    kaze_core::diagnostics::probe_outbound(&cfg, &state.service.core, &req.node_name, req.specific)
+        .await.map(Json).map_err(|e| err_resp(StatusCode::BAD_GATEWAY,e.to_string()))
 }
 
 async fn probe_node_exit_api(
@@ -1850,6 +1864,7 @@ fn build_router(state: ServerState) -> Router {
         .route("/proxies/select", post(select_proxy))
         .route("/proxies/test-group", post(test_group_delay))
         .route("/proxies/test-node", post(test_proxy_delay))
+        .route("/proxies/details", post(node_details))
         .route("/traffic", get(get_traffic))
         .route("/traffic-stats", get(get_traffic_stats))
         .route("/traffic-stats", delete(clear_traffic_stats))
@@ -1869,6 +1884,7 @@ fn build_router(state: ServerState) -> Router {
         .route("/custom-nodes/{id}/toggle", post(toggle_custom_node_api))
         .route("/custom-nodes/{id}", delete(delete_custom_node_api))
         .route("/diagnostics/route-test", post(test_route_api))
+        .route("/diagnostics/outbound", post(probe_outbound))
         .route("/diagnostics/probe-node", post(probe_node_exit_api))
         .route("/sync/export", post(export_backup_api))
         .route("/sync/inspect", post(inspect_backup_api))
@@ -2209,6 +2225,36 @@ async fn main() -> anyhow::Result<()> {
         sessions: Arc::new(Mutex::new(VecDeque::with_capacity(MAX_SESSIONS))),
         failed_logins: Arc::new(Mutex::new(VecDeque::with_capacity(LOGIN_MAX_FAILURES))),
     };
+
+    // File-backed providers must also refresh when LuCI is closed. Probe in
+    // small batches to bound router memory and stop if the pool is replaced.
+    let scheduler = state.service.clone();
+    tokio::spawn(async move {
+        loop {
+            tokio::time::sleep(std::time::Duration::from_secs(60)).await;
+            if !scheduler.core.is_running().await.0 ||
+                !matches!(scheduler.refresh_due_providers().await, Ok(n) if n > 0) { continue; }
+            let cfg = scheduler.config_clone().await;
+            let Ok(pool) = scheduler.core.get_proxies(&cfg).await else { continue };
+            for batch in pool.all_nodes.chunks(3) {
+                if !scheduler.core.is_running().await.0 { break; }
+                {
+                    let now = scheduler.config.lock().await;
+                    if now.subscription_changes.len() != cfg.subscription_changes.len() ||
+                        cfg.subscription_changes.iter().any(|(id, c)| now.subscription_changes.get(id)
+                            .is_none_or(|other| other.revision != c.revision)) { break; }
+                }
+                let mut jobs = tokio::task::JoinSet::new();
+                for item in batch {
+                    let core = scheduler.core.clone();
+                    let cfg = cfg.clone();
+                    let name = item.name.clone();
+                    jobs.spawn(async move { let _ = core.test_proxy_delay(&cfg, &name).await; });
+                }
+                while jobs.join_next().await.is_some() {}
+            }
+        }
+    });
 
     if !opts.no_auto_start {
         let boot_core = core.clone();

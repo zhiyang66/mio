@@ -832,6 +832,23 @@ pub async fn validate_override_with_core_in_dir(
     }
 }
 
+pub(crate) async fn check_provider_nodes(nodes: &Value) -> Result<(), String> {
+    let Some(bin) = MihomoManager::find_binary() else {
+        return Ok(());
+    };
+    // Validate proxy definitions without fetching unrelated rules or providers.
+    let dir = store::runtime_dir();
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let path = dir.join(format!(".nodes-check-{}.yaml", Uuid::new_v4().simple()));
+    let _guard = TempFileGuard(path.clone());
+    let mut root = Mapping::new();
+    root.insert(Value::String("proxies".into()), nodes.clone());
+    let yaml = serde_yaml::to_string(&root).map_err(|e| e.to_string())?;
+    std::fs::write(&path, yaml).map_err(|e| e.to_string())?;
+    run_mihomo_test(&bin, &dir, &path).await
+        .map_err(|_| "Mihomo 节点校验失败，请检查节点参数和协议".to_string())
+}
+
 async fn run_mihomo_test(bin: &Path, runtime_dir: &Path, config_path: &Path) -> Result<(), String> {
     let mut cmd = tokio::process::Command::new(bin);
     cmd.arg("-t")

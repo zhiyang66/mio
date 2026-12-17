@@ -1,5 +1,6 @@
 pub mod ai_guide;
 pub mod config_gen;
+mod delay_cache;
 pub mod diagnostics;
 pub mod mcp;
 pub mod mihomo;

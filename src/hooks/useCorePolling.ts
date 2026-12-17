@@ -230,7 +230,7 @@ export function useCorePolling({
   useEffect(() => {
     if (
       runtimeMode === "openwrt" ||
-      tab !== "connections" ||
+      (tab !== "connections" && tab !== "home") ||
       !authenticated ||
       !hasState ||
       !windowVisible
@@ -240,7 +240,7 @@ export function useCorePolling({
     void refreshSystemProcesses();
     const id = window.setInterval(() => {
       void refreshSystemProcesses();
-    }, 6000);
+    }, tab === "home" ? 30000 : 6000);
     return () => window.clearInterval(id);
   }, [runtimeMode, tab, authenticated, hasState, windowVisible, refreshSystemProcesses]);
 

@@ -101,7 +101,7 @@ pub fn migrate_config_in_place(cfg: &mut AppConfig) -> bool {
 
     // Schema v2 migration: unify Google & Antigravity / Cloud Code / Vertex AI into AI 服务
     // so Google OAuth & AI traffic never split onto Hong Kong nodes on existing installations.
-    if cfg.config_schema_version < CURRENT_CONFIG_SCHEMA_VERSION {
+    if cfg.config_schema_version < 2 {
         let has_builtin = cfg.rules.iter().any(|r| r.id.starts_with("builtin-"));
         let has_ai_group = cfg.proxy_groups.is_empty()
             || cfg.proxy_groups.iter().any(|g| g.name == "AI 服务");
@@ -156,7 +156,20 @@ pub fn migrate_config_in_place(cfg: &mut AppConfig) -> bool {
                 }
             }
         }
+    }
 
+    if cfg.config_schema_version < 3 {
+        // Only the legacy built-in default follows the new global interval.
+        for group in &mut cfg.proxy_groups {
+            if group.id == "grp-auto" && group.group_type == "url-test" {
+                if group.interval == 300 {
+                    group.interval = 0;
+                }
+                if group.comment == "合并全部已启用订阅节点池，每 300s 自动优选最低延迟节点" {
+                    group.comment = "合并全部已启用订阅节点池，定时优选最低延迟节点".into();
+                }
+            }
+        }
         cfg.config_schema_version = CURRENT_CONFIG_SCHEMA_VERSION;
         migrated = true;
     }
@@ -206,8 +219,11 @@ pub fn write_uploaded_provider_content(sub_id: &str, content: &str) -> Result<Pa
     validate_sub_id(sub_id)?;
     ensure_dirs()?;
     let dest = provider_file_path(sub_id);
-    fs::write(&dest, content)
-        .with_context(|| format!("failed to save uploaded yaml to {}", dest.display()))?;
+    let tmp = dest.with_extension(format!("{}.tmp", uuid::Uuid::new_v4().simple()));
+    if let Err(e) = fs::write(&tmp, content).and_then(|_| fs::rename(&tmp, &dest)) {
+        let _ = fs::remove_file(tmp);
+        return Err(e).with_context(|| format!("failed to save provider {}", dest.display()));
+    }
     Ok(dest)
 }
 
@@ -239,8 +255,31 @@ mod tests {
     use crate::models::{CustomRule, Subscription};
 
     #[test]
+    fn legacy_auto_interval_follows_global_unless_customized() {
+        let mut cfg = AppConfig::default();
+        cfg.config_schema_version = 2;
+        let mut auto = default_proxy_groups().into_iter().find(|g| g.id == "grp-auto").unwrap();
+        auto.interval = 300;
+        let mut manual = auto.clone();
+        manual.id = "custom".into();
+        cfg.proxy_groups = vec![auto, manual];
+        let mut legacy = serde_json::to_value(&cfg).unwrap();
+        legacy["settings"].as_object_mut().unwrap().remove("urlTestInterval");
+        let mut restored: AppConfig = serde_json::from_value(legacy).unwrap();
+        assert_eq!(restored.settings.url_test_interval, 3600);
+        assert!(migrate_config_in_place(&mut restored));
+        assert_eq!(restored.proxy_groups[0].interval, 0);
+        assert_eq!(restored.proxy_groups[1].interval, 300);
+        assert!(!migrate_config_in_place(&mut restored));
+        cfg.proxy_groups[0].interval = 120;
+        migrate_config_in_place(&mut cfg);
+        assert_eq!(cfg.proxy_groups[0].interval, 120);
+    }
+
+    #[test]
     fn schema_v2_migrates_legacy_google_and_missing_antigravity_rules() {
         let mut cfg = AppConfig {
+            subscription_changes: Default::default(),
             config_schema_version: 0,
             settings: Default::default(),
             subscriptions: vec![Subscription {

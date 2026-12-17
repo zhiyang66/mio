@@ -20,6 +20,8 @@ import { formatBytes, formatDuration, formatRate } from "../lib/format";
 import { resolveTopLevelApp } from "../lib/processGroup";
 import { Modal } from "./Modal";
 import { RoutePipeline, buildConnectionPipelineStages } from "./RoutePipeline";
+import { TrafficStatsView } from "./TrafficStatsView";
+import { AppIcon } from "./AppIdentity";
 import { SlidingTabs } from "./SlidingTabs";
 import type {
   ConnectionItem,
@@ -31,13 +33,14 @@ import type {
 
 export type ClosedConnectionItem = ConnectionItem & { closedAt?: number };
 
-type ConnTab = "active" | "processes" | "closed";
+type ConnTab = "active" | "processes" | "closed" | "stats";
 type RouteFilter = "all" | "proxy" | "direct" | "reject";
 type ProcFilter = "all" | "connected" | "proxy" | "direct" | "reject";
 type SortBy = "newest" | "rate" | "traffic";
 type ProcessSortBy = "count" | "rate" | "traffic" | "memory";
 
 interface ConnectionsViewProps {
+  initialStats?: boolean;
   runtimeMode?: RuntimeMode;
   coreRunning?: boolean;
   systemProxyEnabled?: boolean;
@@ -241,6 +244,7 @@ interface QuickMenuState {
 }
 
 export function ConnectionsView({
+  initialStats,
   runtimeMode = "desktop",
   coreRunning = true,
   systemProxyEnabled = true,
@@ -264,7 +268,8 @@ export function ConnectionsView({
   onRequestCloseAll,
   onProbeNode,
 }: ConnectionsViewProps) {
-  const [tab, setTab] = useState<ConnTab>("active");
+  const apps = useMemo(() => new Map(systemProcesses.map(a => ["sysapp:" + a.key, a])), [systemProcesses]);
+  const [tab, setTab] = useState<ConnTab>(initialStats ? "stats" : "active");
   const [routeFilter, setRouteFilter] = useState<RouteFilter>("all");
   const [procFilter, setProcFilter] = useState<ProcFilter>("all");
   const [hideNoise, setHideNoise] = useState(true);
@@ -765,12 +770,12 @@ export function ConnectionsView({
     <div className="workspace-inner">
       {/* Section 1: Connections Top Bar with Normal / Process / Closed Tabs */}
       <section aria-label="连接状态与操作" className="card home-toolbar">
-        <div className="home-toolbar-left">
+        <div className="home-toolbar-left" style={{ minWidth: 0, maxWidth: "100%", flexWrap: "wrap" }}>
           <SlidingTabs
             activeKey={effectiveTab}
             syncKey={`${activeConnStats.visibleTotal}-${procStats.all}-${closedConnStats.visibleTotal}`}
             role="tablist"
-            aria-label="连接视图切换"
+            aria-label="连接视图切换" style={{ maxWidth: "100%", flexWrap: "wrap" }}
             className="seg-tabs"
           >
             <button
@@ -803,6 +808,9 @@ export function ConnectionsView({
             >
               <span>已关闭 ({closedConnStats.visibleTotal})</span>
             </button>
+            <button type="button" role="tab" aria-selected={effectiveTab === "stats"}
+              className={`seg-btn mono ${effectiveTab === "stats" ? "active-blue" : ""}`}
+              onClick={() => setTab("stats")}>流量统计</button>
           </SlidingTabs>
 
           <div className="rate-inline">
@@ -832,7 +840,7 @@ export function ConnectionsView({
           </div>
         </div>
 
-        <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+        {effectiveTab !== "stats" && <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
           <button
             type="button"
             className="btn btn-secondary"
@@ -855,10 +863,11 @@ export function ConnectionsView({
             <X size={15} />
             <span>全部断开</span>
           </button>
-        </div>
+        </div>}
       </section>
 
       {/* Section 2: Filter Bar + Table (Either Grouped Process List OR Flat Connections Table) */}
+      {effectiveTab === "stats" ? <TrafficStatsView apps={systemProcesses} devices={deviceNameByIp} router={isOpenWrt} /> :
       <section aria-label="连接列表" className="card" style={{ overflow: "hidden" }}>
         {!isOpenWrt &&
           coreRunning &&
@@ -1171,7 +1180,7 @@ export function ConnectionsView({
                                 {isOpenWrt && group.sourceIp ? (
                                   <MonitorSmartphone size={14} />
                                 ) : (
-                                  <AppWindow size={14} />
+                                  <AppIcon app={apps.get(group.key)} size={20} />
                                 )}
                               </span>
                               <span className="process-cell-name">
@@ -1239,8 +1248,8 @@ export function ConnectionsView({
                               </div>
                             </div>
                           ) : (
-                            <span style={{ fontSize: 12, color: "var(--text-muted)" }}>
-                              运行中 · 无活跃连接
+                            <span style={{ fontSize: 12, color: "var(--text-muted)", whiteSpace:"nowrap" }}>
+                              无活跃连接
                             </span>
                           )}
                         </td>
@@ -1655,7 +1664,7 @@ export function ConnectionsView({
             </table>
           </div>
         )}
-      </section>
+      </section>}
 
       {/* Per-Connection Route Pipeline Modal */}
       <Modal
@@ -1746,7 +1755,7 @@ export function ConnectionsView({
           isOpenWrt && selectedProcessDetail?.sourceIp ? (
             <MonitorSmartphone size={16} />
           ) : (
-            <AppWindow size={16} />
+            <AppIcon app={apps.get(selectedProcessDetail?.key ?? "")} size={16} />
           )
         }
         size="wide"
@@ -1817,6 +1826,10 @@ export function ConnectionsView({
           </button>
         }
       >
+        {!isOpenWrt && selectedProcessDetail && <div className="kpi-sub mono" style={{ whiteSpace: "normal", overflowWrap: "anywhere" }}>
+          {[selectedProcessDetail.primaryRawProcess || apps.get(selectedProcessDetail.key)?.ruleProcessName, selectedProcessDetail.exePath,
+            apps.get(selectedProcessDetail.key)?.pids?.length ? "PID " + apps.get(selectedProcessDetail.key)?.pids?.join(", ") : ""].filter(Boolean).join(" · ")}
+        </div>}
         {selectedProcessDetail && selectedProcessDetail.connections.length === 0 ? (
           <div className="empty-state-box" style={{ padding: "28px 16px" }}>
             <div style={{ fontSize: 13.5, fontWeight: 500, color: "var(--text)" }}>
@@ -1824,11 +1837,6 @@ export function ConnectionsView({
                 ? "该设备当前已无活跃连接"
                 : "该应用正在运行，当前暂无经过代理内核的活跃连接"}
             </div>
-            {!isOpenWrt && selectedProcessDetail.exePath && (
-              <div className="mono" style={{ fontSize: 11.5, color: "var(--text-muted)", wordBreak: "break-all" }}>
-                可执行路径：{selectedProcessDetail.exePath}
-              </div>
-            )}
             <div style={{ fontSize: 12, color: "var(--text-sub)" }}>
               你可以直接点击左下角「按进程建规则」，提前为该应用指定直连或专属代理分组。
             </div>

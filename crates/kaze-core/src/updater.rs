@@ -1454,6 +1454,7 @@ mod tests {
 
     fn mk_node(name: &str, node_type: &str, delay: Option<u64>, alive: bool) -> ProxyNodeItem {
         ProxyNodeItem {
+            cached_at: None,
             name: name.to_string(),
             node_type: node_type.to_string(),
             delay,

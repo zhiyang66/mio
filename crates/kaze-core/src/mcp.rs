@@ -640,7 +640,7 @@ fn list_tools(is_openwrt: bool) -> Value {
                         "description": "可选：限定纳入的订阅 ID 列表（留空表示全部已启用订阅）"
                     },
                     "testUrl": { "type": "string", "description": "可选：测速 URL（留空沿用全局设置）" },
-                    "interval": { "type": "integer", "minimum": 30, "description": "可选：自动测速周期秒数（默认 300）" },
+                    "interval": { "type": "integer", "minimum": 0, "description": "测速间隔至少 30 秒，URL-Test 设为 0 或省略时沿用全局设置" },
                     "comment": { "type": "string", "description": "可选：中文备注说明" }
                 },
                 "additionalProperties": false
@@ -1130,6 +1130,7 @@ fn list_tools(is_openwrt: bool) -> Value {
                     "unifiedDelay": { "type": "boolean" },
                     "logLevel": { "type": "string", "enum": ["debug", "info", "warning", "error", "silent"] },
                     "testUrl": { "type": "string" },
+                    "urlTestInterval": { "type": "integer", "minimum": 30, "maximum": 86400 },
                     "bypassDomains": { "type": "array", "items": { "type": "string" } },
                     "fakeIpFilterExtra": { "type": "array", "items": { "type": "string" } },
                     "theme": { "type": "string", "enum": ["light", "dark", "mist", "sakura", "aurora", "midnight"] },
@@ -1591,8 +1592,12 @@ async fn call_tool(
                 .get("interval")
                 .and_then(|v| v.as_u64())
                 .or_else(|| existing.as_ref().map(|g| g.interval))
-                .unwrap_or(300)
-                .max(30);
+                .unwrap_or(if gtype == "url-test" { 0 } else { 300 });
+            let interval = if gtype == "url-test" && interval == 0 {
+                0
+            } else {
+                interval.max(30)
+            };
             let subscription_ids = if args.get("subscriptionIds").is_some() {
                 parse_string_vec(args.get("subscriptionIds"))
             } else {
@@ -2737,6 +2742,10 @@ async fn call_tool(
                 }
                 next.log_level = v.to_string();
                 changed.push("logLevel");
+            }
+            if let Some(v) = args.get("urlTestInterval").and_then(|v| v.as_u64()) {
+                next.url_test_interval = v.clamp(30, 86400);
+                changed.push("urlTestInterval");
             }
             if let Some(v) = args.get("testUrl").and_then(|v| v.as_str()) {
                 let t = v.trim();

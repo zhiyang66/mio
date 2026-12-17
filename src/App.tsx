@@ -26,6 +26,7 @@ import { useDelayTest } from "./hooks/useDelayTest";
 import mioLogo from "./assets/mio-logo.png";
 import { Sidebar, type DesktopPlatform } from "./components/Sidebar";
 import { Titlebar } from "./components/Titlebar";
+import { SubscriptionSummary } from "./components/SubscriptionSummary";
 import { HomeView } from "./components/HomeView";
 import { ProxiesView } from "./components/ProxiesView";
 import { SubscriptionsView } from "./components/SubscriptionsView";
@@ -44,6 +45,7 @@ import { UpdateModal } from "./components/UpdateModal";
 import { CustomNodeModal, type ChainPresetKind } from "./components/CustomNodeModal";
 import { NodeProbeModal } from "./components/NodeProbeModal";
 import { LogsModal } from "./components/LogsModal";
+import { Modal } from "./components/Modal";
 import { GenYamlModal } from "./components/GenYamlModal";
 import {
   ConfirmDangerModal,
@@ -107,6 +109,7 @@ export function App() {
   const [refreshingSubs, setRefreshingSubs] = useState(false);
   const [refreshingSubId, setRefreshingSubId] = useState<string | null>(null);
   const [busyTun, setBusyTun] = useState(false);
+  const [tunWarning, setTunWarning] = useState<string | null>(null);
   const [busyAutostart, setBusyAutostart] = useState(false);
 
   // Modals
@@ -207,7 +210,11 @@ export function App() {
     };
   }, []);
 
+  const [showStats, setShowStats] = useState(false);
+  const [failedIds, setFailedIds] = useState<string[]>([]);
+  const [updatedIds, setUpdatedIds] = useState<string[]>([]);
   const navigateTab = useCallback((nextTab: NavTab) => {
+    setShowStats(false);
     setTab(nextTab);
     setSearchQuery("");
   }, []);
@@ -263,6 +270,7 @@ export function App() {
     handleTestGroup,
     handleTestSingle,
     handleTestAllHealth,
+    refreshSubscriptionNodes,
     cancelAllTests,
   } = useDelayTest({
     proxiesRef,
@@ -270,19 +278,20 @@ export function App() {
     notify,
   });
 
-  const loadAll = useCallback(async () => {
+  const loadAll = useCallback(async (subscriptionsRefreshed = false) => {
     try {
       const snap = await api.getAppState();
       setBootError(null);
       setState(snap);
       if (snap.core.running) {
         const seq = nextConnSeq();
-        const [p, c, rp] = await Promise.all([
-          api.getProxies(),
+        const [, c, rp] = await Promise.all([
+          subscriptionsRefreshed
+            ? refreshSubscriptionNodes(true)
+            : api.getProxies().then(setProxies),
           api.getConnections(),
           api.getRuleProviders().catch(() => [] as RuleProviderItem[]),
         ]);
-        setProxies(p);
         mergeConnections(c, seq);
         setRuleProviders(rp);
       } else {
@@ -290,6 +299,7 @@ export function App() {
         setProxies(cachedProxies);
         resetConnections();
       }
+      return snap;
     } catch (err) {
       if (err instanceof UnauthorizedError) {
         setAuthRequired(true);
@@ -302,9 +312,9 @@ export function App() {
       setBootError(msg);
       notify(msg, true);
     }
-  }, [notify, mergeConnections, resetConnections, nextConnSeq, setRuleProviders]);
+  }, [notify, mergeConnections, resetConnections, nextConnSeq, setRuleProviders, refreshSubscriptionNodes]);
 
-  loadAllRef.current = loadAll;
+  loadAllRef.current = async () => { await loadAll(); };
 
   const resetSessionUiStateRef = useRef<() => void>(() => {});
 
@@ -386,9 +396,16 @@ export function App() {
     const timer = window.setTimeout(() => void loadAll(), 1400);
     let disposed = false;
     let unlistenTray: (() => void) | null = null;
+    let unlistenTun: (() => void) | null = null;
     if (isTauri()) {
-      void listen("tray-state-updated", () => {
-        void loadAll();
+      void listen<string>("tun-preflight-warning", ({ payload }) => {
+        setTunWarning(payload);
+      }).then((fn) => {
+        if (disposed) fn();
+        else unlistenTun = fn;
+      });
+      void listen<boolean | null>("tray-state-updated", ({ payload }) => {
+        void loadAll(payload === true);
       }).then((fn) => {
         if (disposed) fn();
         else unlistenTray = fn;
@@ -398,6 +415,7 @@ export function App() {
       disposed = true;
       window.clearTimeout(timer);
       if (unlistenTray) unlistenTray();
+      if (unlistenTun) unlistenTun();
     };
   }, [runtimeReady, runtimeMode, authRequired, authenticated, loadAll]);
 
@@ -571,9 +589,16 @@ export function App() {
     }
   };
 
-  const handleToggleTun = async (enable: boolean) => {
+  const handleToggleTun = async (enable: boolean, confirmed = false) => {
     setBusyTun(true);
     try {
+      if (enable && !confirmed && state?.core.tunPermission.platform === "windows") {
+        const warning = await api.tunPreflight();
+        if (warning) {
+          setTunWarning(warning);
+          return;
+        }
+      }
       const next = await api.toggleTun(enable);
       setState(next);
       notify(enable ? "TUN 模式已启用" : "TUN 模式已关闭");
@@ -615,7 +640,10 @@ export function App() {
       const next = await api.updateSettings(settings);
       setState(next);
       if (next.core.running) {
-        setProxies(await api.getProxies());
+        const old = state?.config.settings;
+        if (old && (old.useClientRules !== settings.useClientRules || old.activeSingleSubId !== settings.activeSingleSubId)) {
+          await refreshSubscriptionNodes(true);
+        } else setProxies(await api.getProxies());
         setRuleProviders(await api.getRuleProviders().catch(() => []));
       }
       notify("设置已生效");
@@ -872,6 +900,20 @@ export function App() {
   };
 
   // Subscription actions
+  function showSubscriptionResult(next?: AppStateSnapshot, batch = false) {
+    if (!next) return;
+    const changed = next.config.subscriptions.filter(s => {
+      const revision = next.config.subscriptionChanges?.[s.id]?.revision;
+      return revision && revision !== state?.config.subscriptionChanges?.[s.id]?.revision;
+    }).map(s => s.id);
+    setUpdatedIds(changed);
+    const settings = next.config.settings;
+    const subs = next.config.subscriptions;
+    const single = subs.find(s => s.id === settings.activeSingleSubId) ?? subs.find(s => s.enabled) ?? subs[0];
+    setFailedIds(batch ? subs.filter(s => s.kind === "http" && (settings.useClientRules ? s.enabled : s === single)
+      && !changed.includes(s.id)).map(s => s.id) : []);
+  }
+
   const handleImportUrl = async (
     url: string,
     updateProxy?: string | null
@@ -883,13 +925,9 @@ export function App() {
       : null;
     try {
       const next = await api.importUrlSubscription(url, undefined, cleanProxy);
+      showSubscriptionResult(next);
       setState(next);
-      if (next.core.running) {
-        if (!cleanProxy) {
-          await api.refreshProviders().catch(() => 0);
-        }
-        setProxies(await api.getProxies());
-      }
+      await refreshSubscriptionNodes(next.core.running);
       const proxyLabel = cleanProxy === "DIRECT" ? "仅直连（DIRECT）" : cleanProxy;
       const suffix = next.core.running ? "并重载内核" : "";
       notify(
@@ -926,7 +964,7 @@ export function App() {
     setRefreshingSubs(true);
     try {
       const count = await api.refreshProviders();
-      await loadAll();
+      showSubscriptionResult(await loadAll(count > 0), true);
       notify(`已刷新 ${count} 个订阅节点池`);
     } catch (err) {
       notify(String(err), true);
@@ -939,8 +977,9 @@ export function App() {
     setRefreshingSubId(id);
     try {
       const next = await api.refreshSubscription(id);
+      showSubscriptionResult(next);
       setState(next);
-      if (next.core.running) setProxies(await api.getProxies());
+      await refreshSubscriptionNodes(next.core.running);
       notify("订阅已更新并重载节点");
     } catch (err) {
       notify(String(err), true);
@@ -1338,6 +1377,10 @@ export function App() {
         <main className="workspace">
           {tab === "home" && (
             <HomeView
+              systemProcesses={systemProcesses}
+              onCopyText={handleCopyText}
+              onOpenStats={() => { navigateTab("connections"); setShowStats(true); }}
+              onProbeNode={setProbeNodeName}
               settings={settings}
               core={state.core}
               proxies={proxies}
@@ -1387,7 +1430,9 @@ export function App() {
 
           {tab === "proxies" && (
             <ProxiesView
+              onCopyText={handleCopyText}
               proxies={proxies}
+              urlTestInterval={settings.urlTestInterval ?? 3600}
               subscriptions={subscriptions}
               customGroups={proxyGroups}
               rules={rules}
@@ -1426,7 +1471,11 @@ export function App() {
 
           {tab === "subscriptions" && (
             <SubscriptionsView
+              changes={state.config.subscriptionChanges}
               subscriptions={subscriptions}
+              testingNodes={testingNodes}
+              healthTestProgress={healthTestProgress}
+              onTestSingle={(name) => void handleTestSingle(name)}
               customNodes={state.config.customNodes ?? []}
               proxies={proxies}
               providerCounts={proxies.providers}
@@ -1447,7 +1496,7 @@ export function App() {
                   .toggleSubscription(id, en)
                   .then(async (next) => {
                     setState(next);
-                    if (next.core.running) setProxies(await api.getProxies());
+                    await refreshSubscriptionNodes(next.core.running, en);
                     notify(en ? "已启用订阅" : "已停用订阅");
                   })
                   .catch((err) => notify(String(err), true))
@@ -1457,7 +1506,7 @@ export function App() {
                   .activateSingleSubscription(id)
                   .then(async (next) => {
                     setState(next);
-                    if (next.core.running) setProxies(await api.getProxies());
+                    await refreshSubscriptionNodes(next.core.running);
                     notify("已切换当前激活订阅");
                   })
                   .catch((err) => notify(String(err), true))
@@ -1469,7 +1518,7 @@ export function App() {
                   onConfirm: async () => {
                     const next = await api.deleteSubscription(sub.id);
                     setState(next);
-                    if (next.core.running) setProxies(await api.getProxies());
+                    await refreshSubscriptionNodes(next.core.running, !next.config.settings.useClientRules);
                     notify(`已删除订阅 ${sub.name}`);
                   },
                 })
@@ -1488,7 +1537,7 @@ export function App() {
                   .toggleCustomNode(id, en)
                   .then(async (next) => {
                     setState(next);
-                    if (next.core.running) setProxies(await api.getProxies());
+                    await refreshSubscriptionNodes(next.core.running, en);
                     notify(en ? "已启用节点并重载内核" : "已停用节点");
                   })
                   .catch((err) => notify(String(err), true))
@@ -1500,7 +1549,7 @@ export function App() {
                   onConfirm: async () => {
                     const next = await api.deleteCustomNode(node.id);
                     setState(next);
-                    if (next.core.running) setProxies(await api.getProxies());
+                    await refreshSubscriptionNodes(next.core.running, false);
                     notify(`已删除节点 ${node.name}`);
                   },
                 })
@@ -1511,6 +1560,7 @@ export function App() {
 
           {tab === "connections" && (
             <ConnectionsView
+              initialStats={showStats}
               runtimeMode={runtimeMode}
               coreRunning={state.core.running}
               systemProxyEnabled={settings.systemProxy}
@@ -1725,7 +1775,11 @@ export function App() {
               onApplySnapshot={(next) => {
                 setState(next);
                 if (next.core.running) {
-                  void api.getProxies().then(setProxies).catch(() => {});
+                  const changed = JSON.stringify(next.config.subscriptions) !== JSON.stringify(state.config.subscriptions)
+                    || JSON.stringify(next.config.customNodes) !== JSON.stringify(state.config.customNodes)
+                    || next.config.subscriptions.some(s => next.config.subscriptionChanges?.[s.id]?.revision !== state.config.subscriptionChanges?.[s.id]?.revision);
+                  if (changed) void refreshSubscriptionNodes(true);
+                  else void api.getProxies().then(setProxies).catch(() => {});
                 }
               }}
               onToast={(msg, isErr) => notify(msg, Boolean(isErr))}
@@ -1870,6 +1924,7 @@ export function App() {
 
       <GroupModal
         open={groupModalOpen}
+        urlTestInterval={settings.urlTestInterval ?? 3600}
         initial={editingGroup}
         subscriptions={subscriptions}
         providerCounts={proxies.providers}
@@ -1979,9 +2034,7 @@ export function App() {
         onSave={async (node, selectAfterSave) => {
           const next = await api.saveCustomNode(node, selectAfterSave);
           setState(next);
-          if (next.core.running) {
-            setProxies(await api.getProxies());
-          }
+          await refreshSubscriptionNodes(next.core.running, node.enabled);
           notify(
             node.dialerProxy
               ? `链式节点「${node.name}」已保存并生效`
@@ -1996,6 +2049,15 @@ export function App() {
         onClose={() => setProbeNodeName(null)}
       />
 
+      <Modal open={updatedIds.length > 0} title="订阅更新结果" size="medium" onClose={() => setUpdatedIds([])}>
+        {subscriptions.filter(s => failedIds.includes(s.id)).map(s => <p key={s.id}>{s.name} · 未更新，保留原节点，请查看运行日志</p>)}
+        {subscriptions.filter(s => updatedIds.includes(s.id)).map(s => <div key={s.id}>
+          <p>{s.name}</p>
+          <SubscriptionSummary id={s.id} change={state.config.subscriptionChanges?.[s.id]}
+            running={state.core.running} proxies={proxies} testing={testingNodes}
+            single={!settings.useClientRules && s.id === (subscriptions.find(item => item.id === settings.activeSingleSubId) ?? subscriptions.find(item => item.enabled) ?? subscriptions[0])?.id} />
+        </div>)}
+      </Modal>
       <YamlEditorModal
         open={yamlModalOpen}
         payload={yamlPayload}
@@ -2003,8 +2065,9 @@ export function App() {
         onClose={() => setYamlModalOpen(false)}
         onSave={async (params) => {
           const next = await api.saveSubscriptionYaml(params);
+          showSubscriptionResult(next);
           setState(next);
-          if (next.core.running) setProxies(await api.getProxies());
+          await refreshSubscriptionNodes(next.core.running);
           notify("YAML 配置已校验保存并重载内核");
         }}
       />
@@ -2014,11 +2077,47 @@ export function App() {
         onClose={() => setImportLocalOpen(false)}
         onImport={async (params) => {
           const next = await api.saveUploadedSubscription(params);
+          showSubscriptionResult(next);
           setState(next);
-          if (next.core.running) setProxies(await api.getProxies());
+          await refreshSubscriptionNodes(next.core.running);
           notify(`已导入本地配置 ${params.name}`);
         }}
       />
+
+      <Modal
+        open={Boolean(tunWarning)}
+        title="开启 TUN 前检查网络共享"
+        icon={<AlertCircle size={18} />}
+        size="medium"
+        onClose={() => setTunWarning(null)}
+        leftFooter={
+          <button
+            className="btn btn-secondary btn-sm"
+            onClick={() => void api.openHotspotSettings().catch((err) => notify(String(err), true))}
+          >
+            打开移动热点设置
+          </button>
+        }
+        footer={
+          <>
+            <button className="btn btn-secondary btn-sm" onClick={() => setTunWarning(null)}>
+              取消
+            </button>
+            <button
+              className="btn btn-primary btn-sm"
+              disabled={busyTun}
+              onClick={() => {
+                setTunWarning(null);
+                void handleToggleTun(true, true);
+              }}
+            >
+              继续开启
+            </button>
+          </>
+        }
+      >
+        <div style={{ lineHeight: 1.7, overflowWrap: "anywhere" }}>{tunWarning}</div>
+      </Modal>
 
       <ConfirmDangerModal
         open={Boolean(dangerDialog)}

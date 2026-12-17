@@ -1,0 +1,82 @@
+.dialog :global(.section-title) {
+  overflow-wrap: anywhere;
+  overflow: hidden;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+
+.metrics {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.metrics strong {
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--text);
+  font-variant-numeric: tabular-nums;
+}
+
+.caption {
+  display: flex;
+  justify-content: space-between;
+  border-top: 1px solid var(--divider);
+  padding-top: 10px;
+  color: var(--text-muted);
+  font-size: 11px;
+}
+
+.history {
+  display: flex;
+  align-items: flex-end;
+  gap: 4px;
+  margin-top: 8px;
+}
+
+.history span {
+  flex: 1;
+  max-width: 24px;
+  border-radius: 3px;
+  opacity: 0.8;
+}
+
+.fields {
+  display: grid;
+  gap: 10px;
+  margin: 0;
+  font-size: 13px;
+}
+
+.fields > div {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.fields dt {
+  color: var(--text-sub);
+  flex-shrink: 0;
+}
+
+.fields dd {
+  margin: 0;
+  text-align: right;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+
+.actions {
+  display: flex;
+  gap: 8px;
+}
+
+@media (max-width: 420px) {
+  .metrics {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .actions button {
+    padding-inline: 6px;
+  }
+}

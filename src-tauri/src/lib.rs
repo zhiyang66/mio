@@ -3,6 +3,7 @@ mod desktop_updater;
 mod local_api;
 mod sysproxy;
 
+mod app_icons;
 use kaze_core::mihomo::MihomoManager;
 use kaze_core::models::{
     AppConfig, AppSettings, AppStateSnapshot, AppUpdateInfo, BackupExportResult,
@@ -87,10 +88,63 @@ async fn get_app_state(state: State<'_, AppState>) -> Result<AppStateSnapshot, S
     Ok(snapshot(&state).await)
 }
 
+async fn monitor_network(app: tauri::AppHandle) {
+    use std::time::{SystemTime, Duration, Instant};
+    let mut last = SystemTime::now();
+    let mut previous = None;
+    let mut pending = false;
+    let mut recovery: Option<Instant> = None;
+    loop {
+        tokio::time::sleep(Duration::from_secs(10)).await;
+        let st = app.state::<AppState>();
+        if st.skip_exit_cleanup.load(Ordering::SeqCst) { break; }
+        let resumed = last.elapsed().is_ok_and(|d| d.as_secs() > 35);
+        last = SystemTime::now();
+        let Some(pid) = st.service.core.is_running().await.1 else { pending = false; continue };
+        let route = tokio::task::spawn_blocking(kaze_core::diagnostics::network::route).await.ok().flatten();
+        if resumed || route != previous {
+            pending |= resumed || previous.is_some();
+            previous = route;
+            continue;
+        }
+        if !pending || previous.is_none() { continue; }
+        pending = false;
+        if recovery.is_some_and(|t| t.elapsed().as_secs() < 120) { continue; }
+        match st.service.core.check_after_resume(&st.service.config, pid).await {
+            Ok(false) => continue,
+            Err(e) => st.service.core.push_log("error", format!("换网恢复失败：{e}")).await,
+            Ok(true) => {},
+        }
+        recovery = Some(Instant::now());
+        let _ = app.emit("tray-state-updated", ());
+    }
+}
+
+async fn start_with_fallback(state: &AppState, cfg: &mut AppConfig) -> Result<(), String> {
+    if let Err(err) = state.service.core.start(cfg).await {
+        if !cfg.settings.enable_tun { return Err(err.to_string()); }
+        state.service.core.push_log("warn", format!("TUN 启动失败，尝试恢复非 TUN 模式：{err}")).await;
+        // A missing binary or port conflict can also prevent both modes starting.
+        // Only commit the switch once the fallback actually works.
+        let mut current = state.service.config.lock().await;
+        let mut fallback = current.clone();
+        fallback.settings.enable_tun = false;
+        state.service.core.start(&fallback).await
+            .map_err(|e| format!("TUN 启动失败：{err}。恢复内核失败：{e}"))?;
+        current.settings.enable_tun = false;
+        *cfg = fallback;
+        let saved = store::save_config(cfg);
+        drop(current);
+        sync_tray_menu(state, cfg).await;
+        saved.map_err(|e| format!("回退状态保存失败：{e}"))?;
+    }
+    Ok(())
+}
+
 #[tauri::command]
 async fn start_core(state: State<'_, AppState>) -> Result<AppStateSnapshot, String> {
-    let cfg = state.service.config_clone().await;
-    state.service.core.start(&cfg).await.map_err(|e| e.to_string())?;
+    let mut cfg = state.service.config_clone().await;
+    start_with_fallback(&state, &mut cfg).await?;
     if cfg.settings.system_proxy {
         let _ = sysproxy::apply_system_proxy(
             true,
@@ -233,6 +287,18 @@ async fn windows_uac_handoff(
 }
 
 #[tauri::command]
+async fn tun_preflight() -> Option<String> {
+    #[cfg(windows)]
+    {
+        kaze_core::diagnostics::tun_preflight()
+    }
+    #[cfg(not(windows))]
+    {
+        None
+    }
+}
+
+#[tauri::command]
 async fn toggle_tun(
     app: tauri::AppHandle,
     state: State<'_, AppState>,
@@ -272,28 +338,31 @@ async fn toggle_tun(
         }
     }
 
-    let cfg = {
-        let mut guard = state.service.config.lock().await;
-        guard.settings.enable_tun = enable;
-        store::save_config(&guard).map_err(|e| e.to_string())?;
-        guard.clone()
-    };
-
-    let (running, _) = state.service.core.is_running().await;
-    if running {
-        if let Err(err) = state.service.core.restart(&cfg).await {
-            let rollback = {
-                let mut guard = state.service.config.lock().await;
-                guard.settings.enable_tun = !enable;
-                let _ = store::save_config(&guard);
-                guard.clone()
-            };
-            let _ = state.service.core.start(&rollback).await;
-            sync_tray_menu(&state, &rollback).await;
-            return Err(format!("切换 TUN 失败，已自动回滚: {}", err));
+    {
+        let mut current = state.service.config.lock().await;
+        if current.settings.enable_tun != enable {
+            let mut next = current.clone();
+            next.settings.enable_tun = enable;
+            let running = state.service.core.is_running().await.0;
+            let apply = async {
+                if running {
+                    state.service.core.restart(&next).await?;
+                } else {
+                    config_gen::write_mihomo_config(&next)?;
+                }
+                store::save_config(&next)
+            }.await;
+            if let Err(err) = apply {
+                let restored = if running {
+                    state.service.core.restart(&current).await
+                } else {
+                    config_gen::write_mihomo_config(&current).map(|_| ())
+                };
+                restored.map_err(|e| format!("切换 TUN 失败：{err}。恢复原配置失败：{e}"))?;
+                return Err(format!("切换 TUN 失败，已自动回滚：{err}"));
+            }
+            *current = next;
         }
-    } else {
-        let _ = config_gen::write_mihomo_config(&cfg);
     }
 
     Ok(snapshot(&state).await)
@@ -765,8 +834,9 @@ async fn get_traffic(state: State<'_, AppState>) -> Result<TrafficSnapshot, Stri
 async fn get_traffic_stats(
     state: State<'_, AppState>,
     days: Option<usize>,
+    end: Option<String>,
 ) -> Result<TrafficStatsSnapshot, String> {
-    Ok(state.service.get_traffic_stats(days.unwrap_or(7)).await)
+    Ok(state.service.core.traffic_range(days.unwrap_or(7), end.as_deref()).await)
 }
 
 #[tauri::command]
@@ -789,11 +859,9 @@ async fn get_connections(state: State<'_, AppState>) -> Result<ConnectionsSnapsh
 
 #[tauri::command]
 async fn get_system_processes(state: State<'_, AppState>) -> Result<Vec<SystemAppProcess>, String> {
-    state
-        .service
-        .get_system_processes()
-        .await
-        .map_err(|e| e.to_string())
+    let apps = state.service.get_system_processes().await.map_err(|e| e.to_string())?;
+    app_icons::register(&apps);
+    Ok(apps)
 }
 
 #[tauri::command]
@@ -1036,6 +1104,18 @@ async fn test_route(
         .test_route(req)
         .await
         .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn node_details(state: State<'_, AppState>, name: String) -> Result<serde_json::Value, String> {
+    let cfg = state.service.config_clone().await;
+    Ok(state.service.core.node_details(&cfg, &name).await)
+}
+
+#[tauri::command]
+async fn probe_outbound(state: State<'_, AppState>, node: String, specific: Option<bool>) -> Result<serde_json::Value, String> {
+    let cfg = state.service.config_clone().await;
+    kaze_core::diagnostics::probe_outbound(&cfg, &state.service.core, &node, specific.unwrap_or_default()).await.map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -1457,60 +1537,20 @@ pub fn run() {
                             let st = handle.state::<AppState>();
                             let target = !st.service.config.lock().await.settings.enable_tun;
                             if target {
-                                if let Some(bin) = MihomoManager::find_binary() {
-                                    let perm = sysproxy::check_tun_permission(Some(&bin));
-                                    if !perm.ready {
-                                        #[cfg(target_os = "windows")]
-                                        {
-                                            let _ =
-                                                windows_uac_handoff(&handle, &st, bin, true).await;
-                                            return;
-                                        }
-                                        #[cfg(not(target_os = "windows"))]
-                                        {
-                                            let bin_clone = bin.clone();
-                                            let granted = tokio::task::spawn_blocking(move || {
-                                                sysproxy::grant_tun_permission(&bin_clone)
-                                            })
-                                            .await;
-                                            if !matches!(granted, Ok(Ok(()))) {
-                                                let cur = st.service.config_clone().await;
-                                                sync_tray_menu(&st, &cur).await;
-                                                let _ = handle.emit("tray-state-updated", ());
-                                                return;
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                            let cfg = {
-                                let mut g = st.service.config.lock().await;
-                                g.settings.enable_tun = target;
-                                let _ = store::save_config(&g);
-                                g.clone()
-                            };
-                            let (running, _) = st.service.core.is_running().await;
-                            if running {
-                                if let Err(err) = st.service.core.restart(&cfg).await {
-                                    st.service
-                                        .core
-                                        .push_log("error", format!("托盘切换 TUN 失败，已回滚: {}", err))
-                                        .await;
-                                    let rollback = {
-                                        let mut g = st.service.config.lock().await;
-                                        g.settings.enable_tun = !target;
-                                        let _ = store::save_config(&g);
-                                        g.clone()
-                                    };
-                                    let _ = st.service.core.start(&rollback).await;
-                                    sync_tray_menu(&st, &rollback).await;
-                                    let _ = handle.emit("tray-state-updated", ());
+                                #[cfg(windows)]
+                                if let Some(warning) = tun_preflight().await {
+                                    let cfg = st.service.config_clone().await;
+                                    sync_tray_menu(&st, &cfg).await;
+                                    show_main_window(&handle);
+                                    let _ = handle.emit("tun-preflight-warning", warning);
                                     return;
                                 }
-                            } else {
-                                let _ = config_gen::write_mihomo_config(&cfg);
                             }
-                            sync_tray_menu(&st, &cfg).await;
+                            if let Err(error) = toggle_tun(handle.clone(), st.clone(), target).await {
+                                st.service.core.push_log("error", error).await;
+                                let cfg = st.service.config_clone().await;
+                                sync_tray_menu(&st, &cfg).await;
+                            }
                             let _ = handle.emit("tray-state-updated", ());
                         });
                     }
@@ -1518,8 +1558,8 @@ pub fn run() {
                         let handle = app.clone();
                         tauri::async_runtime::spawn(async move {
                             let st = handle.state::<AppState>();
-                            let _ = st.service.refresh_providers().await;
-                            let _ = handle.emit("tray-state-updated", ());
+                            let refreshed = st.service.refresh_providers().await.unwrap_or(0);
+                            let _ = handle.emit("tray-state-updated", refreshed > 0);
                         });
                     }
                     "restart_core" => {
@@ -1608,7 +1648,7 @@ pub fn run() {
                     }
                 }
 
-                if let Err(e) = core_boot.start(&boot_cfg).await {
+                if let Err(e) = start_with_fallback(&app_handle_boot.state::<AppState>(), &mut boot_cfg).await {
                     core_boot
                         .push_log("error", format!("启动内核失败: {}", e))
                         .await;
@@ -1644,6 +1684,20 @@ pub fn run() {
                     }
                 }
                 let _ = app_handle_boot.emit("tray-state-updated", ());
+                let monitor = app_handle_boot.clone();
+                tauri::async_runtime::spawn(async move { monitor_network(monitor).await; });
+                // Validated HTTP pools are file-backed, so Mihomo cannot replace
+                // good nodes with an empty automatic download.
+                loop {
+                    tokio::time::sleep(std::time::Duration::from_secs(60)).await;
+                    let st = app_handle_boot.state::<AppState>();
+                    if st.skip_exit_cleanup.load(Ordering::SeqCst) { break; }
+                    if st.service.core.is_running().await.0
+                        && matches!(st.service.refresh_due_providers().await, Ok(n) if n > 0)
+                    {
+                        let _ = app_handle_boot.emit("tray-state-updated", true);
+                    }
+                }
             });
 
             Ok(())
@@ -1696,6 +1750,7 @@ pub fn run() {
             open_config_dir,
             set_mode,
             toggle_system_proxy,
+            tun_preflight,
             toggle_tun,
             grant_tun_permission,
             toggle_autostart,
@@ -1733,6 +1788,7 @@ pub fn run() {
             clear_traffic_stats,
             get_connections,
             get_system_processes,
+            app_icons::get_app_icon,
             close_connection,
             close_all_connections,
             get_logs,
@@ -1750,6 +1806,8 @@ pub fn run() {
             toggle_custom_node,
             delete_custom_node,
             test_route,
+            probe_outbound,
+            node_details,
             probe_node_exit,
             export_backup,
             inspect_backup,

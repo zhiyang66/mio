@@ -11,6 +11,38 @@ use std::collections::HashSet;
 use std::net::IpAddr;
 use std::time::{Duration, Instant};
 
+#[cfg(windows)]
+mod windows_tun;
+pub mod network;
+
+/// A running ICS service can also be used by WSL. Never infer hotspot state
+/// from it or change the service, routing table or firewall here.
+#[cfg(windows)]
+pub fn tun_preflight() -> Option<String> {
+    tun_warning(
+        windows_tun::shared_access_running(),
+        windows_tun::forwarding_interfaces().as_deref(),
+    )
+}
+
+#[cfg(any(windows, test))]
+fn tun_warning(shared: Option<bool>, forwarding: Option<&[String]>) -> Option<String> {
+    let mut findings = Vec::new();
+    if shared == Some(true) {
+        findings.push("Windows 连接共享服务 (SharedAccess) 正在运行".to_string());
+    }
+    if let Some(names) = forwarding.filter(|names| !names.is_empty()) {
+        findings.push(format!("{} 已开启 IPv4 转发", names.join("、")));
+    }
+    if !findings.is_empty() {
+        findings.push("网络共享可能与 TUN 冲突。若移动热点已开启，请先关闭再试。WSL 等应用也可能使用共享服务".to_string());
+    }
+    if shared.is_none() || forwarding.is_none() {
+        findings.push("未能完整读取 Windows 网络共享状态，请手动检查移动热点".to_string());
+    }
+    (!findings.is_empty()).then(|| findings.join("。") + "。")
+}
+
 const LAN_GUARD_CIDRS: &[&str] = &[
     "127.0.0.0/8",
     "10.0.0.0/8",
@@ -975,8 +1007,57 @@ async fn probe_disney(client: &Client) -> NodeProbeServiceResult {
     }
 }
 
-/// Probes any specific proxy node's real exit IP, geo/ASN, and AI/streaming unlock status
-/// through Mio's isolated 127.0.0.1 probe listener without touching active user connections or groups.
+/// Home checks the current outbound. Node details explicitly target an isolated physical node.
+pub async fn probe_outbound(cfg: &AppConfig, manager: &MihomoManager, node: &str, specific: bool) -> Result<Value> {
+    static LAST: std::sync::Mutex<Option<Instant>> = std::sync::Mutex::new(None);
+    if node.trim().is_empty() || !manager.is_running().await.0 { bail!("内核或出站节点尚未就绪"); }
+    {
+        let mut last = LAST.lock().map_err(|_| anyhow!("探测状态不可用"))?;
+        if last.is_some_and(|at| at.elapsed() < Duration::from_secs(20)) {
+            bail!("出口检查间隔为 20 秒，请稍后再试");
+        }
+        *last = Some(Instant::now());
+    }
+    let _guard = manager.acquire_probe_lock().await;
+    let direct = node == "DIRECT";
+    let pool = manager.get_proxies(cfg).await?;
+    let active = pool.groups.first().and_then(|g| g.resolved_now.as_deref().or(g.now.as_deref()));
+    let idle_direct = pool.groups.is_empty() && pool.all_nodes.is_empty() && !cfg.global_override.enabled
+        && cfg.subscriptions.is_empty() && !cfg.custom_nodes.iter().any(|n| n.enabled);
+    if specific {
+        if direct || cfg.settings.mode == "direct" || !pool.all_nodes.iter().any(|n| n.name == node) {
+            bail!("请确认节点已加载且未启用直连模式");
+        }
+    } else if cfg.settings.mode == "direct" || idle_direct {
+        if !direct { bail!("当前出站已切换为直连，请刷新后重试"); }
+    } else if active != Some(node) {
+        bail!("当前策略组出站已变化，请刷新后重新检测");
+    }
+    let port = if direct && (cfg.settings.mode == "direct" || idle_direct) {
+        cfg.settings.mixed_port
+    } else {
+        manager.select_probe_node(cfg, node).await.context("无法确认指定出口，请检查节点是否已加载")?;
+        config_gen::probe_port(cfg)
+    };
+    let client = Client::builder().https_only(true).proxy(reqwest::Proxy::all(format!("http://127.0.0.1:{port}"))?)
+        .timeout(Duration::from_secs(5)).build()?;
+    let quality = async {
+        let mut samples = Vec::new();
+        for _ in 0..3 {
+            let start = Instant::now();
+            if let Ok(resp) = client.get("https://www.gstatic.com/generate_204").timeout(Duration::from_secs(3)).send().await {
+                if resp.status().as_u16() == 204 { samples.push(start.elapsed().as_millis() as u64); }
+            }
+        }
+        samples
+    };
+    let ((ip,country,code,region,city,asn,isp,_,_),samples) = tokio::join!(probe_exit_ip(&client),quality);
+    let exit = ip.filter(|s| s.parse::<IpAddr>().is_ok()).context("未取得有效出口 IP")?;
+    Ok(serde_json::json!({"node":node,"direct":direct,"ip":exit,"country":country.or(code),"region":region,
+        "city":city,"asn":asn,"isp":isp,"samples":samples,"checkedAt":Local::now().format("%H:%M:%S").to_string()}))
+}
+
+/// Use the isolated loopback listener for the full AI and streaming check.
 pub async fn probe_node_exit(
     cfg: &AppConfig,
     manager: &MihomoManager,
@@ -1052,6 +1133,21 @@ pub async fn probe_node_exit(
 mod tests {
     use super::*;
     use crate::models::{CustomRule, DevicePolicy};
+
+    #[test]
+    fn tun_preflight_reports_independent_signals_and_partial_failures() {
+        assert!(tun_warning(Some(false), Some(&[])).is_none());
+        let ics = tun_warning(Some(true), Some(&[])).unwrap();
+        assert!(ics.contains("SharedAccess") && !ics.contains("IPv4"));
+        let names = ["以太网".into(), "kaze-tun".into()];
+        let forwarding = tun_warning(Some(false), Some(&names)).unwrap();
+        assert!(forwarding.contains("以太网、kaze-tun") && !forwarding.contains("SharedAccess"));
+        let both = tun_warning(Some(true), Some(&names)).unwrap();
+        assert!(both.contains("SharedAccess") && both.contains("IPv4"));
+        let partial = tun_warning(None, Some(&names)).unwrap();
+        assert!(partial.contains("未能完整") && partial.contains("IPv4"));
+        assert!(tun_warning(None, None).unwrap().contains("未能完整"));
+    }
 
     #[tokio::test]
     async fn route_simulation_follows_exact_priority_order() {

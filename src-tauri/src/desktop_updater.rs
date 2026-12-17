@@ -24,7 +24,8 @@ pub fn open_external_target(target: &str) -> Result<()> {
     }
     let is_http = trimmed.starts_with("https://") || trimmed.starts_with("http://");
     let is_local = Path::new(trimmed).exists();
-    if !is_http && !is_local {
+    let is_hotspot_settings = cfg!(windows) && trimmed == "ms-settings:network-mobilehotspot";
+    if !is_http && !is_local && !is_hotspot_settings {
         return Err(anyhow!("不支持的打开目标或文件不存在: {}", trimmed));
     }
 

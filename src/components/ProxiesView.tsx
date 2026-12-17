@@ -24,6 +24,8 @@ import { HelpTip } from "./HelpTip";
 import { GlobeView } from "./GlobeView";
 import { SelectMenu, type SelectOption } from "./SelectMenu";
 import { SlidingTabs } from "./SlidingTabs";
+import { useNodeMenu } from "./useNodeMenu";
+import { NodeDelayBadge } from "./NodeDelayBadge";
 import type {
   ConnectionsSnapshot,
   CustomProxyGroup,
@@ -36,6 +38,7 @@ import type {
 
 interface ProxiesViewProps {
   proxies: ProxiesOverview;
+  urlTestInterval: number;
   subscriptions: Subscription[];
   customGroups: CustomProxyGroup[];
   rules: CustomRule[];
@@ -48,6 +51,7 @@ interface ProxiesViewProps {
   connections?: ConnectionsSnapshot;
   traffic?: TrafficSnapshot;
   searchQuery: string;
+  onCopyText: (text: string, label: string) => unknown;
   testingNodes: Set<string>;
   groupTestProgress: Record<string, { done: number; total: number }>;
   healthTestProgress: { done: number; total: number } | null;
@@ -119,7 +123,7 @@ function formatGroupTypePill(groupType: string, interval?: number): string {
   switch (groupType) {
     case "URLTest":
     case "url-test":
-      return `URL-Test · ${interval && interval > 0 ? interval : 300}s`;
+      return interval ? `URL-Test · ${interval}s` : "URL-Test";
     case "Fallback":
     case "fallback":
       return "Fallback";
@@ -334,6 +338,7 @@ interface PointerDragState {
 
 export function ProxiesView({
   proxies,
+  urlTestInterval,
   subscriptions,
   customGroups,
   rules,
@@ -346,7 +351,7 @@ export function ProxiesView({
   traffic,
   onGlobeActiveChange,
   searchQuery,
-  testingNodes,
+  onCopyText, testingNodes,
   groupTestProgress,
   healthTestProgress,
   onSelectProxy,
@@ -504,8 +509,10 @@ export function ProxiesView({
     setExpanded(next);
   };
 
+  const menu = useNodeMenu(running, testingNodes, onTestSingle, onSelectProxy, onCopyText, onProbeNode, proxies);
   return (
     <div className="workspace-inner" ref={listRef}>
+      {menu.content}
       {/* Unified Proxies Sub-View Bar: Strategy Groups | Global Node Radar */}
       <section aria-label="代理视图切换与操作" className="card proxies-util-bar">
         <div className="proxies-util-left">
@@ -545,7 +552,13 @@ export function ProxiesView({
               <span className="badge badge-neutral mono">
                 {proxies.totalNodes} 节点
               </span>
-              <span className="proxies-drag-hint">按住左侧手柄拖拽排序</span>
+              {healthTestProgress ? (
+                <span className="badge badge-primary mono" role="status">
+                  全局测速 {healthTestProgress.done}/{healthTestProgress.total}
+                </span>
+              ) : (
+                <span className="proxies-drag-hint">按住左侧手柄拖拽排序</span>
+              )}
             </div>
           )}
         </div>
@@ -797,7 +810,7 @@ export function ProxiesView({
                     />
                     <span className="section-title">{group.name}</span>
                     <span className="badge badge-neutral">
-                      {formatGroupTypePill(group.groupType, customMeta?.interval)}
+                      {formatGroupTypePill(group.groupType, customMeta?.interval || urlTestInterval)}
                     </span>
                     {customMeta?.selectedNodes && customMeta.selectedNodes.length > 0 && (
                       <span
@@ -1065,6 +1078,7 @@ export function ProxiesView({
                             <button
                               key={node.name}
                               type="button"
+                              {...menu.bind(node, group.name, canSelect && !selected)}
                               className={`node-card ${selected ? "selected" : ""}`}
                               onClick={() => {
                                 if (canSelect) onSelectProxy(group.name, node.name);
@@ -1089,31 +1103,12 @@ export function ProxiesView({
                                     {parsed.label}
                                   </span>
                                 </span>
-                                {isTesting ? (
-                                  <span
-                                    className="badge badge-testing mono"
-                                    aria-label="测速中"
-                                  >
-                                    <Loader2 size={11} className="is-spinning" />
-                                  </span>
-                                ) : (
-                                  <span
-                                    className={`${delayBadgeClass(node.delay, node.alive)} mono`}
-                                    title="点击单独测速"
-                                    onClick={(e) => {
-                                      e.stopPropagation();
-                                      onTestSingle(node.name);
-                                    }}
-                                  >
-                                    {node.nodeType === "Direct"
-                                      ? "1 ms"
-                                      : node.delay && node.delay > 0
-                                        ? `${node.delay} ms`
-                                        : node.alive === false
-                                          ? "超时"
-                                          : "—"}
-                                  </span>
-                                )}
+                                <NodeDelayBadge
+                                  node={node}
+                                  testing={isTesting}
+                                  running={running}
+                                  onTest={onTestSingle}
+                                />
                               </header>
                               <div className="node-card-foot">
                                 <span

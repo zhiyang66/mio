@@ -1,7 +1,18 @@
 import { useCallback, useRef, useState } from "react";
-import { api } from "../lib/api";
+import { api, isOpenWrt } from "../lib/api";
 import { isPhysicalNode, isTestableNode } from "../lib/proxyNodes";
-import type { ProxiesOverview, ProxyNodeItem } from "../types";
+import type { ProxiesOverview } from "../types";
+
+function physicalNodeNames(source: ProxiesOverview, targets?: string[]) {
+  const allowed = targets?.length ? new Set(targets) : null;
+  const names = new Set<string>();
+  for (const nodes of [...source.groups.map((g) => g.nodes), source.allNodes ?? []]) {
+    for (const node of nodes) {
+      if ((!allowed || allowed.has(node.name)) && isPhysicalNode(node)) names.add(node.name);
+    }
+  }
+  return [...names];
+}
 
 interface UseDelayTestOptions {
   proxiesRef: React.MutableRefObject<ProxiesOverview>;
@@ -26,6 +37,7 @@ export function useDelayTest({
   const testingNodeCountsRef = useRef<Map<string, number>>(new Map());
   const groupTestRunIdRef = useRef<Record<string, number>>({});
   const healthTestRunIdRef = useRef(0);
+  const generation = useRef(0);
 
   const markNodesTesting = useCallback((names: string[], delta: 1 | -1) => {
     const counts = testingNodeCountsRef.current;
@@ -48,6 +60,7 @@ export function useDelayTest({
             groupChanged = true;
             return {
               ...n,
+              cachedAt: undefined,
               delay,
               alive: delay !== null && delay > 0,
             };
@@ -64,6 +77,7 @@ export function useDelayTest({
             allChanged = true;
             return {
               ...n,
+              cachedAt: undefined,
               delay,
               alive: delay !== null && delay > 0,
             };
@@ -80,6 +94,7 @@ export function useDelayTest({
   );
 
   const cancelAllTests = useCallback(() => {
+    generation.current += 1;
     healthTestRunIdRef.current += 1;
     for (const key of Object.keys(groupTestRunIdRef.current)) {
       groupTestRunIdRef.current[key] += 1;
@@ -112,6 +127,7 @@ export function useDelayTest({
       }
 
       const runId = (groupTestRunIdRef.current[groupName] || 0) + 1;
+      const started = generation.current;
       groupTestRunIdRef.current[groupName] = runId;
 
       markNodesTesting(queue, 1);
@@ -124,7 +140,7 @@ export function useDelayTest({
       let done = 0;
       let okCount = 0;
       const pendingSet = new Set(queue);
-      const concurrency = Math.min(10, queue.length);
+      const concurrency = Math.min(isOpenWrt() ? 3 : 10, queue.length);
 
       const worker = async () => {
         while (cursor < queue.length) {
@@ -136,8 +152,10 @@ export function useDelayTest({
           } catch {
             delay = null;
           }
+          if (generation.current !== started) return;
           pendingSet.delete(nodeName);
           markNodesTesting([nodeName], -1);
+          if (groupTestRunIdRef.current[groupName] !== runId) return;
           patchNodeDelay(nodeName, delay);
           if (delay && delay > 0) okCount += 1;
           done += 1;
@@ -153,7 +171,7 @@ export function useDelayTest({
       try {
         await Promise.all(Array.from({ length: concurrency }, () => worker()));
       } finally {
-        if (pendingSet.size > 0) {
+        if (generation.current === started && pendingSet.size > 0) {
           markNodesTesting(Array.from(pendingSet), -1);
         }
         if (groupTestRunIdRef.current[groupName] === runId) {
@@ -169,6 +187,7 @@ export function useDelayTest({
         if (testingNodeCountsRef.current.size === 0) {
           try {
             const fresh = await api.getProxies();
+            if (generation.current !== started) return;
             if (testingNodeCountsRef.current.size === 0) {
               setProxies(fresh);
             }
@@ -195,6 +214,8 @@ export function useDelayTest({
 
   const handleTestSingle = useCallback(
     async (name: string) => {
+      if (testingNodeCountsRef.current.has(name)) return;
+      const started = generation.current;
       let matchedType = "";
       for (const g of proxiesRef.current.groups) {
         const found = g.nodes.find((n) => n.name === name);
@@ -214,39 +235,43 @@ export function useDelayTest({
       markNodesTesting([name], 1);
       try {
         const delay = await api.testProxyDelay(name);
+        if (generation.current !== started) return;
         patchNodeDelay(name, delay);
         notify(delay ? `${name}: ${delay} ms` : `${name}: 超时`, !delay);
       } catch (err) {
+        if (generation.current !== started) return;
         patchNodeDelay(name, null);
         notify(String(err), true);
       } finally {
-        markNodesTesting([name], -1);
+        if (generation.current === started) markNodesTesting([name], -1);
       }
     },
     [proxiesRef, markNodesTesting, patchNodeDelay, notify]
   );
 
   const handleTestAllHealth = useCallback(
-    async (targetNames?: string[]) => {
-      const allowSet =
-        targetNames && targetNames.length > 0 ? new Set(targetNames) : null;
-      const seen = new Set<string>();
-      const queue: string[] = [];
-      const enqueuePhysical = (n: ProxyNodeItem) => {
-        if (allowSet && !allowSet.has(n.name)) return;
-        if (!isPhysicalNode(n)) return;
-        if (seen.has(n.name)) return;
-        seen.add(n.name);
-        queue.push(n.name);
-      };
-      for (const g of proxiesRef.current.groups) {
-        for (const n of g.nodes) enqueuePhysical(n);
-      }
-      for (const n of proxiesRef.current.allNodes ?? []) {
-        enqueuePhysical(n);
+    async (targetNames?: string[], refreshed?: ProxiesOverview) => {
+      const started = generation.current;
+      let queue = physicalNodeNames(refreshed ?? proxiesRef.current, targetNames);
+      // Mihomo can temporarily return only COMPATIBLE while loading a provider.
+      if (refreshed && !queue.length) {
+        const previousRun = healthTestRunIdRef.current;
+        for (const ms of [500, 1500, 3000]) {
+          await new Promise((resolve) => setTimeout(resolve, ms));
+          if (healthTestRunIdRef.current !== previousRun) return;
+          const retry = await api.getProxies().catch(() => null);
+          if (healthTestRunIdRef.current !== previousRun) return;
+          if (!retry) continue;
+          queue = physicalNodeNames(retry);
+          if (queue.length) {
+            setProxies(retry);
+            break;
+          }
+        }
       }
       if (queue.length === 0) {
-        notify("当前条件下没有可检测的物理节点");
+        if (refreshed) notify("未加载到可测速节点，请检查订阅内容和更新通道", true);
+        else notify("当前条件下没有可检测的物理节点");
         return;
       }
 
@@ -258,7 +283,7 @@ export function useDelayTest({
       let done = 0;
       let okCount = 0;
       const pendingSet = new Set(queue);
-      const concurrency = Math.min(12, queue.length);
+      const concurrency = Math.min(isOpenWrt() ? 3 : 12, queue.length);
 
       const worker = async () => {
         while (cursor < queue.length) {
@@ -270,21 +295,20 @@ export function useDelayTest({
           } catch {
             delay = null;
           }
+          if (healthTestRunIdRef.current !== runId) return;
           pendingSet.delete(nodeName);
           markNodesTesting([nodeName], -1);
           patchNodeDelay(nodeName, delay);
           if (delay && delay > 0) okCount += 1;
           done += 1;
-          if (healthTestRunIdRef.current === runId) {
-            setHealthTestProgress({ done, total: queue.length });
-          }
+          setHealthTestProgress({ done, total: queue.length });
         }
       };
 
       try {
         await Promise.all(Array.from({ length: concurrency }, () => worker()));
       } finally {
-        if (pendingSet.size > 0) {
+        if (generation.current === started && pendingSet.size > 0) {
           markNodesTesting(Array.from(pendingSet), -1);
         }
         if (healthTestRunIdRef.current === runId) {
@@ -297,15 +321,33 @@ export function useDelayTest({
           api
             .getProxies()
             .then((fresh) => {
-              if (testingNodeCountsRef.current.size === 0) setProxies(fresh);
+              if (healthTestRunIdRef.current === runId && testingNodeCountsRef.current.size === 0) {
+                setProxies(fresh);
+              }
             })
             .catch(() => {});
         }
-        notify(`节点健康检测完成（${okCount}/${queue.length} 可用）`);
+        notify(`节点测速完成（${okCount}/${queue.length} 可用）`);
       }
     },
     [proxiesRef, markNodesTesting, patchNodeDelay, setProxies, notify]
   );
+
+  // A subscription reload may replace a node without changing its name.
+  // Invalidate late results, then test the returned snapshot, before React rerenders.
+  const refreshSubscriptionNodes = useCallback(async (running: boolean, test = true) => {
+    cancelAllTests();
+    if (!running) return;
+    const started = generation.current;
+    try {
+      const fresh = await api.getProxies();
+      if (generation.current !== started) return;
+      setProxies(fresh);
+      if (test) void handleTestAllHealth(undefined, fresh);
+    } catch (err) {
+      if (generation.current === started) notify(`刷新节点列表失败，${err}`, true);
+    }
+  }, [cancelAllTests, handleTestAllHealth, notify, setProxies]);
 
   return {
     testingNodes,
@@ -314,6 +356,7 @@ export function useDelayTest({
     handleTestGroup,
     handleTestSingle,
     handleTestAllHealth,
+    refreshSubscriptionNodes,
     cancelAllTests,
   };
 }

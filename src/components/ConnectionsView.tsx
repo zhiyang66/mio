@@ -41,6 +41,8 @@ type ProcessSortBy = "count" | "rate" | "traffic" | "memory";
 
 interface ConnectionsViewProps {
   initialStats?: boolean;
+  windowVisible?: boolean;
+  onToast?: (msg: string, isErr?: boolean) => void;
   runtimeMode?: RuntimeMode;
   coreRunning?: boolean;
   systemProxyEnabled?: boolean;
@@ -245,6 +247,8 @@ interface QuickMenuState {
 
 export function ConnectionsView({
   initialStats,
+  windowVisible = true,
+  onToast,
   runtimeMode = "desktop",
   coreRunning = true,
   systemProxyEnabled = true,
@@ -808,9 +812,15 @@ export function ConnectionsView({
             >
               <span>已关闭 ({closedConnStats.visibleTotal})</span>
             </button>
-            <button type="button" role="tab" aria-selected={effectiveTab === "stats"}
-              className={`seg-btn mono ${effectiveTab === "stats" ? "active-blue" : ""}`}
-              onClick={() => setTab("stats")}>流量统计</button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={effectiveTab === "stats"}
+              className={`seg-btn ${effectiveTab === "stats" ? "active-blue" : ""}`}
+              onClick={() => setTab("stats")}
+            >
+              <span>流量统计</span>
+            </button>
           </SlidingTabs>
 
           <div className="rate-inline">
@@ -867,7 +877,15 @@ export function ConnectionsView({
       </section>
 
       {/* Section 2: Filter Bar + Table (Either Grouped Process List OR Flat Connections Table) */}
-      {effectiveTab === "stats" ? <TrafficStatsView apps={systemProcesses} devices={deviceNameByIp} router={isOpenWrt} /> :
+      {effectiveTab === "stats" ? (
+        <TrafficStatsView
+          apps={systemProcesses}
+          devices={deviceNameByIp}
+          router={isOpenWrt}
+          windowVisible={windowVisible}
+          onToast={onToast}
+        />
+      ) : (
       <section aria-label="连接列表" className="card" style={{ overflow: "hidden" }}>
         {!isOpenWrt &&
           coreRunning &&
@@ -1180,7 +1198,11 @@ export function ConnectionsView({
                                 {isOpenWrt && group.sourceIp ? (
                                   <MonitorSmartphone size={14} />
                                 ) : (
-                                  <AppIcon app={apps.get(group.key)} size={20} />
+                                  <AppIcon
+                                    app={apps.get(group.key)}
+                                    fallbackKey={group.primaryRawProcess || group.label}
+                                    size={18}
+                                  />
                                 )}
                               </span>
                               <span className="process-cell-name">
@@ -1664,7 +1686,8 @@ export function ConnectionsView({
             </table>
           </div>
         )}
-      </section>}
+      </section>
+      )}
 
       {/* Per-Connection Route Pipeline Modal */}
       <Modal
@@ -1826,10 +1849,28 @@ export function ConnectionsView({
           </button>
         }
       >
-        {!isOpenWrt && selectedProcessDetail && <div className="kpi-sub mono" style={{ whiteSpace: "normal", overflowWrap: "anywhere" }}>
-          {[selectedProcessDetail.primaryRawProcess || apps.get(selectedProcessDetail.key)?.ruleProcessName, selectedProcessDetail.exePath,
-            apps.get(selectedProcessDetail.key)?.pids?.length ? "PID " + apps.get(selectedProcessDetail.key)?.pids?.join(", ") : ""].filter(Boolean).join(" · ")}
-        </div>}
+        {!isOpenWrt &&
+          selectedProcessDetail &&
+          (() => {
+            const metaLine = [
+              selectedProcessDetail.primaryRawProcess ||
+                apps.get(selectedProcessDetail.key)?.ruleProcessName,
+              selectedProcessDetail.exePath,
+              apps.get(selectedProcessDetail.key)?.pids?.length
+                ? "PID " + apps.get(selectedProcessDetail.key)?.pids?.join(", ")
+                : "",
+            ]
+              .filter(Boolean)
+              .join(" · ");
+            return metaLine ? (
+              <div
+                className="kpi-sub mono"
+                style={{ whiteSpace: "normal", overflowWrap: "anywhere" }}
+              >
+                {metaLine}
+              </div>
+            ) : null;
+          })()}
         {selectedProcessDetail && selectedProcessDetail.connections.length === 0 ? (
           <div className="empty-state-box" style={{ padding: "28px 16px" }}>
             <div style={{ fontSize: 13.5, fontWeight: 500, color: "var(--text)" }}>

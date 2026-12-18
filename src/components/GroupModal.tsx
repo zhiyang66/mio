@@ -291,10 +291,11 @@ export function GroupModal({
       setError("请至少勾选 1 个节点，或切换为「按订阅与正则筛选」模式");
       return;
     }
+    const isSelect = draft.groupType === "select";
     const parsedInt = Number(intervalText);
     const inherit = draft.groupType === "url-test" && !intervalText;
     const maxInterval = draft.groupType === "url-test" ? 86400 : 3600;
-    if (!inherit && (!Number.isInteger(parsedInt) || parsedInt < 30 || parsedInt > maxInterval)) {
+    if (!isSelect && !inherit && (!Number.isInteger(parsedInt) || parsedInt < 30 || parsedInt > maxInterval)) {
       setError(`测速间隔请输入 30 至 ${maxInterval} 之间的整数秒`);
       return;
     }
@@ -303,7 +304,7 @@ export function GroupModal({
     try {
       await onSave({
         ...draft,
-        interval: inherit ? 0 : parsedInt,
+        interval: isSelect ? 300 : inherit ? 0 : parsedInt,
         subscriptionIds:
           isRejectGroup || sourceMode === "nodes"
             ? []
@@ -398,6 +399,7 @@ export function GroupModal({
               value={draft.groupType}
               options={STRATEGY_OPTIONS}
               onChange={(val) => {
+                if (val === draft.groupType) return;
                 if (val === "url-test") setIntervalText("");
                 else if (draft.groupType === "url-test") setIntervalText("300");
                 setDraft({

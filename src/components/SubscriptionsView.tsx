@@ -12,6 +12,7 @@ import {
   Globe2,
   Laptop,
   Link2,
+  Loader2,
   Pencil,
   Plus,
   RefreshCw,
@@ -212,8 +213,9 @@ export function SubscriptionsView({
         </SlidingTabs>
 
         {healthTestProgress && (
-          <span className="badge badge-primary mono" role="status">
-            全局测速 {healthTestProgress.done}/{healthTestProgress.total}
+          <span className="badge badge-primary mono" role="status" style={{ display: "inline-flex", alignItems: "center", gap: 5 }}>
+            <Loader2 size={12} className="is-spinning" />
+            <span>全局测速 {healthTestProgress.done}/{healthTestProgress.total}</span>
           </span>
         )}
 
@@ -994,12 +996,25 @@ export function SubscriptionsView({
                         {node.enabled && (
                           <button
                             type="button"
-                            className="btn btn-secondary btn-sm"
+                            className="btn btn-secondary btn-sm mono"
                             disabled={!running || testing}
                             aria-label={`测速 ${node.name}`}
                             onClick={() => onTestSingle(node.name)}
                           >
-                            {testing ? "测速中" : current?.delay ? `${current.delay} ms` : current?.alive === false ? "超时" : "测速"}
+                            {testing ? (
+                              <Loader2 size={13} className="is-spinning" />
+                            ) : (
+                              <Zap size={13} style={{ color: "var(--primary)" }} />
+                            )}
+                            <span>
+                              {testing
+                                ? "测速中"
+                                : current?.delay
+                                  ? `${current.delay} ms`
+                                  : current?.alive === false
+                                    ? "超时"
+                                    : "测速"}
+                            </span>
                           </button>
                         )}
                         {onProbeNode && node.enabled && (

@@ -939,8 +939,18 @@
   transition: background-color 120ms ease, color 120ms ease, transform 240ms var(--spring);
 }
 
-.dropdown-item:active {
+.dropdown-item:active:not(:disabled) {
   transform: scale(0.97);
+}
+
+.dropdown-item svg {
+  display: block;
+  flex-shrink: 0;
+}
+
+.dropdown-item:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
 }
 
 .dropdown-item-text {
@@ -949,7 +959,7 @@
   white-space: nowrap;
 }
 
-.dropdown-item:hover {
+.dropdown-item:hover:not(:disabled) {
   background: var(--surface-container);
 }
 
@@ -957,6 +967,20 @@
   background: var(--primary-tint);
   color: var(--on-primary-tint);
   font-weight: 600;
+}
+
+.delay-badge-action {
+  cursor: pointer;
+  transition: transform 180ms var(--spring), filter 120ms ease;
+}
+
+.delay-badge-action:hover {
+  filter: brightness(0.94);
+}
+
+.delay-badge-action:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 2px var(--primary-ring);
 }
 
 /* ---------- Empty State Card ---------- */

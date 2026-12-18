@@ -912,10 +912,10 @@
 }
 
 .process-icon-badge {
-  width: 24px;
-  height: 24px;
+  width: 26px;
+  height: 26px;
   border-radius: var(--radius-xs);
-  background: var(--primary-tint);
+  background: var(--surface-tile);
   color: var(--primary);
   display: inline-flex;
   align-items: center;

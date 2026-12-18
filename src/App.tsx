@@ -346,6 +346,10 @@ export function App() {
     setOpenWrtUpgradeMsg(null);
     setDeleteDialog(null);
     setDangerDialog(null);
+    setUpdatedIds([]);
+    setFailedIds([]);
+    setTunWarning(null);
+    setShowStats(false);
     setProxies(EMPTY_PROXIES);
     setRuleProviders([]);
     setLogs([]);
@@ -965,7 +969,11 @@ export function App() {
     try {
       const count = await api.refreshProviders();
       showSubscriptionResult(await loadAll(count > 0), true);
-      notify(`已刷新 ${count} 个订阅节点池`);
+      if (count > 0) {
+        notify(`已刷新 ${count} 个订阅节点池`);
+      } else {
+        notify("未能刷新任何订阅，已保留原缓存，请查看更新结果", true);
+      }
     } catch (err) {
       notify(String(err), true);
     } finally {
@@ -1518,7 +1526,10 @@ export function App() {
                   onConfirm: async () => {
                     const next = await api.deleteSubscription(sub.id);
                     setState(next);
-                    await refreshSubscriptionNodes(next.core.running, !next.config.settings.useClientRules);
+                    await refreshSubscriptionNodes(
+                      next.core.running,
+                      !next.config.settings.useClientRules && next.config.subscriptions.length > 0
+                    );
                     notify(`已删除订阅 ${sub.name}`);
                   },
                 })
@@ -1562,6 +1573,8 @@ export function App() {
             <ConnectionsView
               initialStats={showStats}
               runtimeMode={runtimeMode}
+              windowVisible={windowVisible}
+              onToast={notify}
               coreRunning={state.core.running}
               systemProxyEnabled={settings.systemProxy}
               tunEnabled={settings.enableTun}
@@ -2049,14 +2062,64 @@ export function App() {
         onClose={() => setProbeNodeName(null)}
       />
 
-      <Modal open={updatedIds.length > 0} title="订阅更新结果" size="medium" onClose={() => setUpdatedIds([])}>
-        {subscriptions.filter(s => failedIds.includes(s.id)).map(s => <p key={s.id}>{s.name} · 未更新，保留原节点，请查看运行日志</p>)}
-        {subscriptions.filter(s => updatedIds.includes(s.id)).map(s => <div key={s.id}>
-          <p>{s.name}</p>
-          <SubscriptionSummary id={s.id} change={state.config.subscriptionChanges?.[s.id]}
-            running={state.core.running} proxies={proxies} testing={testingNodes}
-            single={!settings.useClientRules && s.id === (subscriptions.find(item => item.id === settings.activeSingleSubId) ?? subscriptions.find(item => item.enabled) ?? subscriptions[0])?.id} />
-        </div>)}
+      <Modal
+        open={updatedIds.length > 0 || failedIds.length > 0}
+        title="订阅更新结果"
+        icon={<RefreshCw size={16} />}
+        size="medium"
+        onClose={() => {
+          setUpdatedIds([]);
+          setFailedIds([]);
+        }}
+        footer={
+          <button
+            type="button"
+            className="btn btn-primary btn-sm"
+            onClick={() => {
+              setUpdatedIds([]);
+              setFailedIds([]);
+            }}
+          >
+            关闭
+          </button>
+        }
+      >
+        <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+          {subscriptions
+            .filter((s) => failedIds.includes(s.id))
+            .map((s) => (
+              <div key={s.id} className="form-error-banner">
+                <AlertCircle size={15} style={{ flexShrink: 0, marginTop: 1 }} />
+                <span>{s.name} · 未更新，已保留原缓存，请查看运行日志</span>
+              </div>
+            ))}
+          {subscriptions
+            .filter((s) => updatedIds.includes(s.id))
+            .map((s) => (
+              <div key={s.id} className="sub-inset-box">
+                <div style={{ display: "flex", alignItems: "center", gap: 6, fontWeight: 600, fontSize: 13 }}>
+                  <CheckCircle2 size={14} style={{ color: "var(--success)", flexShrink: 0 }} />
+                  <span>{s.name}</span>
+                </div>
+                <SubscriptionSummary
+                  id={s.id}
+                  change={state.config.subscriptionChanges?.[s.id]}
+                  running={state.core.running}
+                  proxies={proxies}
+                  testing={testingNodes}
+                  single={
+                    !settings.useClientRules &&
+                    s.id ===
+                      (
+                        subscriptions.find((item) => item.id === settings.activeSingleSubId) ??
+                        subscriptions.find((item) => item.enabled) ??
+                        subscriptions[0]
+                      )?.id
+                  }
+                />
+              </div>
+            ))}
+        </div>
       </Modal>
       <YamlEditorModal
         open={yamlModalOpen}
@@ -2092,6 +2155,7 @@ export function App() {
         onClose={() => setTunWarning(null)}
         leftFooter={
           <button
+            type="button"
             className="btn btn-secondary btn-sm"
             onClick={() => void api.openHotspotSettings().catch((err) => notify(String(err), true))}
           >
@@ -2100,10 +2164,11 @@ export function App() {
         }
         footer={
           <>
-            <button className="btn btn-secondary btn-sm" onClick={() => setTunWarning(null)}>
+            <button type="button" className="btn btn-secondary btn-sm" onClick={() => setTunWarning(null)}>
               取消
             </button>
             <button
+              type="button"
               className="btn btn-primary btn-sm"
               disabled={busyTun}
               onClick={() => {
@@ -2116,7 +2181,13 @@ export function App() {
           </>
         }
       >
-        <div style={{ lineHeight: 1.7, overflowWrap: "anywhere" }}>{tunWarning}</div>
+        <div
+          className="alert-warning-callout"
+          style={{ marginTop: 0, padding: "10px 12px", fontSize: 13, lineHeight: 1.65, gap: 8 }}
+        >
+          <AlertCircle size={16} style={{ flexShrink: 0, marginTop: 2 }} />
+          <span style={{ overflowWrap: "anywhere" }}>{tunWarning}</span>
+        </div>
       </Modal>
 
       <ConfirmDangerModal

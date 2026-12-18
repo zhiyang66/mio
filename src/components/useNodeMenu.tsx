@@ -27,11 +27,34 @@ export function useNodeMenu(
     touch.current = undefined;
   }
   useEffect(() => cancel, []);
+
+  const group = detail && proxies.groups.find((g) => g.name === detail.group);
+  const live = group?.nodes.find((n) => n.name === detail?.node.name);
+
+  // Clear `detail` if the node disappears (e.g. subscription switched/core reloaded) so the modal
+  // never unexpectedly ghost-reopens later when the node returns.
+  useEffect(() => {
+    if (detail && (!group || !live)) {
+      setDetail(undefined);
+    }
+  }, [detail, group, live]);
+
   useLayoutEffect(() => {
     const el = menu.current;
     if (!popup || !el) return;
-    el.style.left = Math.max(4, Math.min(popup.x, innerWidth - el.offsetWidth - 4)) + "px";
-    el.style.top = Math.max(4, Math.min(popup.y, innerHeight - el.offsetHeight - 4)) + "px";
+    const width = el.offsetWidth || 204;
+    const height = el.offsetHeight || 180;
+    const left = Math.max(8, Math.min(popup.x, window.innerWidth - width - 8));
+    const openUp =
+      popup.y + height + 8 > window.innerHeight && popup.y - height - 8 >= 8;
+    el.style.left = `${left}px`;
+    if (openUp) {
+      el.style.top = "";
+      el.style.bottom = `${Math.max(8, window.innerHeight - popup.y)}px`;
+    } else {
+      el.style.bottom = "";
+      el.style.top = `${Math.max(8, Math.min(popup.y, window.innerHeight - height - 8))}px`;
+    }
     el.querySelector<HTMLButtonElement>("button:enabled")?.focus({ preventScroll: true });
     const dismiss = (e: Event) => {
       if (!(e.target instanceof Node && el.contains(e.target))) setPopup(undefined);
@@ -50,12 +73,12 @@ export function useNodeMenu(
 
   function bind(
     node: ProxyNodeItem,
-    group: string,
+    groupName: string,
     selectable: boolean,
   ): HTMLAttributes<HTMLButtonElement> {
     const open = (anchor: HTMLElement, x: number, y: number) => {
       cancel();
-      setPopup({ node, group, selectable, anchor, x, y });
+      setPopup({ node, group: groupName, selectable, anchor, x, y });
     };
     return {
       "aria-haspopup": "menu",
@@ -101,8 +124,7 @@ export function useNodeMenu(
       },
     };
   }
-  const group = detail && proxies.groups.find((g) => g.name === detail.group);
-  const live = group?.nodes.find((n) => n.name === detail?.node.name);
+
   const n = popup?.node;
   const actions =
     popup && n
@@ -110,18 +132,31 @@ export function useNodeMenu(
           {
             label: "单独测速",
             enabled: running && !testing?.has(n.name) && isTestableNode(n.name, n.nodeType),
+            opensModal: false,
             run: () => test(n.name),
           },
           {
             label: "检测出口 / AI 解锁",
-            enabled: running && probe && isPhysicalNode(n),
+            enabled: Boolean(running && probe && isPhysicalNode(n)),
+            opensModal: true,
             run: () => probe?.(n.name),
           },
-          { label: "节点详情", enabled: true, run: () => setDetail(popup) },
-          { label: "复制名称", enabled: true, run: () => copy(n.name, "已复制节点名称") },
+          {
+            label: "节点详情",
+            enabled: true,
+            opensModal: true,
+            run: () => setDetail(popup),
+          },
+          {
+            label: "复制名称",
+            enabled: true,
+            opensModal: false,
+            run: () => copy(n.name, "已复制节点名称"),
+          },
           {
             label: "切换至此节点",
             enabled: running && popup.selectable,
+            opensModal: false,
             run: () => select(popup.group, n.name),
           },
         ]
@@ -147,6 +182,8 @@ export function useNodeMenu(
               }}
               onKeyDown={(e) => {
                 if (e.key === "Escape" || e.key === "Tab") {
+                  e.preventDefault();
+                  e.stopPropagation();
                   setPopup(undefined);
                   popup.anchor.focus({ preventScroll: true });
                 } else if (e.key === "ArrowDown" || e.key === "ArrowUp") {
@@ -154,6 +191,7 @@ export function useNodeMenu(
                   const items = Array.from(
                     e.currentTarget.querySelectorAll<HTMLButtonElement>("button:enabled"),
                   );
+                  if (!items.length) return;
                   items[
                     (items.indexOf(document.activeElement as HTMLButtonElement) +
                       (e.key === "ArrowDown" ? 1 : -1) +
@@ -173,19 +211,24 @@ export function useNodeMenu(
                     className="dropdown-item"
                     disabled={!a.enabled}
                     style={{
-                      opacity: a.enabled ? 1 : 0.45,
                       justifyContent: "flex-start",
-                      gap: 10,
-                      minHeight: 36,
+                      gap: 8,
                     }}
                     onClick={() => {
+                      const anchor = popup.anchor;
                       setPopup(undefined);
-                      popup.anchor.focus({ preventScroll: true });
+                      if (!a.opensModal) {
+                        anchor.focus({ preventScroll: true });
+                      }
                       a.run();
                     }}
                   >
-                    <Icon size={15} color="var(--text-sub)" />
-                    {a.label}
+                    <Icon
+                      size={14}
+                      color="var(--text-sub)"
+                      style={{ display: "block", flexShrink: 0 }}
+                    />
+                    <span className="dropdown-item-text">{a.label}</span>
                   </button>
                 );
               })}

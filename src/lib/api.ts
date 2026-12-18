@@ -620,6 +620,59 @@ let previewProxies: ProxiesOverview = {
   ],
 };
 
+previewProxies.allNodes = previewProxies.groups[0].nodes
+  .filter((n) => Boolean(n.subscriptionId))
+  .map((n) => ({ ...n }));
+
+const previewDelayHistory: Record<string, { at: number; ms: number }[]> = {};
+
+function seedPreviewDelayHistory(name: string): { at: number; ms: number }[] {
+  if (!previewDelayHistory[name]) {
+    const node = previewProxies.allNodes?.find((n) => n.name === name)
+      ?? previewProxies.groups.flatMap((g) => g.nodes).find((n) => n.name === name);
+    const base = typeof node?.delay === "number" && node.delay > 0 ? node.delay : 48;
+    const nowSec = Math.floor(Date.now() / 1000);
+    const offsets = [-6, 4, -2, 8, -4, 0];
+    previewDelayHistory[name] = offsets.map((delta, i) => ({
+      at: nowSec - (offsets.length - 1 - i) * 900,
+      ms: node?.delay === null && i === offsets.length - 1 ? 0 : Math.max(8, base + delta),
+    }));
+  }
+  return previewDelayHistory[name];
+}
+
+function makePreviewBadgeSvg(bg: string, fg: string, label: string, accent?: string): string {
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="${bg}"/><stop offset="100%" stop-color="${accent ?? bg}"/></linearGradient></defs><rect width="32" height="32" rx="8" fill="url(#g)"/><text x="16" y="21" text-anchor="middle" font-family="system-ui,-apple-system,sans-serif" font-size="${label.length > 2 ? 10 : 13}" font-weight="700" fill="${fg}">${label}</text></svg>`;
+  return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
+}
+
+const PREVIEW_APP_ICONS: Record<string, string> = {
+  chrome: makePreviewBadgeSvg("#2563eb", "#ffffff", "Ch", "#16a34a"),
+  antigravity: makePreviewBadgeSvg("#4f46e5", "#ffffff", "AG", "#0ea5e9"),
+  chatgpt: makePreviewBadgeSvg("#10a37f", "#ffffff", "AI", "#0d9488"),
+  feishu: makePreviewBadgeSvg("#00d6b9", "#0f172a", "飞", "#3370ff"),
+  wechat: makePreviewBadgeSvg("#07c160", "#ffffff", "微", "#059669"),
+  firefox: makePreviewBadgeSvg("#f97316", "#ffffff", "Fx", "#7c3aed"),
+  idea: makePreviewBadgeSvg("#ec4899", "#ffffff", "IJ", "#3b82f6"),
+  openidea: makePreviewBadgeSvg("#ec4899", "#ffffff", "IJ", "#3b82f6"),
+  telegram: makePreviewBadgeSvg("#229ed9", "#ffffff", "TG", "#0284c7"),
+  vscode: makePreviewBadgeSvg("#007acc", "#ffffff", "VS", "#0284c7"),
+  code: makePreviewBadgeSvg("#007acc", "#ffffff", "VS", "#0284c7"),
+  curl: makePreviewBadgeSvg("#334155", "#f8fafc", ">_", "#0f172a"),
+  git: makePreviewBadgeSvg("#f05032", "#ffffff", "Gt", "#dc2626"),
+  docker: makePreviewBadgeSvg("#1d63ed", "#ffffff", "Dk", "#0284c7"),
+};
+
+function getPreviewAppIcon(key: string): string | null {
+  const norm = key.trim().toLowerCase().replace(/\.exe$/i, "");
+  if (!norm) return null;
+  if (PREVIEW_APP_ICONS[norm]) return PREVIEW_APP_ICONS[norm];
+  for (const [k, v] of Object.entries(PREVIEW_APP_ICONS)) {
+    if (norm.includes(k)) return v;
+  }
+  return null;
+}
+
 let previewConnections: ConnectionsSnapshot = {
   downloadTotal: 1_564_000_000,
   uploadTotal: 142_800_000,
@@ -1687,6 +1740,15 @@ export const api = {
         }
       }
     }
+    for (const n of previewProxies.allNodes ?? []) {
+      if (n.name === name) {
+        n.delay = d;
+        n.alive = d !== null;
+      }
+    }
+    const hist = seedPreviewDelayHistory(name);
+    hist.push({ at: Math.floor(Date.now() / 1000), ms: d ?? 0 });
+    if (hist.length > 24) hist.shift();
     return d;
   },
   async getTraffic(): Promise<TrafficSnapshot> {
@@ -1719,7 +1781,22 @@ export const api = {
     const totalDownload = daily.reduce((a, b) => a + b.download, 0);
     const totalUpload = daily.reduce((a, b) => a + b.upload, 0);
     const totalConnections = daily.reduce((a, b) => a + b.connections, 0);
+    const totalBytes = totalDownload + totalUpload;
+    const directBytes = previewTrafficCleared ? 0 : Math.round(totalBytes * 0.24);
+    const proxyBytes = previewTrafficCleared ? 0 : Math.max(0, totalBytes - directBytes);
     const last = daily[daily.length - 1];
+    const hourly = clamped === 1
+      ? Array.from({ length: 24 }, (_, hour) => {
+          const label = `${String(hour).padStart(2, "0")}:00`;
+          if (previewTrafficCleared) {
+            return { date: label, upload: 0, download: 0, connections: 0 };
+          }
+          const wave = Math.max(0.08, Math.sin(((hour - 7) / 24) * Math.PI * 2) * 0.55 + 0.55);
+          const download = Math.round(((last?.download ?? 600_000_000) / 14) * wave);
+          const upload = Math.round(download * 0.14);
+          return { date: label, upload, download, connections: Math.max(4, Math.round(wave * 24)) };
+        })
+      : undefined;
     return {
       days: clamped,
       totalUpload,
@@ -1728,6 +1805,9 @@ export const api = {
       todayUpload: last?.upload ?? 0,
       todayDownload: last?.download ?? 0,
       daily,
+      hourly,
+      directBytes,
+      proxyBytes,
       topApps: previewTrafficCleared
         ? []
         : [
@@ -1739,10 +1819,18 @@ export const api = {
       topNodes: previewTrafficCleared
         ? []
         : [
-            { name: "🇯🇵 日本东京 01", upload: 310_000_000, download: 2_640_000_000, connections: 380 },
-            { name: "🇭🇰 香港 BGP 02", upload: 120_000_000, download: 1_240_000_000, connections: 210 },
+            { name: "[主订阅 Sub_01] 🇯🇵 JP-01 东京高速", upload: 310_000_000, download: 2_640_000_000, connections: 380 },
+            { name: "[主订阅 Sub_01] 🇭🇰 HK-02 香港 CN2", upload: 120_000_000, download: 1_240_000_000, connections: 210 },
             { name: "DIRECT", upload: 95_000_000, download: 760_000_000, connections: 295 },
-            { name: "🇺🇸 美国圣何塞 03", upload: 48_000_000, download: 340_000_000, connections: 88 },
+            { name: "[备用机场 Backup_HK] 🇺🇸 US-01 洛杉矶 CN2", upload: 48_000_000, download: 340_000_000, connections: 88 },
+          ],
+      topDomains: previewTrafficCleared
+        ? []
+        : [
+            { name: "github.com", upload: 148_000_000, download: 1_620_000_000, connections: 284 },
+            { name: "api.openai.com", upload: 92_000_000, download: 980_000_000, connections: 196 },
+            { name: "www.youtube.com", upload: 34_000_000, download: 1_240_000_000, connections: 142 },
+            { name: "cdn.jsdelivr.net", upload: 18_000_000, download: 460_000_000, connections: 118 },
           ],
       isOpenwrt: false,
       updatedAt: now.toISOString(),
@@ -1764,7 +1852,9 @@ export const api = {
     return structuredClone(previewConnections);
   },
   async getAppIcon(key: string): Promise<string | null> {
-    return isTauri() ? invoke("get_app_icon", { key }) : null;
+    if (isTauri()) return invoke("get_app_icon", { key });
+    if (isOpenWrt()) return null;
+    return getPreviewAppIcon(key);
   },
 
   async getSystemProcesses(): Promise<SystemAppProcess[]> {
@@ -2103,7 +2193,9 @@ export const api = {
     if (isOpenWrt()) return owrtFetch("/api/proxies/details", {
       method: "POST", body: JSON.stringify({ name }),
     });
-    return { history: [], bytes: null };
+    const history = [...seedPreviewDelayHistory(name)];
+    const bytes = previewTrafficCleared ? 0 : 420_000_000 + (name.length * 73_000_000) % 2_400_000_000;
+    return { history, bytes };
   },
 
   async probeOutbound(node: string, specific = false): Promise<import("../types").OutboundResult> {
@@ -2111,7 +2203,23 @@ export const api = {
     if (isOpenWrt()) return owrtFetch("/api/diagnostics/outbound", {
       method: "POST", body: JSON.stringify({ nodeName: node, specific }),
     });
-    throw new Error("预览环境无法探测出口");
+    await new Promise((r) => window.setTimeout(r, 320));
+    const isDirect = node === "DIRECT" || (!specific && previewState.config.settings.mode === "direct");
+    const isUs = !isDirect && /美国|US|🇺🇸/i.test(node);
+    const isJp = !isDirect && /日本|JP|🇯🇵/i.test(node);
+    const isHk = !isDirect && /香港|HK|🇭🇰/i.test(node);
+    return {
+      node: isDirect ? "DIRECT" : node,
+      direct: isDirect,
+      ip: isDirect ? "114.242.198.41" : isUs ? "23.160.192.42" : isJp ? "103.152.220.18" : "45.141.65.112",
+      country: isDirect ? "中国" : isUs ? "美国" : isJp ? "日本" : isHk ? "中国香港" : "新加坡",
+      region: isDirect ? "北京市" : isUs ? "California" : isJp ? "Tokyo" : "",
+      city: isDirect ? "北京" : isUs ? "Los Angeles" : isJp ? "Tokyo" : isHk ? "Hong Kong" : "Singapore",
+      isp: isDirect ? "China Unicom" : isUs ? "Comcast Cable" : isJp ? "KDDI Corporation" : "Cloudflare Asia",
+      asn: isDirect ? "AS4808" : isUs ? "AS7922" : isJp ? "AS2516" : "AS45102",
+      samples: isDirect ? [18, 20, 19] : isUs ? [142, 149, 145] : isJp ? [61, 65, 62] : [26, 29, 27],
+      checkedAt: new Date().toISOString(),
+    };
   },
 
   async probeNodeExit(nodeName: string): Promise<NodeExitProbeResult> {

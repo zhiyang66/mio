@@ -13,10 +13,12 @@
 }
 
 .metrics strong {
-  font-size: 15px;
+  font-size: 14px;
   font-weight: 600;
   color: var(--text);
+  font-family: var(--font-mono);
   font-variant-numeric: tabular-nums;
+  white-space: nowrap;
 }
 
 .caption {
@@ -67,16 +69,8 @@
   user-select: text;
 }
 
-.actions {
-  display: flex;
-  gap: 8px;
-}
-
-@media (max-width: 420px) {
+@media (max-width: 460px) {
   .metrics {
     grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-  .actions button {
-    padding-inline: 6px;
   }
 }

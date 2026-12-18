@@ -553,8 +553,9 @@ export function ProxiesView({
                 {proxies.totalNodes} 节点
               </span>
               {healthTestProgress ? (
-                <span className="badge badge-primary mono" role="status">
-                  全局测速 {healthTestProgress.done}/{healthTestProgress.total}
+                <span className="badge badge-primary mono" role="status" style={{ display: "inline-flex", alignItems: "center", gap: 5 }}>
+                  <Loader2 size={12} className="is-spinning" />
+                  <span>全局测速 {healthTestProgress.done}/{healthTestProgress.total}</span>
                 </span>
               ) : (
                 <span className="proxies-drag-hint">按住左侧手柄拖拽排序</span>

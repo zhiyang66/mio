@@ -27,13 +27,25 @@ function relativeTime(at: number | null | undefined, now: number) {
   return minutes < 60 ? minutes + " 分钟前" : Math.floor(minutes / 60) + " 小时前";
 }
 
-function DelayHistory({ samples }: { samples: NodeDetails["history"] }) {
+function DelayHistory({
+  samples,
+  loading,
+}: {
+  samples: NodeDetails["history"];
+  loading?: boolean;
+}) {
   const peak = Math.max(1, ...samples.map((s) => s.ms));
   return (
     <div>
       <div className={styles.caption}>
         <span>延迟历史</span>
-        <span>{samples.length ? "最近 " + samples.length + " 次" : "暂无记录"}</span>
+        <span className="mono">
+          {loading && !samples.length
+            ? "读取中…"
+            : samples.length
+              ? "最近 " + samples.length + " 次"
+              : "暂无记录"}
+        </span>
       </div>
       {samples.length > 0 && (
         <div className={styles.history} role="list" aria-label="从左到右由早到晚">
@@ -48,7 +60,7 @@ function DelayHistory({ samples }: { samples: NodeDetails["history"] }) {
                 aria-label={label}
                 style={{
                   height: Math.max(4, (ms / peak) * 36),
-                  background: ms ? "var(--primary)" : "var(--error-fg)",
+                  background: ms ? "var(--primary)" : "var(--error)",
                 }}
               />
             );
@@ -70,6 +82,7 @@ export function NodeDetailModal({
   close,
 }: Props) {
   const [details, setDetails] = useState<NodeDetails>();
+  const [loadingDetails, setLoadingDetails] = useState(() => isPhysicalNode(node));
   const [exit, setExit] = useState<OutboundResult>();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -79,6 +92,7 @@ export function NodeDetailModal({
   useEffect(() => {
     if (!physical || testing) return;
     let active = true;
+    setLoadingDetails(true);
     api
       .nodeDetails(node.name)
       .then((value) => {
@@ -86,6 +100,9 @@ export function NodeDetailModal({
       })
       .catch(() => {
         if (active) setDetails(undefined);
+      })
+      .finally(() => {
+        if (active) setLoadingDetails(false);
       });
     setNow(Date.now());
     const timer = window.setInterval(() => setNow(Date.now()), 30000);
@@ -102,7 +119,7 @@ export function NodeDetailModal({
     try {
       setExit(await api.probeOutbound(node.name, true));
     } catch (err) {
-      setError(String(err));
+      setError(String(err).replace(/^Error:\s*/i, ""));
     } finally {
       setBusy(false);
     }
@@ -135,8 +152,15 @@ export function NodeDetailModal({
         ],
         ["出口地区", region || (exit ? "未知" : "未检测")],
         ["运营商", exit?.isp || exit?.asn || (exit ? "未知" : "未检测")],
-        ["最近测速", relativeTime(samples.at(-1)?.at, now)],
-        ["累计流量（近 90 天）", details?.bytes == null ? "—" : formatBytes(details.bytes)],
+        ["最近测速", loadingDetails && !samples.length ? "读取中…" : relativeTime(samples.at(-1)?.at, now)],
+        [
+          "累计流量（近 90 天）",
+          loadingDetails && details?.bytes == null
+            ? "读取中…"
+            : details?.bytes == null
+              ? "—"
+              : formatBytes(details.bytes),
+        ],
       ]
     : [
         ["策略类型", node.nodeType],
@@ -156,8 +180,9 @@ export function NodeDetailModal({
         icon={physical ? <Server size={17} /> : <Layers3 size={17} />}
         onClose={close}
         footer={
-          <div className={styles.actions}>
+          <>
             <button
+              type="button"
               className="btn btn-secondary btn-sm"
               onClick={test}
               disabled={!running || testing || !isTestableNode(node.name, node.nodeType)}
@@ -165,13 +190,15 @@ export function NodeDetailModal({
               {testing ? "测速中" : "重新测速"}
             </button>
             <button
+              type="button"
               className="btn btn-secondary btn-sm"
               disabled={!physical || !running || busy}
               onClick={checkExit}
             >
-              {busy ? "检测中" : "检测出口"}
+              {busy ? "检测中" : "速测出口 IP"}
             </button>
             <button
+              type="button"
               className="btn btn-primary btn-sm"
               disabled={!running || !selectable}
               onClick={() => {
@@ -181,7 +208,7 @@ export function NodeDetailModal({
             >
               切换节点
             </button>
-          </div>
+          </>
         }
       >
         {physical && (
@@ -193,11 +220,11 @@ export function NodeDetailModal({
               {metrics.map(([key, value]) => (
                 <div key={key} className="probe-meta-cell">
                   <span className="probe-meta-k">{key}</span>
-                  <strong>{value}</strong>
+                  <strong className="mono">{value}</strong>
                 </div>
               ))}
             </div>
-            <DelayHistory samples={samples} />
+            <DelayHistory samples={samples} loading={loadingDetails} />
           </div>
         )}
         <dl className={styles.fields}>

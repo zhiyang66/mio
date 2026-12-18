@@ -17,6 +17,7 @@ import { useEffect, useState } from "react";
 import type { SystemAppProcess, TrafficStatsSnapshot } from "../types";
 import { api } from "../lib/api";
 import { formatBytes } from "../lib/format";
+import { splitNodePrefix } from "../lib/proxyNodes";
 import { RankIdentity } from "./AppIdentity";
 import { SlidingTabs } from "./SlidingTabs";
 
@@ -49,14 +50,25 @@ export function statsRange(period: string, today: string, start: string, end: st
   };
 }
 
+function formatNodeRankLabel(raw: string): string {
+  if (raw === "COMPATIBLE") return "兼容占位";
+  if (raw === "DIRECT") return "直连";
+  if (raw === "REJECT" || raw === "REJECT-DROP") return "拦截";
+  return splitNodePrefix(raw).label || raw;
+}
+
 export function TrafficStatsView({
   apps,
   devices,
   router,
+  windowVisible = true,
+  onToast,
 }: {
   apps: SystemAppProcess[];
   devices?: Record<string, string>;
   router: boolean;
+  windowVisible?: boolean;
+  onToast?: (msg: string, isErr?: boolean) => void;
 }) {
   const [period, setPeriod] = useState(periods[0]);
   const [today, setToday] = useState(() => ymd(new Date()));
@@ -64,23 +76,23 @@ export function TrafficStatsView({
   const [end, setEnd] = useState(today);
   const [selected, setSelected] = useState("");
   const [data, setData] = useState<TrafficStatsSnapshot>();
+  const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   const [confirm, setConfirm] = useState(false);
   const [version, setVersion] = useState(0);
   const { first, last, days, valid } = statsRange(period, today, start, end);
+
   useEffect(() => {
-    let active = true,
-      timer = 0;
+    let active = true;
+    let timer = 0;
     setSelected("");
-    setData(undefined);
     setConfirm(false);
     setError("");
-    if (!valid) return;
+    if (!valid || !windowVisible) return;
+
     async function update() {
-      if (document.hidden) {
-        timer = window.setTimeout(update, 30000);
-        return;
-      }
+      if (!active || document.hidden || !windowVisible) return;
+      setLoading(true);
       try {
         const stats = await api.getTrafficStats(days, last);
         if (active) {
@@ -88,36 +100,53 @@ export function TrafficStatsView({
           setData(stats);
         }
       } catch (err) {
-        if (active) setError(String(err));
+        if (active) setError(String(err).replace(/^Error:\s*/i, ""));
+      } finally {
+        if (active) setLoading(false);
       }
-      if (active)
-        timer = window.setTimeout(
-          () => {
-            setToday(ymd(new Date()));
-            void update();
-          },
-          router ? 30000 : 10000,
-        );
+      if (active) {
+        timer = window.setTimeout(() => {
+          const nextToday = ymd(new Date());
+          if (nextToday !== today) {
+            setToday(nextToday);
+            return;
+          }
+          void update();
+        }, router ? 30000 : 10000);
+      }
     }
+
+    const onVisChange = () => {
+      if (!document.hidden && windowVisible && active) {
+        window.clearTimeout(timer);
+        void update();
+      }
+    };
+    document.addEventListener("visibilitychange", onVisChange);
     void update();
     return () => {
       active = false;
       window.clearTimeout(timer);
+      document.removeEventListener("visibilitychange", onVisChange);
     };
-  }, [valid, days, last, today, version, router]);
+  }, [valid, days, last, today, version, router, windowVisible]);
+
   useEffect(() => {
     if (!confirm) return;
-    const timer = window.setTimeout(() => setConfirm(false), 4000);
+    const timer = window.setTimeout(() => setConfirm(false), 3000);
     return () => window.clearTimeout(timer);
   }, [confirm]);
+
   const total = data ? data.totalDownload + data.totalUpload : 0;
-  const direct = data?.directBytes ?? 0,
-    proxy = data?.proxyBytes ?? 0;
-  const classified = direct + proxy <= total && direct + proxy > 0;
+  const direct = data?.directBytes ?? 0;
+  const proxy = data?.proxyBytes ?? 0;
+  const classified = direct + proxy > 0;
+  const splitDenom = Math.max(1, total, direct + proxy);
+  const unknownBytes = Math.max(0, total - direct - proxy);
   const slices = [
-    { name: "代理", value: proxy, color: "var(--primary-container)" },
+    { name: "代理", value: proxy, color: "var(--primary)" },
     { name: "直连", value: direct, color: "var(--success)" },
-    { name: "未归类", value: total - direct - proxy, color: "var(--surface-highest)" },
+    { name: "未归类", value: unknownBytes, color: "var(--surface-highest)" },
   ];
   const single = days === 1;
   const byHour = new Map(data?.hourly?.map((h) => [h.date, h]));
@@ -127,6 +156,8 @@ export function TrafficStatsView({
   const picked = points.find((b) => b?.date === selected);
   const maximum = Math.max(0, ...points.map((b) => (b ? b.upload + b.download : 0)));
   const scale = Math.max(4, Math.ceil(maximum / 4) * 4);
+  const connText = (data?.totalConnections ?? 0).toLocaleString();
+  const connFontSize = connText.length >= 9 ? 13 : connText.length >= 7 ? 15 : 17;
   const ranks = [
     {
       title: router ? "设备排行" : "应用排行",
@@ -136,6 +167,7 @@ export function TrafficStatsView({
     { title: "域名排行", Icon: Globe, items: data?.topDomains ?? [] },
     { title: "节点排行", Icon: Network, items: data?.topNodes ?? [] },
   ];
+
   return (
     <>
       <section className="card card-pad">
@@ -162,17 +194,17 @@ export function TrafficStatsView({
               <>
                 <input
                   aria-label="开始日期"
-                  className="input"
+                  className="input mono"
                   type="date"
                   min={offset(today, -89)}
                   max={today}
                   value={start}
                   onChange={(e) => setStart(e.target.value)}
                 />
-                至
+                <span>至</span>
                 <input
                   aria-label="结束日期"
-                  className="input"
+                  className="input mono"
                   type="date"
                   min={start}
                   max={today}
@@ -183,13 +215,13 @@ export function TrafficStatsView({
             ) : (
               <>
                 <CalendarDays size={14} />
-                {first === last ? first : first + " 至 " + last}
+                <span className="mono">{first === last ? first : first + " 至 " + last}</span>
               </>
             )}
           </div>
           <button
             type="button"
-            className={confirm ? "btn btn-soft-danger btn-xs" : "btn btn-ghost btn-icon btn-xs"}
+            className={confirm ? "btn btn-danger btn-sm" : "btn btn-ghost btn-icon btn-sm"}
             title="清空全部历史统计"
             aria-label="清空全部历史统计"
             onClick={async () => {
@@ -200,23 +232,26 @@ export function TrafficStatsView({
               try {
                 await api.clearTrafficStats();
                 setVersion((v) => v + 1);
+                onToast?.("已清空历史流量统计");
               } catch (e) {
-                setError(String(e));
+                const msg = String(e).replace(/^Error:\s*/i, "");
+                setError(msg);
+                onToast?.(msg, true);
               }
               setConfirm(false);
             }}
           >
             <Trash2 size={14} />
-            {confirm && "确认清空全部历史"}
+            {confirm && <span>确认清空</span>}
           </button>
         </div>
         {(!valid || error) && (
-          <p role="alert" className="kpi-sub">
+          <div role="alert" className="form-error-banner" style={{ marginTop: 12 }}>
             {error || "请选择近 90 天内的有效日期"}
-          </p>
+          </div>
         )}
         {data && (
-          <div className={s.metrics}>
+          <div className={s.metrics} style={{ opacity: loading ? 0.72 : 1, transition: "opacity 160ms ease" }}>
             {[
               { name: "总流量", value: total, color: "var(--text)", Icon: ArrowLeftRight },
               { name: "下载", value: data.totalDownload, color: "var(--download)", Icon: ArrowDown },
@@ -227,9 +262,9 @@ export function TrafficStatsView({
                 <div key={name} className={s.metric}>
                   <div className={s.metricLabel}>
                     <Icon color={color} size={15} />
-                    {name}
+                    <span>{name}</span>
                   </div>
-                  <div className={s.value} style={{ color }}>
+                  <div className={`${s.value} mono`} style={{ color }}>
                     {number} <small>{unit}</small>
                   </div>
                 </div>
@@ -240,32 +275,32 @@ export function TrafficStatsView({
       </section>
       {data && (
         <>
-          <div className={s.charts}>
-            <section className="card card-pad">
+          <section className={s.charts} aria-label="流量趋势与分流占比">
+            <div className="card card-pad">
               <div className="section-head-row">
                 <h2 className={s.rankTitle}>
                   <ChartColumn size={16} />
-                  流量趋势
+                  <span>流量趋势</span>
                 </h2>
                 <div className={s.legend} aria-live="polite">
-                  {picked && picked.date}
+                  {picked && <span className="mono">{picked.date}</span>}
                   <span>
                     <i className={s.dot} style={{ background: "var(--download)" }} />
-                    下载 {picked && formatBytes(picked.download)}
+                    下载 <span className="mono">{picked ? formatBytes(picked.download) : ""}</span>
                   </span>
                   <span>
                     <i className={s.dot} style={{ background: "var(--upload)" }} />
-                    上传 {picked && formatBytes(picked.upload)}
+                    上传 <span className="mono">{picked ? formatBytes(picked.upload) : ""}</span>
                   </span>
                 </div>
               </div>
               {!maximum ? (
                 <div className={s.empty} style={{ minHeight: 171 }}>
                   <ChartColumn size={26} />
-                  {total && single ? "仅有当日汇总，暂无小时记录" : "这段时间暂无流量记录"}
+                  <span>{total && single ? "仅有当日汇总，暂无小时记录" : "这段时间暂无流量记录"}</span>
                 </div>
               ) : (
-                <div className={s.trend}>
+                <div className={`${s.trend} mono`}>
                   {[0, 1, 2, 3, 4].map((i) => (
                     <div key={i} className={s.line} style={{ bottom: i * 25 + "%" }}>
                       <span>{i ? formatBytes((scale * i) / 4) : "0"}</span>
@@ -308,11 +343,11 @@ export function TrafficStatsView({
                   </div>
                 </div>
               )}
-            </section>
-            <section className="card card-pad">
+            </div>
+            <div className="card card-pad">
               <h2 className={s.rankTitle}>
                 <ChartPie size={16} />
-                分流占比
+                <span>分流占比</span>
               </h2>
               <div className={s.breakdown}>
                 <svg viewBox="0 0 120 120" className={s.ring} aria-hidden="true">
@@ -337,16 +372,23 @@ export function TrafficStatsView({
                             stroke={color}
                             strokeWidth="13"
                             fill="none"
-                            strokeDasharray={(value * 100) / total + " 100"}
+                            strokeDasharray={(value * 100) / splitDenom + " 100"}
                             strokeDashoffset={
-                              (-slices.slice(0, i).reduce((a, b) => a + b.value, 0) * 100) / total
+                              (-slices.slice(0, i).reduce((a, b) => a + b.value, 0) * 100) /
+                              splitDenom
                             }
                           />
                         ),
                     )}
                   <g transform="rotate(90 60 60)" fill="var(--text)" textAnchor="middle">
-                    <text x="60" y="60" fontSize="18" fontWeight="600">
-                      {data.totalConnections.toLocaleString()}
+                    <text
+                      x="60"
+                      y="60"
+                      fontSize={connFontSize}
+                      fontWeight="600"
+                      style={{ fontFamily: "var(--font-mono)" }}
+                    >
+                      {connText}
                     </text>
                     <text x="60" y="77" fontSize="11" fill="var(--text-muted)">
                       连接数
@@ -361,26 +403,28 @@ export function TrafficStatsView({
                       title={classified ? formatBytes(value) : undefined}
                     >
                       <i className={s.dot} style={{ background: color }} />
-                      {name}
-                      <strong>{classified ? ((100 * value) / total).toFixed(1) + "%" : "—"}</strong>
+                      <span>{name}</span>
+                      <strong className="mono">
+                        {classified ? ((100 * value) / splitDenom).toFixed(1) + "%" : "—"}
+                      </strong>
                     </div>
                   ))}
                   {!classified && <span className={s.note}>暂无分流记录</span>}
                 </div>
               </div>
-            </section>
-          </div>
-          <div className={s.ranks}>
+            </div>
+          </section>
+          <section className={s.ranks} aria-label="流量排行">
             {ranks.map(({ title, Icon, items }, i) => (
-              <section key={title} className="card card-pad">
+              <div key={title} className="card card-pad">
                 <h2 className={s.rankTitle}>
                   <Icon size={16} />
-                  {title}
+                  <span>{title}</span>
                 </h2>
                 {!items.length ? (
                   <div className={s.empty}>
                     <Icon size={23} />
-                    暂无{title.slice(0, 2)}记录
+                    <span>暂无{title.slice(0, 2)}记录</span>
                   </div>
                 ) : (
                   <div className={s.list}>
@@ -395,10 +439,8 @@ export function TrafficStatsView({
                                 name={item.name}
                                 devices={devices}
                               />
-                            ) : i === 2 && item.name === "COMPATIBLE" ? (
-                              "兼容占位"
-                            ) : i === 2 && item.name === "DIRECT" ? (
-                              "直连"
+                            ) : i === 2 ? (
+                              formatNodeRankLabel(item.name)
                             ) : (
                               item.name
                             )}
@@ -412,9 +454,11 @@ export function TrafficStatsView({
                             className="stats-rank-fill"
                             style={{
                               width:
-                                (100 * (item.upload + item.download)) /
-                                  Math.max(1, items[0].upload + items[0].download) +
-                                "%",
+                                Math.max(
+                                  4,
+                                  (100 * (item.upload + item.download)) /
+                                    Math.max(1, items[0].upload + items[0].download)
+                                ) + "%",
                             }}
                           />
                         </div>
@@ -422,9 +466,9 @@ export function TrafficStatsView({
                     ))}
                   </div>
                 )}
-              </section>
+              </div>
             ))}
-          </div>
+          </section>
           <div className={s.note}>
             <Info size={14} />
             <span>仅统计内核可见流量，保留 90 天。短连接可能无法归类，域名只保留汇总。</span>

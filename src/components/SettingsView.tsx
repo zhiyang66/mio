@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import {
+  AlertCircle,
   BookOpen,
   Bot,
   Check,
@@ -933,21 +934,26 @@ export function SettingsView({
           </section>
 
           {tunWarning && (
-            <section className="card setting-section" aria-label="Windows 网络共享检查">
-              <div className="setting-row" role="status">
-                <div className="setting-info">
-                  <div className="setting-title">请检查 Windows 网络共享</div>
-                  <div className="setting-desc" style={{ overflowWrap: "anywhere" }}>{tunWarning}</div>
+            <div className="alert-warning-callout" role="status" style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12, flexWrap: "wrap" }}>
+              <div style={{ display: "flex", alignItems: "flex-start", gap: 10, minWidth: 0, flex: 1 }}>
+                <AlertCircle size={16} style={{ flexShrink: 0, marginTop: 2, color: "var(--warning-fg)" }} />
+                <div style={{ minWidth: 0 }}>
+                  <div style={{ fontWeight: 600, fontSize: 13, marginBottom: 2 }}>
+                    开启 TUN 前请检查 Windows 网络共享
+                  </div>
+                  <div style={{ fontSize: 12, lineHeight: 1.55, overflowWrap: "anywhere" }}>
+                    {tunWarning}
+                  </div>
                 </div>
-                <button
-                  type="button"
-                  className="btn btn-secondary btn-sm"
-                  onClick={() => void api.openHotspotSettings().catch((err) => onNotifyError(String(err)))}
-                >
-                  打开移动热点设置
-                </button>
               </div>
-            </section>
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm"
+                onClick={() => void api.openHotspotSettings().catch((err) => onNotifyError(String(err)))}
+              >
+                打开移动热点设置
+              </button>
+            </div>
           )}
           <div className="settings-group">
             <div className="settings-group-head">
@@ -1296,7 +1302,14 @@ export function SettingsView({
 
               <div className="setting-row">
                 <div className="setting-info">
-                  <label className="setting-title" htmlFor="url-test-interval">URL-Test 自动测速间隔</label>
+                  <div className="setting-title">
+                    <label htmlFor="url-test-interval">URL-Test 自动测速间隔</label>
+                    <HelpTip
+                      title="URL-Test 自动测速间隔"
+                      summary="控制自动测速策略组与节点池后台健康检查的周期（单位：秒）。间隔越长后台探测越省电省流量，间隔越短故障切换越灵敏。"
+                      recommend="默认 3600 秒（1 小时）；可按需在 30 ~ 86400 秒间调整"
+                    />
+                  </div>
                   <div className="setting-desc">
                     用于自动优选与节点池健康检查。默认 3600 秒，单独指定间隔的自建分组除外。
                   </div>
@@ -1317,8 +1330,11 @@ export function SettingsView({
                       if (!Number.isInteger(value) || value < 30 || value > 86400) {
                         setIntervalDraft(String(interval));
                         onNotifyError("测速间隔请输入 30 至 86400 之间的整数秒");
-                      } else if (value !== interval) {
-                        onUpdateSettings({ ...settings, urlTestInterval: value });
+                      } else {
+                        setIntervalDraft(String(value));
+                        if (value !== interval) {
+                          onUpdateSettings({ ...settings, urlTestInterval: value });
+                        }
                       }
                     }}
                   />

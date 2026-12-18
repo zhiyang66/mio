@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowRight,
   Check,
+  ChevronRight,
   Copy,
   Loader2,
   Network,
@@ -530,8 +531,13 @@ export function HomeView({
               </div>
             );
           })()}
-          {core.running && (mainGroup || settings.mode === "direct" || !subscriptions.length) &&
-            <OutboundInfo key={resolved.name + core.pid} node={settings.mode === "direct" || !mainGroup ? "DIRECT" : resolved.name} copy={onCopyText} />}
+          {core.running && (mainGroup || settings.mode === "direct" || !subscriptions.length) && (
+            <OutboundInfo
+              key={String(core.pid ?? 0)}
+              node={settings.mode === "direct" || !mainGroup ? "DIRECT" : resolved.name}
+              copy={onCopyText}
+            />
+          )}
         </article>
 
         <article
@@ -700,7 +706,24 @@ export function HomeView({
         >
           <div className="section-head-row">
             <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-              <h2 className="section-title"><button type="button" style={{ padding: 0, border: 0, background: "none", font: "inherit", color: "inherit", cursor: "pointer" }} onClick={onOpenStats} title="查看流量统计详情">历史流量统计 ›</button></h2>
+              <h2 className="section-title">
+                <button
+                  type="button"
+                  className="text-link"
+                  style={{
+                    display: "inline-flex",
+                    alignItems: "center",
+                    gap: 3,
+                    font: "inherit",
+                    color: "var(--text)",
+                  }}
+                  onClick={onOpenStats}
+                  title="查看完整流量统计详情"
+                >
+                  <span>历史流量统计</span>
+                  <ChevronRight size={14} style={{ display: "block", color: "var(--text-sub)" }} />
+                </button>
+              </h2>
               <span className="badge badge-neutral">
                 近 {statsDays} 天
               </span>
@@ -905,7 +928,13 @@ export function HomeView({
                     statsRankTab === "apps" && isOwrtStats ? deviceNameByIp?.[item.name] : undefined;
                   const label =
                     statsRankTab === "nodes"
-                      ? splitNodePrefix(item.name).label
+                      ? item.name === "DIRECT"
+                        ? "直连"
+                        : item.name === "COMPATIBLE"
+                          ? "兼容占位"
+                          : item.name === "REJECT" || item.name === "REJECT-DROP"
+                            ? "拦截"
+                            : splitNodePrefix(item.name).label
                       : deviceRemark
                         ? `${deviceRemark} (${item.name})`
                         : item.name;

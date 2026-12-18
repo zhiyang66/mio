@@ -24,24 +24,134 @@
 .caption {
   display: flex;
   justify-content: space-between;
+  align-items: center;
+  gap: 8px;
   border-top: 1px solid var(--divider);
   padding-top: 10px;
   color: var(--text-muted);
   font-size: 11px;
 }
 
+.captionActive {
+  color: var(--text);
+  font-weight: 500;
+}
+
+.captionError {
+  color: var(--error);
+  font-weight: 500;
+}
+
 .history {
   display: flex;
   align-items: flex-end;
-  gap: 4px;
+  gap: 6px;
   margin-top: 8px;
 }
 
-.history span {
-  flex: 1;
+.historyCompact {
+  gap: 3px;
+}
+
+.barSlot {
+  flex: 1 1 0;
+  max-width: 58px;
+  min-width: 0;
+  position: relative;
+  overflow: visible;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 1px;
+  margin: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  cursor: pointer;
+  outline: none;
+  transition: background 140ms ease;
+}
+
+.historyCompact .barSlot {
+  max-width: none;
+}
+
+.barSlot:hover,
+.barSlot:focus-visible,
+.barSlotActive {
+  background: var(--surface-tile-hover);
+}
+
+.barSlot:focus-visible {
+  box-shadow: inset 0 0 0 1px var(--primary);
+}
+
+.barValue {
+  font-size: 10px;
+  line-height: 1.2;
+  color: var(--text-sub);
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.barSlot:hover .barValue,
+.barSlot:focus-visible .barValue,
+.barSlotActive .barValue {
+  color: var(--text);
+  font-weight: 600;
+}
+
+.barValueError {
+  color: var(--error);
+}
+
+.barValueHidden {
+  visibility: hidden;
+}
+
+.barTrack {
+  width: 100%;
+  height: 40px;
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+}
+
+.barFill {
+  width: 100%;
   max-width: 24px;
-  border-radius: 3px;
-  opacity: 0.8;
+  border-radius: 4px 4px 2px 2px;
+  opacity: 0.72;
+  transition: height 220ms cubic-bezier(0.22, 1, 0.36, 1), opacity 140ms ease, transform 140ms ease;
+}
+
+.historyCompact .barFill {
+  max-width: 18px;
+}
+
+.barFillStrong,
+.barSlot:hover .barFill,
+.barSlot:focus-visible .barFill,
+.barSlotActive .barFill {
+  opacity: 1;
+}
+
+.barTime {
+  font-size: 9.5px;
+  line-height: 1.2;
+  color: var(--text-muted);
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.timeAxis {
+  display: flex;
+  justify-content: space-between;
+  margin-top: 4px;
+  font-size: 10px;
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
 }
 
 .fields {

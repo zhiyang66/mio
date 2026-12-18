@@ -155,7 +155,7 @@ export async function initRuntime(): Promise<RuntimeInfo> {
     currentRuntimeMode = "desktop";
     currentRuntimeInfo = {
       runtime: "desktop",
-      version: "1.2.4",
+      version: "1.2.5",
       arch: "desktop",
       authRequired: false,
       authenticated: true,
@@ -192,7 +192,7 @@ export async function initRuntime(): Promise<RuntimeInfo> {
   currentRuntimeMode = "preview";
   currentRuntimeInfo = {
     runtime: "preview",
-    version: "1.2.4",
+    version: "1.2.5",
     arch: "preview",
     authRequired: false,
     authenticated: true,
@@ -515,7 +515,7 @@ let previewState: AppStateSnapshot = {
   core: {
     running: true,
     version: "v1.19.34",
-    appVersion: "1.2.4",
+    appVersion: "1.2.5",
     binaryPath: "src-tauri/binaries/mihomo-x86_64-unknown-linux-gnu",
     configPath: "~/.config/kaze/runtime/config.yaml",
     dataDir: "~/.config/kaze",
@@ -1937,24 +1937,24 @@ export const api = {
     if (isTauri()) return invoke("check_app_update");
     if (isOpenWrt()) return owrtFetch<AppUpdateInfo>("/api/updates/app");
     return {
-      currentVersion: "1.2.4",
-      latestVersion: "1.2.4",
+      currentVersion: "1.2.5",
+      latestVersion: "1.2.5",
       hasUpdate: false,
-      releaseName: "Mio v1.2.4",
+      releaseName: "Mio v1.2.5",
       releaseNotes: [
-        "### Mio v1.2.4 全覆盖原生 MCP、订阅代理组逐节点轮询更新与热重载自愈加固",
-        "- **全覆盖原生 MCP Server（纯 `POST /mcp`）**：引入跨端 `McpHostBridge` 将全部手动操作接入标准 Streamable HTTP MCP（每端 65 个原生工具），新增原生 `save_proxy_group`、`set_subscription_update_proxy` 等工具；桌面端移除冗余旧版 REST `/api/*` 入口并同步刷新托盘与界面，全面强化敏感字段脱敏与安全边界。",
-        "- **新增/更新订阅支持指定代理组逐节点轮询或单节点通道**：导入订阅、订阅卡片与 YAML 编辑器均可配置「自动 / 仅直连 / 指定代理组（复用 `__MioProbe` 隔离通道按活跃与低延迟优先挨个轮询直到成功即停，不打断现有连接）/ 指定单个节点」。",
-        "- **热重载原子回滚、悬空覆写自愈与默认规则精简**：修复全局覆写引用已停用订阅或切单订阅时的热重载崩溃，全路径补齐配置与缓存 YAML 原子回滚；新安装移除内置 `cloudonward.net` 规则（老用户既有规则原样保留）。",
+        "### Mio v1.2.5 节点详情与延迟历史升级、跨平台应用图标、90 天流量统计与 TUN 断网自愈",
+        "- **节点详情与延迟历史可视化升级**：新增右键菜单与紧凑节点详情弹窗，打开自动触发延迟测速 + 出口 IP/地区/运营商检测并合并为单一「重新检测」按钮；延迟历史直接展示历次延迟数值、时间轴与悬停详情，配套延迟持久化缓存与首页出站质量探测。",
+        "- **跨平台真实应用图标与 90 天流量统计**：重写 Linux/Windows/macOS 应用图标提取与累计式缓存（修复桌面端进程与流量统计图标缺失）；流量统计扩展至 90 天（同步 MCP 工具），支持按小时趋势、自定义日期、代理/直连分流占比环形图与热门域名排行。",
+        "- **订阅安全回滚与 TUN 断网恢复加固**：完善订阅变更摘要、全路径原子回滚与 15 分钟失败退避；新增全局自动测速间隔、Windows TUN 热点预检警告及跨平台 TUN 断网自动回滚，并统一多主题交互视觉规范。",
       ].join("\n"),
       publishedAt: new Date().toISOString(),
       htmlUrl: "https://github.com/zhiyang66/mio/releases",
-      assetName: "Mio_1.2.4_amd64.deb",
+      assetName: "Mio_1.2.5_amd64.deb",
       assetSize: 26_800_000,
       downloadUrl:
-        "https://github.com/zhiyang66/mio/releases/download/v1.2.4/Mio_1.2.4_amd64.deb",
+        "https://github.com/zhiyang66/mio/releases/download/v1.2.5/Mio_1.2.5_amd64.deb",
       repoUrl: "https://github.com/zhiyang66/mio",
-      message: "当前已是最新版本 v1.2.4",
+      message: "当前已是最新版本 v1.2.5",
     };
   },
   async downloadAppUpdate(
@@ -2281,7 +2281,7 @@ export const api = {
         encrypted: Boolean(passphrase),
         exportedAt: new Date().toISOString().slice(0, 19).replace("T", " "),
         sourcePlatform: "preview-web",
-        sourceAppVersion: "1.2.4",
+        sourceAppVersion: "1.2.5",
         scopes,
         payload: {
           subscriptions: scopes.subscriptions ? previewState.config.subscriptions : undefined,
@@ -2324,7 +2324,7 @@ export const api = {
       needsPassphrase: Boolean(parsed.encrypted && !passphrase),
       exportedAt: parsed.exportedAt || "刚刚",
       sourcePlatform: parsed.sourcePlatform || "linux-x86_64",
-      sourceAppVersion: parsed.sourceAppVersion || "1.2.4",
+      sourceAppVersion: parsed.sourceAppVersion || "1.2.5",
       availableScopes: parsed.scopes || {
         subscriptions: true,
         manualRules: true,

@@ -35,7 +35,11 @@ fn key(cfg: &AppConfig, name: &str, provider: Option<&str>) -> String {
         hash.update(field.as_bytes());
         hash.update([0]);
     }
-    if let Some(node) = cfg.custom_nodes.iter().find(|n| n.name == name) {
+    if let Some(node) = cfg
+        .custom_nodes
+        .iter()
+        .find(|n| n.enabled && n.name.trim() == name.trim())
+    {
         hash.update(serde_json::to_vec(node).unwrap_or_default());
     }
     format!("{:x}", hash.finalize())
@@ -74,6 +78,14 @@ impl DelayCache {
         providers: &HashMap<String, String>,
     ) {
         let now = Utc::now().timestamp();
+        let clock_valid = now >= 1_700_000_000;
+        let is_fresh = |at: i64| {
+            if !clock_valid {
+                return true;
+            }
+            let age = now - at;
+            (-300..86400).contains(&age)
+        };
         let mut valid = HashMap::new();
         for node in &mut out.all_nodes {
             if node.delay.is_some() || !node.alive {
@@ -81,7 +93,7 @@ impl DelayCache {
             }
             let id = providers.get(&node.name).map(String::as_str);
             if let Some(s) = self.entries.get(&key(cfg, &node.name, id)) {
-                if (0..86400).contains(&now.saturating_sub(s.at)) {
+                if is_fresh(s.at) {
                     node.delay = s.ms;
                     node.alive = s.ms.is_some();
                     node.cached_at = Some(s.at);
@@ -109,8 +121,12 @@ impl DelayCache {
         }
         self.flushed = Instant::now();
         let now = Utc::now().timestamp();
+        // Avoid wiping cached delays on OpenWrt routers before NTP sync (RTC 1970).
+        if now < 1_700_000_000 {
+            return;
+        }
         self.entries
-            .retain(|_, s| (0..86400).contains(&now.saturating_sub(s.at)));
+            .retain(|_, s| (-300..86400).contains(&(now - s.at)));
         let limit = if router { 1024 } else { 8192 };
         if self.entries.len() > limit {
             let mut sorted: Vec<_> = self.entries.drain().collect();
@@ -119,10 +135,21 @@ impl DelayCache {
         }
         let tmp = self.path.with_extension("json.tmp");
         if let Ok(bytes) = serde_json::to_vec(&self.entries) {
-            if std::fs::write(&tmp, bytes)
-                .and_then(|_| std::fs::rename(tmp, &self.path))
-                .is_ok()
-            {
+            let wrote = std::fs::write(&tmp, bytes).and_then(|_| {
+                if let Err(err) = std::fs::rename(&tmp, &self.path) {
+                    #[cfg(windows)]
+                    {
+                        let _ = std::fs::remove_file(&self.path);
+                        if std::fs::rename(&tmp, &self.path).is_ok() {
+                            return Ok(());
+                        }
+                    }
+                    let _ = std::fs::remove_file(&tmp);
+                    return Err(err);
+                }
+                Ok(())
+            });
+            if wrote.is_ok() {
                 self.dirty = false;
             }
         }

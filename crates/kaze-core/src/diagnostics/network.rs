@@ -22,6 +22,26 @@ pub fn route() -> Option<String> {
     }
     #[cfg(target_os = "macos")]
     {
+        // Prefer `netstat -rn -f inet` so we find the physical default gateway even when
+        // Mihomo's auto-allocated `utunN` currently owns the highest-priority default route.
+        if let Ok(out) = std::process::Command::new("/usr/sbin/netstat")
+            .args(["-rn", "-f", "inet"])
+            .output()
+        {
+            if out.status.success() {
+                let text = String::from_utf8_lossy(&out.stdout);
+                for line in text.lines() {
+                    let cols: Vec<_> = line.split_whitespace().collect();
+                    if cols.len() >= 4 && cols[0] == "default" {
+                        let gw = cols[1];
+                        let iface = cols[3];
+                        if !iface.starts_with("utun") && !gw.starts_with("link#") {
+                            return Some(format!("gateway: {gw} · interface: {iface}"));
+                        }
+                    }
+                }
+            }
+        }
         let route = std::process::Command::new("/sbin/route")
             .args(["-n", "get", "default"])
             .output()
@@ -30,6 +50,14 @@ pub fn route() -> Option<String> {
             return None;
         }
         let output = String::from_utf8_lossy(&route.stdout);
+        let iface = output
+            .lines()
+            .map(str::trim)
+            .find_map(|l| l.strip_prefix("interface:").map(str::trim))
+            .unwrap_or("");
+        if iface.starts_with("utun") {
+            return None;
+        }
         let parts: Vec<_> = output
             .lines()
             .map(str::trim)
@@ -79,7 +107,7 @@ pub(crate) async fn lost_connectivity(before: Option<String>) -> bool {
         before,
         reachable,
         || async { tokio::task::spawn_blocking(route).await.ok().flatten() },
-        [800, 1600],
+        [1500, 2500],
     )
     .await
 }

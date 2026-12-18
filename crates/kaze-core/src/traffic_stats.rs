@@ -10,6 +10,7 @@ use std::time::{Duration, Instant};
 
 pub const MAX_RETENTION_DAYS: usize = 90;
 const MAX_DAILY_RANK_ENTRIES: usize = 64;
+const OPENWRT_DAILY_RANK_ENTRIES: usize = 24;
 const TOP_RESULT_LIMIT: usize = 8;
 const DESKTOP_FLUSH_INTERVAL: Duration = Duration::from_secs(60);
 const OPENWRT_FLUSH_INTERVAL: Duration = Duration::from_secs(600);
@@ -120,6 +121,7 @@ pub struct TrafficStatsStore {
     // Bytes charged from visible connections before the session counters became available.
     prepaid: (u64, u64),
     dirty: bool,
+    last_is_openwrt: bool,
     last_flush: Instant,
 }
 
@@ -151,6 +153,7 @@ impl TrafficStatsStore {
             last_session_totals: None,
             prepaid: (0, 0),
             dirty: false,
+            last_is_openwrt: false,
             last_flush: Instant::now(),
         }
     }
@@ -180,8 +183,9 @@ impl TrafficStatsStore {
         is_openwrt: bool,
     ) {
         let today = at.date();
+        self.last_is_openwrt = is_openwrt;
         let limit = if is_openwrt {
-            24
+            OPENWRT_DAILY_RANK_ENTRIES
         } else {
             MAX_DAILY_RANK_ENTRIES
         };
@@ -321,6 +325,7 @@ impl TrafficStatsStore {
     }
 
     pub fn flush_if_due(&mut self, is_openwrt: bool) {
+        self.last_is_openwrt = is_openwrt;
         if !self.dirty {
             return;
         }
@@ -345,10 +350,15 @@ impl TrafficStatsStore {
         if today.year() >= 2020 {
             prune_old_days(&mut self.data.daily, today);
         }
+        let limit = if self.last_is_openwrt {
+            OPENWRT_DAILY_RANK_ENTRIES
+        } else {
+            MAX_DAILY_RANK_ENTRIES
+        };
         for rec in self.data.daily.values_mut() {
-            trim_rank_map(&mut rec.apps, MAX_DAILY_RANK_ENTRIES);
-            trim_rank_map(&mut rec.nodes, MAX_DAILY_RANK_ENTRIES);
-            trim_rank_map(&mut rec.domains, MAX_DAILY_RANK_ENTRIES);
+            trim_rank_map(&mut rec.apps, limit);
+            trim_rank_map(&mut rec.nodes, limit);
+            trim_rank_map(&mut rec.domains, limit);
         }
         write_json_atomic(&self.path, &self.data)?;
         self.dirty = false;
@@ -377,32 +387,45 @@ impl TrafficStatsStore {
     }
 
     pub fn snapshot(&self, requested_days: usize, is_openwrt: bool) -> TrafficStatsSnapshot {
-        self.snapshot_at(requested_days, Local::now().date_naive(), is_openwrt)
+        let today = Local::now().date_naive();
+        self.snapshot_at_with_today(requested_days, today, today, is_openwrt)
     }
 
     pub fn range(&self, days: usize, end: Option<&str>, is_openwrt: bool) -> TrafficStatsSnapshot {
         let today = Local::now().date_naive();
         let oldest = today - ChronoDuration::days(MAX_RETENTION_DAYS as i64 - 1);
-        let end = end
+        let end_date = end
             .and_then(|s| NaiveDate::parse_from_str(s, "%Y-%m-%d").ok())
             .unwrap_or(today)
             .clamp(oldest, today);
-        self.snapshot_at(
-            days.min((end - oldest).num_days() as usize + 1),
-            end,
+        self.snapshot_at_with_today(
+            days.min((end_date - oldest).num_days() as usize + 1),
+            end_date,
+            today,
             is_openwrt,
         )
     }
 
+    #[cfg(test)]
     fn snapshot_at(
         &self,
         requested_days: usize,
         today: NaiveDate,
         is_openwrt: bool,
     ) -> TrafficStatsSnapshot {
+        self.snapshot_at_with_today(requested_days, today, today, is_openwrt)
+    }
+
+    fn snapshot_at_with_today(
+        &self,
+        requested_days: usize,
+        end_date: NaiveDate,
+        actual_today: NaiveDate,
+        is_openwrt: bool,
+    ) -> TrafficStatsSnapshot {
         let days = requested_days.clamp(1, MAX_RETENTION_DAYS);
-        let start_date = today - ChronoDuration::days((days - 1) as i64);
-        let today_key = today.format("%Y-%m-%d").to_string();
+        let start_date = end_date - ChronoDuration::days((days - 1) as i64);
+        let today_key = actual_today.format("%Y-%m-%d").to_string();
 
         let mut daily = Vec::with_capacity(days);
         let mut total_upload: u64 = 0;
@@ -609,7 +632,17 @@ fn write_json_atomic(path: &Path, data: &PersistedTrafficStats) -> anyhow::Resul
         f.write_all(serialized.as_bytes())?;
         let _ = f.sync_all();
     }
-    fs::rename(&tmp, path)?;
+    if let Err(err) = fs::rename(&tmp, path) {
+        #[cfg(windows)]
+        {
+            let _ = fs::remove_file(path);
+            if fs::rename(&tmp, path).is_ok() {
+                return Ok(());
+            }
+        }
+        let _ = fs::remove_file(&tmp);
+        return Err(err.into());
+    }
     Ok(())
 }
 

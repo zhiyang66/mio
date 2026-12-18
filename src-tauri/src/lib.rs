@@ -290,7 +290,10 @@ async fn windows_uac_handoff(
 async fn tun_preflight() -> Option<String> {
     #[cfg(windows)]
     {
-        kaze_core::diagnostics::tun_preflight()
+        tokio::task::spawn_blocking(kaze_core::diagnostics::tun_preflight)
+            .await
+            .ok()
+            .flatten()
     }
     #[cfg(not(windows))]
     {

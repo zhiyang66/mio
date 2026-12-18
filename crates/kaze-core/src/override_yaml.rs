@@ -836,17 +836,46 @@ pub(crate) async fn check_provider_nodes(nodes: &Value) -> Result<(), String> {
     let Some(bin) = MihomoManager::find_binary() else {
         return Ok(());
     };
+    // Filter out non-routable airport info nodes (e.g. "剩余流量..." with port: 0) before mihomo -t
+    let info_re = regex::Regex::new(
+        "(?i)traffic|expire|到期|剩余|剩余流量|已用流量|总流量|流量剩余|流量重置|流量[:：]|官网|重置|过期|套餐|更新订阅|订阅地址|电报群|交流群|通知群|官方群|群组|通知|维护|失联|网址|邀请",
+    )
+    .ok();
+    let filtered_nodes = match nodes {
+        Value::Sequence(seq) => {
+            let kept: Vec<Value> = seq
+                .iter()
+                .filter(|p| {
+                    let name = p
+                        .as_mapping()
+                        .and_then(|m| m.get(&Value::String("name".into())))
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("");
+                    !info_re.as_ref().map(|re| re.is_match(name)).unwrap_or(false)
+                })
+                .cloned()
+                .collect();
+            if kept.is_empty() {
+                nodes.clone()
+            } else {
+                Value::Sequence(kept)
+            }
+        }
+        _ => nodes.clone(),
+    };
+
     // Validate proxy definitions without fetching unrelated rules or providers.
     let dir = store::runtime_dir();
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let path = dir.join(format!(".nodes-check-{}.yaml", Uuid::new_v4().simple()));
     let _guard = TempFileGuard(path.clone());
     let mut root = Mapping::new();
-    root.insert(Value::String("proxies".into()), nodes.clone());
+    root.insert(Value::String("proxies".into()), filtered_nodes);
     let yaml = serde_yaml::to_string(&root).map_err(|e| e.to_string())?;
     std::fs::write(&path, yaml).map_err(|e| e.to_string())?;
-    run_mihomo_test(&bin, &dir, &path).await
-        .map_err(|_| "Mihomo 节点校验失败，请检查节点参数和协议".to_string())
+    run_mihomo_test(&bin, &dir, &path)
+        .await
+        .map_err(|detail| format!("Mihomo 节点校验失败：{}", detail))
 }
 
 async fn run_mihomo_test(bin: &Path, runtime_dir: &Path, config_path: &Path) -> Result<(), String> {

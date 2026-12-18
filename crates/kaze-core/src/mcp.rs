@@ -1035,15 +1035,19 @@ fn list_tools(is_openwrt: bool) -> Value {
         }),
         json!({
             "name": "get_traffic_stats",
-            "description": "获取近 1-30 天历史流量统计、每日趋势及 Top 应用/设备与 Top 落地节点排行",
+            "description": "获取近 1-90 天历史流量统计、每日/每小时趋势、分流占比及 Top 应用/设备、节点、域名排行",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "days": {
                         "type": "integer",
-                        "description": "统计天数（1-30，默认 7）",
+                        "description": "统计天数（1-90，默认 7）",
                         "minimum": 1,
-                        "maximum": 30
+                        "maximum": 90
+                    },
+                    "end": {
+                        "type": "string",
+                        "description": "可选：统计截止日期（YYYY-MM-DD，默认今天）"
                     }
                 },
                 "additionalProperties": false
@@ -1051,7 +1055,7 @@ fn list_tools(is_openwrt: bool) -> Value {
         }),
         json!({
             "name": "clear_traffic_stats",
-            "description": "清空本地持久化保存的 30 天历史流量统计数据",
+            "description": "清空本地持久化保存的 90 天历史流量统计数据",
             "inputSchema": empty_schema()
         }),
         json!({
@@ -2486,8 +2490,13 @@ async fn call_tool(
                 .get("days")
                 .and_then(|v| v.as_u64())
                 .unwrap_or(7)
-                .clamp(1, 30) as usize;
-            let snap = service.get_traffic_stats(days).await;
+                .clamp(1, 90) as usize;
+            let end = args
+                .get("end")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            let snap = service.core.traffic_range(days, end).await;
             tool_json_ok(&serde_json::to_value(snap).unwrap_or_else(|_| json!({})))
         }
         "clear_traffic_stats" => match service.clear_traffic_stats().await {

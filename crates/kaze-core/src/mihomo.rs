@@ -471,7 +471,13 @@ impl MihomoManager {
 
     async fn start_checked(&self, cfg: &AppConfig, entering: bool) -> Result<()> {
         use crate::diagnostics::network;
-        let before = network::baseline(entering && cfg.settings.enable_tun && !is_openwrt_runtime()).await;
+        // Skip direct connectivity rollback in `global` mode where a dead selected node is
+        // expected to block arbitrary sites and does not indicate a TUN driver failure.
+        let check_tun = entering
+            && cfg.settings.enable_tun
+            && !is_openwrt_runtime()
+            && !cfg.settings.mode.eq_ignore_ascii_case("global");
+        let before = network::baseline(check_tun).await;
         self.start_unlocked(cfg).await?;
         if network::lost_connectivity(before).await {
             self.stop_unlocked().await?;
@@ -493,7 +499,7 @@ impl MihomoManager {
 
         #[cfg(windows)]
         if cfg.settings.enable_tun {
-            if let Some(message) = crate::diagnostics::tun_preflight() {
+            if let Ok(Some(message)) = tokio::task::spawn_blocking(crate::diagnostics::tun_preflight).await {
                 self.push_log("warn", message).await;
             }
         }

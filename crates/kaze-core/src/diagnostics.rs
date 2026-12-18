@@ -7,7 +7,7 @@ use anyhow::{anyhow, bail, Context, Result};
 use chrono::Local;
 use reqwest::Client;
 use serde_json::Value;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::net::IpAddr;
 use std::time::{Duration, Instant};
 
@@ -1009,38 +1009,46 @@ async fn probe_disney(client: &Client) -> NodeProbeServiceResult {
 
 /// Home checks the current outbound. Node details explicitly target an isolated physical node.
 pub async fn probe_outbound(cfg: &AppConfig, manager: &MihomoManager, node: &str, specific: bool) -> Result<Value> {
-    static LAST: std::sync::Mutex<Option<Instant>> = std::sync::Mutex::new(None);
-    if node.trim().is_empty() || !manager.is_running().await.0 { bail!("内核或出站节点尚未就绪"); }
-    {
-        let mut last = LAST.lock().map_err(|_| anyhow!("探测状态不可用"))?;
-        if last.is_some_and(|at| at.elapsed() < Duration::from_secs(20)) {
-            bail!("出口检查间隔为 20 秒，请稍后再试");
-        }
-        *last = Some(Instant::now());
+    static LAST: std::sync::LazyLock<std::sync::Mutex<HashMap<String, Instant>>> =
+        std::sync::LazyLock::new(Default::default);
+    let target = node.trim();
+    if target.is_empty() || !manager.is_running().await.0 {
+        bail!("内核或出站节点尚未就绪");
     }
     let _guard = manager.acquire_probe_lock().await;
-    let direct = node == "DIRECT";
+    let direct = target == "DIRECT";
     let pool = manager.get_proxies(cfg).await?;
     let active = pool.groups.first().and_then(|g| g.resolved_now.as_deref().or(g.now.as_deref()));
-    let idle_direct = pool.groups.is_empty() && pool.all_nodes.is_empty() && !cfg.global_override.enabled
-        && cfg.subscriptions.is_empty() && !cfg.custom_nodes.iter().any(|n| n.enabled);
+    let idle_direct = pool.groups.is_empty() && pool.all_nodes.is_empty();
     if specific {
-        if direct || cfg.settings.mode == "direct" || !pool.all_nodes.iter().any(|n| n.name == node) {
+        if direct || cfg.settings.mode == "direct" || !pool.all_nodes.iter().any(|n| n.name == target) {
             bail!("请确认节点已加载且未启用直连模式");
         }
     } else if cfg.settings.mode == "direct" || idle_direct {
         if !direct { bail!("当前出站已切换为直连，请刷新后重试"); }
-    } else if active != Some(node) {
+    } else if active != Some(target) {
         bail!("当前策略组出站已变化，请刷新后重新检测");
     }
     let port = if direct && (cfg.settings.mode == "direct" || idle_direct) {
         cfg.settings.mixed_port
     } else {
-        manager.select_probe_node(cfg, node).await.context("无法确认指定出口，请检查节点是否已加载")?;
+        manager.select_probe_node(cfg, target).await.context("无法确认指定出口，请检查节点是否已加载")?;
         config_gen::probe_port(cfg)
     };
-    let client = Client::builder().https_only(true).proxy(reqwest::Proxy::all(format!("http://127.0.0.1:{port}"))?)
-        .timeout(Duration::from_secs(5)).build()?;
+    // Enforce per-node cooldown only AFTER validation succeeds so stale UI errors never lock out retries
+    // and checking Node A in NodeDetailModal does not block checking Node B.
+    {
+        let mut map = LAST.lock().map_err(|_| anyhow!("探测状态不可用"))?;
+        map.retain(|_, at| at.elapsed() < Duration::from_secs(60));
+        if map.get(target).is_some_and(|at| at.elapsed() < Duration::from_secs(15)) {
+            bail!("同一出口 15 秒内已检测过，请稍后再试");
+        }
+        map.insert(target.to_string(), Instant::now());
+    }
+    let client = Client::builder()
+        .proxy(reqwest::Proxy::all(format!("http://127.0.0.1:{port}"))?)
+        .timeout(Duration::from_secs(5))
+        .build()?;
     let quality = async {
         let mut samples = Vec::new();
         for _ in 0..3 {
@@ -1053,7 +1061,7 @@ pub async fn probe_outbound(cfg: &AppConfig, manager: &MihomoManager, node: &str
     };
     let ((ip,country,code,region,city,asn,isp,_,_),samples) = tokio::join!(probe_exit_ip(&client),quality);
     let exit = ip.filter(|s| s.parse::<IpAddr>().is_ok()).context("未取得有效出口 IP")?;
-    Ok(serde_json::json!({"node":node,"direct":direct,"ip":exit,"country":country.or(code),"region":region,
+    Ok(serde_json::json!({"node":target,"direct":direct,"ip":exit,"country":country.or(code),"region":region,
         "city":city,"asn":asn,"isp":isp,"samples":samples,"checkedAt":Local::now().format("%H:%M:%S").to_string()}))
 }
 

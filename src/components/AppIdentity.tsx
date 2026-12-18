@@ -3,34 +3,74 @@ import { AppWindow, MonitorSmartphone } from "lucide-react";
 import { api } from "../lib/api";
 import type { SystemAppProcess } from "../types";
 
-const icons = new Map<string, Promise<string | null>>();
-function requestIcon(app: SystemAppProcess) {
-  const id = app.key + "\n" + app.exePath;
-  let result = icons.get(id);
+const pendingIcons = new Map<string, Promise<string | null>>();
+const resolvedIcons = new Map<string, string | null>();
+
+function cacheKeyOf(lookupKey: string, exePath?: string) {
+  return `${lookupKey}\n${exePath || ""}`;
+}
+
+function requestIcon(lookupKey: string, exePath?: string) {
+  const id = cacheKeyOf(lookupKey, exePath);
+  if (resolvedIcons.has(id)) {
+    return Promise.resolve(resolvedIcons.get(id) ?? null);
+  }
+  let result = pendingIcons.get(id);
   if (!result) {
-    if (icons.size >= 128) icons.delete(icons.keys().next().value!);
-    result = api.getAppIcon(app.key).catch(() => null);
-    icons.set(id, result);
-    const current = result;
-    void result.then((icon) => {
-      if (!icon)
-        window.setTimeout(() => {
-          if (icons.get(id) === current) icons.delete(id);
-        }, 60000);
-    });
+    if (pendingIcons.size >= 160) {
+      pendingIcons.delete(pendingIcons.keys().next().value!);
+    }
+    result = api
+      .getAppIcon(lookupKey)
+      .catch(() => null)
+      .then((icon) => {
+        if (resolvedIcons.size >= 160) {
+          resolvedIcons.delete(resolvedIcons.keys().next().value!);
+        }
+        resolvedIcons.set(id, icon);
+        if (!icon) {
+          window.setTimeout(() => {
+            if (resolvedIcons.get(id) === null) resolvedIcons.delete(id);
+            if (pendingIcons.get(id) === result) pendingIcons.delete(id);
+          }, 60000);
+        }
+        return icon;
+      });
+    pendingIcons.set(id, result);
   }
   return result;
 }
 
-export function AppIcon({ app, size = 14 }: { app?: SystemAppProcess; size?: number }) {
+export function AppIcon({
+  app,
+  fallbackKey,
+  size = 15,
+}: {
+  app?: SystemAppProcess;
+  fallbackKey?: string;
+  size?: number;
+}) {
+  const lookupKey = app?.key || fallbackKey?.trim() || "";
+  const exePath = app?.exePath || "";
+  const id = lookupKey ? cacheKeyOf(lookupKey, exePath) : "";
   const anchor = useRef<HTMLSpanElement>(null);
-  const [src, setSrc] = useState<string | null>(null);
+  const [src, setSrc] = useState<string | null>(() =>
+    id && resolvedIcons.has(id) ? (resolvedIcons.get(id) ?? null) : null
+  );
+
   useEffect(() => {
-    setSrc(null);
-    if (!app || !anchor.current) return;
+    if (!lookupKey) {
+      setSrc(null);
+      return;
+    }
+    if (resolvedIcons.has(id)) {
+      setSrc(resolvedIcons.get(id) ?? null);
+      return;
+    }
+    if (!anchor.current) return;
     let active = true;
     const load = () => {
-      void requestIcon(app).then((icon) => {
+      void requestIcon(lookupKey, exePath).then((icon) => {
         if (active) setSrc(icon);
       });
     };
@@ -51,16 +91,47 @@ export function AppIcon({ app, size = 14 }: { app?: SystemAppProcess; size?: num
       active = false;
       observer.disconnect();
     };
-  }, [app?.key, app?.exePath]);
+  }, [id, lookupKey, exePath]);
+
   return (
-    <span ref={anchor} style={{ display: "inline-flex", verticalAlign: "middle" }}>
+    <span
+      ref={anchor}
+      style={{
+        display: "inline-flex",
+        alignItems: "center",
+        justifyContent: "center",
+        width: size,
+        height: size,
+        flexShrink: 0,
+      }}
+    >
       {src ? (
-        <img alt="" width={size} height={size} src={src} onError={() => setSrc(null)} />
+        <img
+          alt=""
+          width={size}
+          height={size}
+          src={src}
+          style={{
+            display: "block",
+            width: size,
+            height: size,
+            objectFit: "contain",
+            borderRadius: Math.max(3, Math.round(size * 0.2)),
+          }}
+          onError={() => {
+            if (id) resolvedIcons.set(id, null);
+            setSrc(null);
+          }}
+        />
       ) : (
-        <AppWindow size={Math.min(14, size)} />
+        <AppWindow size={Math.min(14, size)} style={{ display: "block", flexShrink: 0 }} />
       )}
     </span>
   );
+}
+
+function normalizeProcName(raw: string): string {
+  return raw.trim().toLowerCase().replace(/\.exe$/i, "");
 }
 
 export function RankIdentity({
@@ -74,19 +145,46 @@ export function RankIdentity({
   devices?: Record<string, string>;
   router: boolean;
 }) {
-  if (router)
+  if (router) {
+    const label = devices?.[name] ? `${devices[name]} (${name})` : name;
     return (
-      <>
-        <MonitorSmartphone size={14} /> {devices?.[name] ? devices[name] + " (" + name + ")" : name}
-      </>
+      <span
+        style={{
+          display: "inline-flex",
+          alignItems: "center",
+          gap: 6,
+          minWidth: 0,
+          maxWidth: "100%",
+        }}
+      >
+        <MonitorSmartphone size={14} style={{ display: "block", flexShrink: 0 }} />
+        <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+          {label}
+        </span>
+      </span>
     );
-  const proc = name.toLowerCase();
+  }
+  const proc = normalizeProcName(name);
   const app = apps.find((a) =>
-    [a.key, a.ruleProcessName, a.name, ...a.childNames].some((k) => k.toLowerCase() === proc),
+    [a.key, a.ruleProcessName, a.name, ...a.childNames].some(
+      (k) => normalizeProcName(k) === proc
+    )
   );
+  const label = app?.name || name;
   return (
-    <>
-      <AppIcon app={app} /> {app?.name || name}
-    </>
+    <span
+      style={{
+        display: "inline-flex",
+        alignItems: "center",
+        gap: 6,
+        minWidth: 0,
+        maxWidth: "100%",
+      }}
+    >
+      <AppIcon app={app} fallbackKey={name} size={15} />
+      <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+        {label}
+      </span>
+    </span>
   );
 }

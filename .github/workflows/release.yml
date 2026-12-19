@@ -56,6 +56,13 @@ jobs:
             const { owner, repo } = context.repo;
             // Check both published and draft releases to remain idempotent on workflow re-runs
             const releases = await github.rest.repos.listReleases({ owner, repo, per_page: 30 });
+            // Clean up orphaned untagged draft releases left behind when a tag was deleted/recalled
+            for (const r of releases.data) {
+              if (r.draft && r.name === `Mio ${tag}` && String(r.tag_name || "").startsWith("untagged-")) {
+                await github.rest.repos.deleteRelease({ owner, repo, release_id: r.id });
+                console.log(`Deleted orphaned draft release ${r.id} (${r.tag_name})`);
+              }
+            }
             const existing = releases.data.find((r) => r.tag_name === tag);
             if (existing) {
               core.setOutput("release_id", String(existing.id));

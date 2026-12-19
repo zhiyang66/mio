@@ -14,7 +14,7 @@
 - **跨平台端口占用检测与安全防护**：
   - 内核启动与热重载后自动校验 `mixed-port` 实际监听状态，发生冲突时自动识别占用进程 PID/名称（Windows 支持 IPv4/IPv6 与全语言环境原生 `kernel32` UTF-16 进程名查询，Linux/OpenWrt 解析 `/proc/net/tcp{,6}`，macOS 通过 `lsof` 识别），在顶部弹出告警横幅支持直达「代理与入口」更换端口或防抖重启，且冲突阻塞时跳过写入操作系统代理避免流量黑洞。
 - **桌面端单实例锁与 Windows UAC 平稳交接**：
-  - 接入 `tauri-plugin-single-instance`，重复启动自动唤起并聚焦已有窗口；所有磁盘读写与初始化收口至 `.setup()` 避免双实例并发写竞争（同时将 `config.json` 升级为 UUID 临时文件原子替换），并豁免 `KAZE_DATA_DIR` 隔离调试目录。
+  - 接入 `tauri-plugin-single-instance`，重复启动自动唤起并聚焦已有窗口；所有磁盘读写与状态初始化在单实例检查通过后、`app.run()` 启动窗口前完成，避免双实例并发写竞争与首帧竞态（同时将 `config.json` 升级为 UUID 临时文件原子替换），并豁免 `KAZE_DATA_DIR` 隔离调试目录，且在在线更新自动重启及安装器退出前主动释放单实例锁。
   - 完善 Windows TUN UAC 提权交接（`--uac-wait-pid` 等待 + 提权确认后立即释放单实例锁），确保非管理员一键提权稳定过渡。
 - **Windows 环境体检**：
   - 启动及「设置 → 虚拟网卡」自动检测缺失的系统 `hosts` 文件、运行中的移动热点/共享服务（`SharedAccess`）以及残余物理网卡 IPv4 Forwarding（智能过滤 `kaze-tun`、WSL、Hyper-V、Docker、Tailscale 等虚拟网卡），提供幂等安全的 `-InterfaceIndex` / `Test-Path` 修复命令一键复制。

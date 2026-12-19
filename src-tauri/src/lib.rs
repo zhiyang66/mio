@@ -1015,6 +1015,9 @@ async fn install_app_update(
         desktop_updater::InstallPlan::Relaunch { program, args } => {
             state.local_api.stop().await;
             let _ = state.service.core.stop().await;
+            // Release single-instance lock BEFORE spawning the new binary so Linux (D-Bus)
+            // and macOS (Unix socket) relaunches do not collide with the exiting process.
+            tauri_plugin_single_instance::destroy(&app);
             let mut cmd = Command::new(&program);
             cmd.args(&args)
                 .stdin(std::process::Stdio::null())
@@ -1037,6 +1040,7 @@ async fn install_app_update(
             }
             state.local_api.stop().await;
             let _ = state.service.core.stop().await;
+            tauri_plugin_single_instance::destroy(&app);
             state.skip_exit_cleanup.store(true, Ordering::SeqCst);
             let app_exit = app.clone();
             tauri::async_runtime::spawn(async move {

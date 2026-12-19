@@ -3020,7 +3020,7 @@ mod tests {
         });
         let svc = AppService::new(Arc::new(Mutex::new(cfg)), Arc::new(MihomoManager::new()));
         let rt = McpRuntimeInfo {
-            app_version: "1.2.5".to_string(),
+            app_version: "1.2.6".to_string(),
             mcp_endpoint_url: if is_openwrt {
                 "http://192.168.1.1:9098/mcp".to_string()
             } else {

@@ -157,7 +157,7 @@ export async function initRuntime(): Promise<RuntimeInfo> {
     currentRuntimeMode = "desktop";
     currentRuntimeInfo = {
       runtime: "desktop",
-      version: "1.2.5",
+      version: "1.2.6",
       arch: "desktop",
       authRequired: false,
       authenticated: true,
@@ -194,7 +194,7 @@ export async function initRuntime(): Promise<RuntimeInfo> {
   currentRuntimeMode = "preview";
   currentRuntimeInfo = {
     runtime: "preview",
-    version: "1.2.5",
+    version: "1.2.6",
     arch: "preview",
     authRequired: false,
     authenticated: true,
@@ -530,7 +530,7 @@ let previewState: AppStateSnapshot = {
   core: {
     running: true,
     version: "v1.19.34",
-    appVersion: "1.2.5",
+    appVersion: "1.2.6",
     binaryPath: "src-tauri/binaries/mihomo-x86_64-unknown-linux-gnu",
     configPath: "~/.config/kaze/runtime/config.yaml",
     dataDir: "~/.config/kaze",
@@ -1989,24 +1989,24 @@ export const api = {
     if (isTauri()) return invoke("check_app_update");
     if (isOpenWrt()) return owrtFetch<AppUpdateInfo>("/api/updates/app");
     return {
-      currentVersion: "1.2.5",
-      latestVersion: "1.2.5",
+      currentVersion: "1.2.6",
+      latestVersion: "1.2.6",
       hasUpdate: false,
-      releaseName: "Mio v1.2.5",
+      releaseName: "Mio v1.2.6",
       releaseNotes: [
-        "### Mio v1.2.5 节点详情与延迟历史升级、跨平台应用图标、90 天流量统计与 TUN 断网自愈",
-        "- **节点详情与延迟历史可视化升级**：新增右键菜单与紧凑节点详情弹窗，打开自动触发延迟测速 + 出口 IP/地区/运营商检测并合并为单一「重新检测」按钮；延迟历史直接展示历次延迟数值、时间轴与悬停详情，配套延迟持久化缓存与首页出站质量探测。",
-        "- **跨平台真实应用图标与 90 天流量统计**：重写 Linux/Windows/macOS 应用图标提取与累计式缓存（修复桌面端进程与流量统计图标缺失）；流量统计扩展至 90 天（同步 MCP 工具），支持按小时趋势、自定义日期、代理/直连分流占比环形图与热门域名排行。",
-        "- **订阅安全回滚与 TUN 断网恢复加固**：完善订阅变更摘要、全路径原子回滚与 15 分钟失败退避；新增全局自动测速间隔、Windows TUN 热点预检警告及跨平台 TUN 断网自动回滚，并统一多主题交互视觉规范。",
+        "### Mio v1.2.6 Final 兜底策略组、端口冲突与单实例保护、隐私泄露检测、自定义节点过滤与前端懒加载分包",
+        "- **独立 `Final 兜底` 分组与高倍率节点自动避让**：新增受保护的 `Final 兜底`（`MATCH 兜底`）策略组解耦主代理与兜底规则，补充 NVIDIA / AMD / Intel 国内驱动镜像直连规则；支持自动测速/容灾池自动避让高倍率节点，并开放自定义排除与强制保留关键词及「已自动过滤节点」一键救回。",
+        "- **端口冲突检测、桌面单实例保护与 Windows 环境体检**：启动/热重载自动校验混合端口监听状态并跨平台识别占用进程（冲突阻塞时跳过写入坏系统代理）；接入桌面单实例锁并完善 Windows UAC 提权平稳交接与 `KAZE_DATA_DIR` 隔离兼容；新增 Windows 缺失 `hosts` 与残余物理网卡 IPv4 Forwarding 体检与幂等修复命令。",
+        "- **DNS / IPv6 / WebRTC 隐私泄露检测与前端懒加载提速**：规则页与桌面 MCP 新增一键隐私泄露检测（TUN 模式下经 `__MioProbe` 隔离通道精准比对直连与代理出口，连接页大流量告警支持一键改直连）；全站按路由/弹窗拆分为独立懒加载分包并补齐 `ChunkErrorBoundary` 错边界，主包体积减半。",
       ].join("\n"),
       publishedAt: new Date().toISOString(),
       htmlUrl: "https://github.com/zhiyang66/mio/releases",
-      assetName: "Mio_1.2.5_amd64.deb",
+      assetName: "Mio_1.2.6_amd64.deb",
       assetSize: 26_800_000,
       downloadUrl:
-        "https://github.com/zhiyang66/mio/releases/download/v1.2.5/Mio_1.2.5_amd64.deb",
+        "https://github.com/zhiyang66/mio/releases/download/v1.2.6/Mio_1.2.6_amd64.deb",
       repoUrl: "https://github.com/zhiyang66/mio",
-      message: "当前已是最新版本 v1.2.5",
+      message: "当前已是最新版本 v1.2.6",
     };
   },
   async downloadAppUpdate(
@@ -2359,7 +2359,7 @@ export const api = {
         encrypted: Boolean(passphrase),
         exportedAt: new Date().toISOString().slice(0, 19).replace("T", " "),
         sourcePlatform: "preview-web",
-        sourceAppVersion: "1.2.5",
+        sourceAppVersion: "1.2.6",
         scopes,
         payload: {
           subscriptions: scopes.subscriptions ? previewState.config.subscriptions : undefined,
@@ -2402,7 +2402,7 @@ export const api = {
       needsPassphrase: Boolean(parsed.encrypted && !passphrase),
       exportedAt: parsed.exportedAt || "刚刚",
       sourcePlatform: parsed.sourcePlatform || "linux-x86_64",
-      sourceAppVersion: parsed.sourceAppVersion || "1.2.5",
+      sourceAppVersion: parsed.sourceAppVersion || "1.2.6",
       availableScopes: parsed.scopes || {
         subscriptions: true,
         manualRules: true,

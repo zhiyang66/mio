@@ -471,6 +471,15 @@ impl MihomoManager {
         }
     }
 
+    pub async fn has_blocking_port_conflict(&self) -> bool {
+        self.port_conflict
+            .lock()
+            .await
+            .as_ref()
+            .map(|c| c.actual_port == 0)
+            .unwrap_or(false)
+    }
+
     pub async fn start(&self, cfg: &AppConfig) -> Result<()> {
         let _guard = self.lifecycle_lock.lock().await;
         if self.is_running().await.0 { return Ok(()); }
@@ -501,6 +510,7 @@ impl MihomoManager {
         if running {
             return Ok(());
         }
+        *self.port_conflict.lock().await = None;
 
         let bin = Self::find_binary()
             .ok_or_else(|| anyhow!("未找到 mihomo 内核二进制文件，请运行 scripts/download-mihomo.sh"))?;
@@ -1141,8 +1151,7 @@ impl MihomoManager {
                 }
             };
 
-        let collect_cached_nodes = || -> Vec<ProxyNodeItem> {
-            let exclude_re = regex::Regex::new(config_gen::EXCLUDE_INFO_REGEX).ok();
+        let collect_cached_nodes = || -> (Vec<ProxyNodeItem>, Vec<FilteredNodeItem>) {
             let enabled_subs: Vec<_> = if cfg.settings.use_client_rules {
                 cfg.subscriptions.iter().filter(|s| s.enabled).collect()
             } else {
@@ -1151,7 +1160,9 @@ impl MihomoManager {
                     .collect()
             };
             let mut out = Vec::new();
+            let mut filtered = Vec::new();
             let mut seen = std::collections::HashSet::new();
+            let mut seen_filtered = std::collections::HashSet::new();
             for sub in &enabled_subs {
                 let raw = store::read_provider_content(&sub.id);
                 if raw.trim().is_empty() {
@@ -1184,14 +1195,21 @@ impl MihomoManager {
                     else {
                         continue;
                     };
-                    if exclude_re
-                        .as_ref()
-                        .map(|re| re.is_match(raw_name))
-                        .unwrap_or(false)
-                    {
-                        continue;
-                    }
                     let full_name = format!("{}{}", prefix, raw_name);
+                    if cfg.settings.use_client_rules {
+                        if let Some(reason) = config_gen::classify_node_filter(raw_name, &cfg.settings)
+                            .or_else(|| config_gen::classify_node_filter(&full_name, &cfg.settings))
+                        {
+                            if seen_filtered.insert(full_name.clone()) {
+                                filtered.push(FilteredNodeItem {
+                                    name: full_name,
+                                    provider: sub.name.clone(),
+                                    reason,
+                                });
+                            }
+                            continue;
+                        }
+                    }
                     if !seen.insert(full_name.clone()) {
                         continue;
                     }
@@ -1212,17 +1230,17 @@ impl MihomoManager {
                     });
                 }
             }
-            out
+            (out, filtered)
         };
 
         if !running || !has_active_sub {
             let mut provider_counts = HashMap::new();
             let mut subscription_infos = HashMap::new();
             fill_cached_sub_metadata(&mut provider_counts, &mut subscription_infos);
-            let cached_nodes = if has_active_sub {
+            let (cached_nodes, cached_filtered) = if has_active_sub {
                 collect_cached_nodes()
             } else {
-                Vec::new()
+                (Vec::new(), Vec::new())
             };
             return Ok(ProxiesOverview {
                 groups: Vec::new(),
@@ -1230,7 +1248,7 @@ impl MihomoManager {
                 providers: provider_counts,
                 subscription_infos,
                 all_nodes: cached_nodes,
-                filtered_nodes: Vec::new(),
+                filtered_nodes: cached_filtered,
             });
         }
 
@@ -1549,6 +1567,11 @@ impl MihomoManager {
         let mut seen_filtered_nodes: std::collections::HashSet<String> =
             std::collections::HashSet::new();
 
+        let apply_client_node_filter = cfg.settings.use_client_rules
+            || single
+                .map(|s| provider_ordered_nodes.contains_key(&s.id))
+                .unwrap_or(false);
+
         let mut push_physical_node = |nname: &str, provider_label: &str| {
             let nobj = proxies_map.get(nname);
             let node_type = nobj
@@ -1572,15 +1595,17 @@ impl MihomoManager {
             ) {
                 return;
             }
-            if let Some(reason) = config_gen::classify_node_filter(nname, &cfg.settings) {
-                if seen_filtered_nodes.insert(nname.to_string()) {
-                    filtered_nodes.push(FilteredNodeItem {
-                        name: nname.to_string(),
-                        provider: provider_label.to_string(),
-                        reason,
-                    });
+            if apply_client_node_filter {
+                if let Some(reason) = config_gen::classify_node_filter(nname, &cfg.settings) {
+                    if seen_filtered_nodes.insert(nname.to_string()) {
+                        filtered_nodes.push(FilteredNodeItem {
+                            name: nname.to_string(),
+                            provider: provider_label.to_string(),
+                            reason,
+                        });
+                    }
+                    return;
                 }
-                return;
             }
             if !seen_all_nodes.insert(nname.to_string()) {
                 return;
@@ -2995,7 +3020,12 @@ pub(crate) fn parse_netstat_listener_pid(
         if !cols[1].ends_with(&suffix) {
             continue;
         }
-        if !cols[3].eq_ignore_ascii_case("LISTENING") {
+        // Locale-independent check: on every Windows locale, TCP LISTENING rows have remote
+        // endpoint `0.0.0.0:0` or `[::]:0`, avoiding localized state string mismatches.
+        let is_listening = cols[3].eq_ignore_ascii_case("LISTENING")
+            || cols[2] == "0.0.0.0:0"
+            || cols[2] == "[::]:0";
+        if !is_listening {
             continue;
         }
         if let Ok(pid) = cols[4].parse::<u32>() {
@@ -3008,35 +3038,141 @@ pub(crate) fn parse_netstat_listener_pid(
 }
 
 #[cfg(windows)]
+fn query_windows_process_name(pid: u32) -> Option<String> {
+    const PROCESS_QUERY_LIMITED_INFORMATION: u32 = 0x1000;
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn OpenProcess(dw_desired_access: u32, b_inherit_handle: i32, dw_process_id: u32) -> isize;
+        fn QueryFullProcessImageNameW(
+            h_process: isize,
+            dw_flags: u32,
+            lp_exe_name: *mut u16,
+            lpdw_size: *mut u32,
+        ) -> i32;
+        fn CloseHandle(h_object: isize) -> i32;
+    }
+    unsafe {
+        let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if h == 0 || h == -1 {
+            return None;
+        }
+        let mut buf = [0u16; 1024];
+        let mut len = buf.len() as u32;
+        let ok = QueryFullProcessImageNameW(h, 0, buf.as_mut_ptr(), &mut len);
+        let _ = CloseHandle(h);
+        if ok == 0 || len == 0 {
+            return None;
+        }
+        let full = String::from_utf16_lossy(&buf[..len as usize]);
+        std::path::Path::new(&full)
+            .file_name()
+            .and_then(|s| s.to_str())
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+    }
+}
+
+#[cfg(windows)]
 fn detect_tcp_port_owner(port: u16, exclude_pid: Option<u32>) -> Option<(u32, Option<String>)> {
     use std::os::windows::process::CommandExt;
     const CREATE_NO_WINDOW: u32 = 0x08000000;
-    let out = std::process::Command::new("netstat")
-        .args(["-ano", "-p", "tcp"])
-        .creation_flags(CREATE_NO_WINDOW)
+    for proto in ["tcp", "tcpv6"] {
+        let Ok(out) = std::process::Command::new("netstat")
+            .args(["-ano", "-p", proto])
+            .creation_flags(CREATE_NO_WINDOW)
+            .output()
+        else {
+            continue;
+        };
+        let text = String::from_utf8_lossy(&out.stdout);
+        if let Some(pid) = parse_netstat_listener_pid(&text, port, exclude_pid) {
+            let name = query_windows_process_name(pid);
+            return Some((pid, name));
+        }
+    }
+    None
+}
+
+#[cfg(target_os = "linux")]
+fn detect_tcp_port_owner(port: u16, exclude_pid: Option<u32>) -> Option<(u32, Option<String>)> {
+    let mut inodes = std::collections::HashSet::new();
+    for path in ["/proc/net/tcp", "/proc/net/tcp6"] {
+        let Ok(content) = std::fs::read_to_string(path) else {
+            continue;
+        };
+        for line in content.lines().skip(1) {
+            let cols: Vec<&str> = line.split_whitespace().collect();
+            if cols.len() < 10 || cols[3] != "0A" {
+                continue;
+            }
+            let Some((_, port_hex)) = cols[1].rsplit_once(':') else {
+                continue;
+            };
+            if u16::from_str_radix(port_hex, 16).ok() == Some(port) && cols[9] != "0" {
+                inodes.insert(format!("socket:[{}]", cols[9]));
+            }
+        }
+    }
+    if inodes.is_empty() {
+        return None;
+    }
+    let Ok(proc_dir) = std::fs::read_dir("/proc") else {
+        return None;
+    };
+    for entry in proc_dir.flatten() {
+        let Ok(pid) = entry.file_name().to_string_lossy().parse::<u32>() else {
+            continue;
+        };
+        if pid == 0 || Some(pid) == exclude_pid {
+            continue;
+        }
+        let Ok(fds) = std::fs::read_dir(entry.path().join("fd")) else {
+            continue;
+        };
+        for fd in fds.flatten() {
+            if let Ok(target) = std::fs::read_link(fd.path()) {
+                if inodes.contains(target.to_string_lossy().as_ref()) {
+                    let name = std::fs::read_to_string(entry.path().join("comm"))
+                        .ok()
+                        .map(|s| s.trim().to_string())
+                        .filter(|s| !s.is_empty());
+                    return Some((pid, name));
+                }
+            }
+        }
+    }
+    None
+}
+
+#[cfg(target_os = "macos")]
+fn detect_tcp_port_owner(port: u16, exclude_pid: Option<u32>) -> Option<(u32, Option<String>)> {
+    let out = std::process::Command::new("lsof")
+        .args(["-nP", &format!("-iTCP:{}", port), "-sTCP:LISTEN", "-F", "pc"])
         .output()
         .ok()?;
     let text = String::from_utf8_lossy(&out.stdout);
-    let pid = parse_netstat_listener_pid(&text, port, exclude_pid)?;
-    let name = std::process::Command::new("tasklist")
-        .args(["/FI", &format!("PID eq {}", pid), "/FO", "CSV", "/NH"])
-        .creation_flags(CREATE_NO_WINDOW)
-        .output()
-        .ok()
-        .and_then(|o| {
-            let line = String::from_utf8_lossy(&o.stdout);
-            let first = line.lines().next()?.trim();
-            if !first.starts_with('"') {
-                return None;
+    let mut cur_pid: Option<u32> = None;
+    let mut cur_name: Option<String> = None;
+    for line in text.lines() {
+        if let Some(rest) = line.strip_prefix('p') {
+            if let Some(pid) = cur_pid.filter(|&p| p > 0 && Some(p) != exclude_pid) {
+                return Some((pid, cur_name));
             }
-            let end = first[1..].find('"')?;
-            let proc_name = first[1..1 + end].trim();
-            (!proc_name.is_empty()).then(|| proc_name.to_string())
-        });
-    Some((pid, name))
+            cur_pid = rest.trim().parse::<u32>().ok();
+            cur_name = None;
+        } else if let Some(rest) = line.strip_prefix('c') {
+            let trimmed = rest.trim();
+            if !trimmed.is_empty() {
+                cur_name = Some(trimmed.to_string());
+            }
+        }
+    }
+    cur_pid
+        .filter(|&p| p > 0 && Some(p) != exclude_pid)
+        .map(|pid| (pid, cur_name))
 }
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
 fn detect_tcp_port_owner(_port: u16, _exclude_pid: Option<u32>) -> Option<(u32, Option<String>)> {
     None
 }

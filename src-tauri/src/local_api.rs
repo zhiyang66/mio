@@ -602,7 +602,8 @@ async fn post_mcp(
                     || n.starts_with("parse_")
                     || n.starts_with("validate_")
                     || n.starts_with("export_")
-                    || n.starts_with("pull_"))
+                    || n.starts_with("pull_")
+                    || n == "run_leak_test")
             })
             .unwrap_or(false);
 

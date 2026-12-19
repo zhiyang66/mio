@@ -30,7 +30,7 @@ pub(super) fn shared_access_running() -> Option<bool> {
     }
 }
 
-pub(super) fn forwarding_interfaces() -> Option<Vec<String>> {
+pub(super) fn forwarding_interfaces_with_index() -> Option<Vec<(u32, String)>> {
     // SAFETY: IP Helper allocates a variable-length table with NumEntries rows.
     // Copy all names before freeing the table. No pointers escape this block.
     unsafe {
@@ -42,22 +42,33 @@ pub(super) fn forwarding_interfaces() -> Option<Vec<String>> {
             addr_of!((*table).Table).cast::<MIB_IPINTERFACE_ROW>(),
             (*table).NumEntries as usize,
         );
-        let names = rows
+        let items = rows
             .iter()
             .filter(|row| row.ForwardingEnabled)
             .map(|row| {
                 let mut buf = [0u16; 257]; // IF_MAX_STRING_SIZE + NUL
-                if ConvertInterfaceLuidToAlias(&row.InterfaceLuid, buf.as_mut_ptr(), buf.len()) != 0
+                let name = if ConvertInterfaceLuidToAlias(
+                    &row.InterfaceLuid,
+                    buf.as_mut_ptr(),
+                    buf.len(),
+                ) != 0
                 {
-                    return format!("网卡 #{}", row.InterfaceIndex);
-                }
-                let len = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
-                String::from_utf16_lossy(&buf[..len])
+                    format!("网卡 #{}", row.InterfaceIndex)
+                } else {
+                    let len = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+                    String::from_utf16_lossy(&buf[..len])
+                };
+                (row.InterfaceIndex, name)
             })
             .collect();
         FreeMibTable(table.cast());
-        Some(names)
+        Some(items)
     }
+}
+
+pub(super) fn forwarding_interfaces() -> Option<Vec<String>> {
+    forwarding_interfaces_with_index()
+        .map(|items| items.into_iter().map(|(_, name)| name).collect())
 }
 
 pub(super) fn route() -> Option<String> {

@@ -703,15 +703,6 @@ fn list_tools(is_openwrt: bool) -> Value {
                 "additionalProperties": false
             }
         }),
-        json!({
-            "name": "run_leak_test",
-            "description": "一键检测 DNS、IPv6 与 WebRTC (UDP STUN) 泄露风险，并对比代理出口与直连出口 IP",
-            "inputSchema": {
-                "type": "object",
-                "properties": {},
-                "additionalProperties": false
-            }
-        }),
         // ---------- 3. Subscriptions & Custom / Chained Nodes ----------
         json!({
             "name": "import_url_subscription",
@@ -1390,6 +1381,11 @@ fn list_tools(is_openwrt: bool) -> Value {
                 "inputSchema": empty_schema()
             }),
             json!({
+                "name": "run_leak_test",
+                "description": "（桌面端）一键检测 DNS、IPv6 与 WebRTC (UDP STUN) 泄露风险，并对比代理出口与直连出口 IP",
+                "inputSchema": empty_schema()
+            }),
+            json!({
                 "name": "query_ruleset_entries",
                 "description": "（桌面端）分页搜索/查阅指定内置 .mrs 规则集中的域名或 IP 条目",
                 "inputSchema": {
@@ -1736,10 +1732,15 @@ async fn call_tool(
                 Err(e) => tool_err(e.to_string()),
             }
         }
-        "run_leak_test" => match service.run_leak_test().await {
-            Ok(r) => tool_json_ok(&serde_json::to_value(r).unwrap_or_else(|_| json!({}))),
-            Err(e) => tool_err(e.to_string()),
-        },
+        "run_leak_test" => {
+            if runtime.is_openwrt {
+                return Ok(tool_err("run_leak_test 仅在桌面端支持"));
+            }
+            match service.run_leak_test().await {
+                Ok(r) => tool_json_ok(&serde_json::to_value(r).unwrap_or_else(|_| json!({}))),
+                Err(e) => tool_err(e.to_string()),
+            }
+        }
 
         // ---------- 3. Subscriptions & Custom / Chained Nodes ----------
         "import_url_subscription" => {
@@ -2776,12 +2777,18 @@ async fn call_tool(
                 next.avoid_high_rate_in_auto = v;
                 changed.push("avoidHighRateInAuto");
             }
-            if args.get("extraExcludeKeywords").is_some() {
-                next.extra_exclude_keywords = parse_string_vec(args.get("extraExcludeKeywords"));
+            if let Some(raw) = args.get("extraExcludeKeywords") {
+                if !raw.is_array() {
+                    return Ok(tool_err("extraExcludeKeywords 必须为字符串数组"));
+                }
+                next.extra_exclude_keywords = parse_string_vec(Some(raw));
                 changed.push("extraExcludeKeywords");
             }
-            if args.get("keepNodeKeywords").is_some() {
-                next.keep_node_keywords = parse_string_vec(args.get("keepNodeKeywords"));
+            if let Some(raw) = args.get("keepNodeKeywords") {
+                if !raw.is_array() {
+                    return Ok(tool_err("keepNodeKeywords 必须为字符串数组"));
+                }
+                next.keep_node_keywords = parse_string_vec(Some(raw));
                 changed.push("keepNodeKeywords");
             }
             if let Some(v) = args.get("testUrl").and_then(|v| v.as_str()) {

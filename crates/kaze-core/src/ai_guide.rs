@@ -181,7 +181,7 @@ pub fn render_full_ai_guide(cfg: &AppConfig, ctx: &AiGuideRuntimeContext) -> Str
         r#"| 局域网设备分流（OpenWrt） | `get_lan_devices`、`save_device_policy`、`delete_device_policy` |
 | 路由器诊断日志（OpenWrt） | `get_router_logs`（系统日志、内存、fw4 透明代理状态与冲突检测） |"#
     } else {
-        r#"| 系统代理与进程（桌面端） | `toggle_system_proxy`、`get_system_processes` |
+        r#"| 系统代理与进程（桌面端） | `toggle_system_proxy`、`get_system_processes`、`run_leak_test`（DNS / IPv6 / WebRTC 隐私泄露检测） |
 | 内置规则集检索（桌面端） | `query_ruleset_entries`（分页查 `.mrs`）、`search_all_rulesets`（跨 25 份规则集反查域名） |"#
     };
 

@@ -642,9 +642,11 @@ polkit.addRule(function(action, subject) {{\n\
     {
         let _ = mihomo_bin;
         let exe = std::env::current_exe()?;
+        let pid = std::process::id();
         let ps = format!(
-            "try {{ Start-Process -FilePath '{}' -Verb RunAs -ErrorAction Stop }} catch {{ exit 1 }}",
-            exe.display().to_string().replace('\'', "''")
+            "try {{ Start-Process -FilePath '{}' -ArgumentList '--uac-wait-pid', '{}' -Verb RunAs -ErrorAction Stop }} catch {{ exit 1 }}",
+            exe.display().to_string().replace('\'', "''"),
+            pid
         );
         let output = win_silent_cmd("powershell")
             .args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", &ps])

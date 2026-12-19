@@ -147,11 +147,25 @@ async fn start_core(state: State<'_, AppState>) -> Result<AppStateSnapshot, Stri
     let mut cfg = state.service.config_clone().await;
     start_with_fallback(&state, &mut cfg).await?;
     if cfg.settings.system_proxy {
-        let _ = sysproxy::apply_system_proxy(
-            true,
-            cfg.settings.mixed_port,
-            &cfg.settings.bypass_domains,
-        );
+        if state.service.core.has_blocking_port_conflict().await {
+            state
+                .service
+                .core
+                .push_log(
+                    "warn",
+                    format!(
+                        "端口 {} 未成功监听，已跳过写入操作系统代理以免流量转发至冲突进程",
+                        cfg.settings.mixed_port
+                    ),
+                )
+                .await;
+        } else {
+            let _ = sysproxy::apply_system_proxy(
+                true,
+                cfg.settings.mixed_port,
+                &cfg.settings.bypass_domains,
+            );
+        }
     }
     Ok(snapshot(&state).await)
 }
@@ -283,6 +297,8 @@ async fn windows_uac_handoff(
         return Err(err.to_string());
     }
 
+    // Release the single-instance mutex immediately so the newly elevated instance can acquire it.
+    tauri_plugin_single_instance::destroy(app);
     app.exit(0);
     Ok(())
 }
@@ -443,11 +459,25 @@ async fn update_settings(
         || outcome.old.bypass_domains != outcome.new_cfg.settings.bypass_domains;
 
     if outcome.new_cfg.settings.system_proxy && proxy_changed {
-        let _ = sysproxy::apply_system_proxy(
-            true,
-            outcome.new_cfg.settings.mixed_port,
-            &outcome.new_cfg.settings.bypass_domains,
-        );
+        if state.service.core.has_blocking_port_conflict().await {
+            state
+                .service
+                .core
+                .push_log(
+                    "warn",
+                    format!(
+                        "端口 {} 未成功监听，已跳过写入操作系统代理",
+                        outcome.new_cfg.settings.mixed_port
+                    ),
+                )
+                .await;
+        } else {
+            let _ = sysproxy::apply_system_proxy(
+                true,
+                outcome.new_cfg.settings.mixed_port,
+                &outcome.new_cfg.settings.bypass_domains,
+            );
+        }
     } else if outcome.old.system_proxy && !outcome.new_cfg.settings.system_proxy {
         let _ = sysproxy::apply_system_proxy(false, outcome.old.mixed_port, &[]);
     }
@@ -1385,36 +1415,76 @@ fn show_main_window(app: &tauri::AppHandle) {
     }
 }
 
-pub fn run() {
-    #[cfg(target_os = "linux")]
-    ensure_linux_desktop_icon();
-
-    let mut initial_cfg = store::load_config().unwrap_or_default();
-    let reconciled_autostart = autostart::reconcile_on_startup(initial_cfg.settings.launch_at_login);
-    if initial_cfg.settings.launch_at_login != reconciled_autostart {
-        initial_cfg.settings.launch_at_login = reconciled_autostart;
-        let _ = store::save_config(&initial_cfg);
+#[cfg(target_os = "windows")]
+fn wait_for_uac_handoff_parent() {
+    let mut args = std::env::args();
+    let mut wait_pid: Option<u32> = None;
+    while let Some(arg) = args.next() {
+        if arg == "--uac-wait-pid" {
+            wait_pid = args.next().and_then(|s| s.parse::<u32>().ok());
+            break;
+        }
     }
-    let config_arc = Arc::new(Mutex::new(initial_cfg.clone()));
-    let core_arc = Arc::new(MihomoManager::new());
-    let service = AppService::new(config_arc.clone(), core_arc.clone());
-    let local_api = LocalApiManager::new();
-    let tray_arc = Arc::new(Mutex::new(None));
-    let skip_exit_arc = Arc::new(AtomicBool::new(false));
-
-    let app_state = AppState {
-        service,
-        local_api: local_api.clone(),
-        tray: tray_arc.clone(),
-        skip_exit_cleanup: skip_exit_arc.clone(),
+    let Some(pid) = wait_pid.filter(|&p| p > 0 && p != std::process::id()) else {
+        return;
     };
+    const SYNCHRONIZE: u32 = 0x0010_0000;
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn OpenProcess(dw_desired_access: u32, b_inherit_handle: i32, dw_process_id: u32) -> isize;
+        fn WaitForSingleObject(h_handle: isize, dw_milliseconds: u32) -> u32;
+        fn CloseHandle(h_object: isize) -> i32;
+    }
+    // SAFETY: query-only process wait handle, immediately closed after waiting for parent exit.
+    unsafe {
+        let handle = OpenProcess(SYNCHRONIZE, 0, pid);
+        if handle != 0 && handle != -1 {
+            let _ = WaitForSingleObject(handle, 5000);
+            let _ = CloseHandle(handle);
+        }
+    }
+}
 
-    let app = tauri::Builder::default()
-        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+pub fn run() {
+    #[cfg(target_os = "windows")]
+    wait_for_uac_handoff_parent();
+
+    let mut builder = tauri::Builder::default();
+    let custom_data_dir = std::env::var("KAZE_DATA_DIR")
+        .map(|s| !s.trim().is_empty())
+        .unwrap_or(false);
+    if !custom_data_dir {
+        builder = builder.plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
             show_main_window(app);
-        }))
-        .manage(app_state)
+        }));
+    }
+
+    let app = builder
         .setup(move |app| {
+            #[cfg(target_os = "linux")]
+            ensure_linux_desktop_icon();
+
+            let mut initial_cfg = store::load_config().unwrap_or_default();
+            let reconciled_autostart =
+                autostart::reconcile_on_startup(initial_cfg.settings.launch_at_login);
+            if initial_cfg.settings.launch_at_login != reconciled_autostart {
+                initial_cfg.settings.launch_at_login = reconciled_autostart;
+                let _ = store::save_config(&initial_cfg);
+            }
+            let config_arc = Arc::new(Mutex::new(initial_cfg.clone()));
+            let core_arc = Arc::new(MihomoManager::new());
+            let service = AppService::new(config_arc.clone(), core_arc.clone());
+            let local_api = LocalApiManager::new();
+            let tray_arc = Arc::new(Mutex::new(None));
+            let skip_exit_arc = Arc::new(AtomicBool::new(false));
+
+            app.manage(AppState {
+                service,
+                local_api: local_api.clone(),
+                tray: tray_arc.clone(),
+                skip_exit_cleanup: skip_exit_arc.clone(),
+            });
+
             if let Some(main_win) = app.get_webview_window("main") {
                 if let Ok(win_icon) =
                     tauri::image::Image::from_bytes(include_bytes!("../icons/128x128@2x.png"))
@@ -1676,11 +1746,23 @@ pub fn run() {
                         .push_log("error", format!("启动内核失败: {}", e))
                         .await;
                 } else if boot_cfg.settings.system_proxy {
-                    let _ = sysproxy::apply_system_proxy(
-                        true,
-                        boot_cfg.settings.mixed_port,
-                        &boot_cfg.settings.bypass_domains,
-                    );
+                    if core_boot.has_blocking_port_conflict().await {
+                        core_boot
+                            .push_log(
+                                "warn",
+                                format!(
+                                    "端口 {} 未成功监听，已跳过写入操作系统代理以免流量转发至冲突进程",
+                                    boot_cfg.settings.mixed_port
+                                ),
+                            )
+                            .await;
+                    } else {
+                        let _ = sysproxy::apply_system_proxy(
+                            true,
+                            boot_cfg.settings.mixed_port,
+                            &boot_cfg.settings.bypass_domains,
+                        );
+                    }
                 }
                 #[cfg(windows)]
                 {

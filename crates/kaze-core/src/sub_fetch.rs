@@ -393,7 +393,6 @@ pub fn count_yaml_proxies(yaml_content: &str) -> usize {
     let Some(Value::Sequence(proxies)) = map.get(&Value::String("proxies".into())) else {
         return 0;
     };
-    let info_re = Regex::new(crate::config_gen::EXCLUDE_INFO_REGEX).ok();
     proxies
         .iter()
         .filter(|p| {
@@ -405,7 +404,7 @@ pub fn count_yaml_proxies(yaml_content: &str) -> usize {
             if name.is_empty() {
                 return false;
             }
-            !info_re.as_ref().map(|re| re.is_match(name)).unwrap_or(false)
+            !crate::config_gen::is_info_node_name(name)
         })
         .count()
 }
@@ -472,8 +471,7 @@ pub fn resolve_subscription_proxy_candidates(
         .collect();
 
     if let Some(root_group) = group_map.get(trimmed) {
-        let info_re = Regex::new(crate::config_gen::EXCLUDE_INFO_REGEX).ok();
-        let is_info_node = |n: &str| info_re.as_ref().map(|re| re.is_match(n)).unwrap_or(false);
+        let is_info_node = |n: &str| crate::config_gen::is_info_node_name(n);
 
         let mut seen_nodes: HashSet<String> = HashSet::new();
         let mut collected: Vec<ProxyNodeItem> = Vec::new();

@@ -174,18 +174,12 @@ pub fn migrate_config_in_place(cfg: &mut AppConfig) -> bool {
 
     // Schema v4 migration:
     // 1. Add dedicated "Final 兜底" group so MATCH is decoupled from GFW and immune to drag-reordering.
-    // 2. Remove `no_resolve` from trailing `builtin-cn-ip` (geoip-cn) so CN-IP domains resolve and go DIRECT.
+    // 2. Keep `no_resolve: true` on `builtin-cn-ip` (geoip-cn) so unlisted foreign domains do not trigger
+    //    local CN DoH resolution in Fake-IP mode (preventing DNS leaks & GFW poisoning).
     // 3. Add common GPU/driver update CDN direct rules so Akamai/CDN geo-routing picks domestic mirrors.
     if cfg.config_schema_version < 4 {
         let has_builtin_rules = cfg.rules.iter().any(|r| r.id.starts_with("builtin-"));
         if has_builtin_rules {
-            if let Some(cn_ip) = cfg.rules.iter_mut().find(|r| r.id == "builtin-cn-ip") {
-                if cn_ip.rule_type == "RULE-SET" && cn_ip.payload == "geoip-cn" {
-                    cn_ip.no_resolve = false;
-                    cn_ip.comment = "中国大陆 IP 段默认直连（允许域名解析以兜底大陆 CDN）".to_string();
-                }
-            }
-
             let defaults = default_rules();
             let driver_rule_ids = [
                 "builtin-nvidia-download-com",
@@ -247,6 +241,20 @@ pub fn migrate_config_in_place(cfg: &mut AppConfig) -> bool {
         migrated = true;
     }
 
+    // Repair configs that ran pre-release schema v4 when `builtin-cn-ip` had `no_resolve` cleared
+    // automatically, restoring Fake-IP DNS leak safety without touching user-customized rules.
+    if let Some(cn_ip) = cfg.rules.iter_mut().find(|r| r.id == "builtin-cn-ip") {
+        if cn_ip.rule_type == "RULE-SET"
+            && cn_ip.payload == "geoip-cn"
+            && !cn_ip.no_resolve
+            && cn_ip.comment == "中国大陆 IP 段默认直连（允许域名解析以兜底大陆 CDN）"
+        {
+            cn_ip.no_resolve = true;
+            cn_ip.comment = "中国大陆 IP 段默认直连（跳过 DNS，避免 Fake-IP 泄露）".to_string();
+            migrated = true;
+        }
+    }
+
     migrated
 }
 
@@ -269,10 +277,20 @@ pub fn load_config() -> Result<AppConfig> {
 pub fn save_config(cfg: &AppConfig) -> Result<()> {
     ensure_dirs()?;
     let path = config_json_path();
-    let tmp = path.with_extension("json.tmp");
+    let tmp = app_data_dir().join(format!("config.{}.tmp", uuid::Uuid::new_v4().simple()));
     let data = serde_json::to_string_pretty(cfg).context("failed to serialize config")?;
     fs::write(&tmp, data).context("failed to write temp config")?;
-    fs::rename(&tmp, &path).context("failed to replace config.json")?;
+    if let Err(err) = fs::rename(&tmp, &path) {
+        #[cfg(windows)]
+        {
+            let _ = fs::remove_file(&path);
+            if fs::rename(&tmp, &path).is_ok() {
+                return Ok(());
+            }
+        }
+        let _ = fs::remove_file(&tmp);
+        return Err(err).context("failed to replace config.json");
+    }
     Ok(())
 }
 
@@ -480,7 +498,10 @@ mod tests {
         assert_eq!(cfg.proxy_groups[final_idx].name, "Final 兜底");
 
         let cn_ip = cfg.rules.iter().find(|r| r.id == "builtin-cn-ip").unwrap();
-        assert!(!cn_ip.no_resolve, "geoip-cn must resolve domains to catch CN CDNs");
+        assert!(
+            cn_ip.no_resolve,
+            "geoip-cn must keep no-resolve so unlisted overseas domains do not leak DNS in Fake-IP mode"
+        );
 
         let idx_nv = cfg
             .rules
@@ -503,8 +524,8 @@ mod tests {
             .iter_mut()
             .find(|r| r.id == "builtin-cn-ip")
             .unwrap()
-            .no_resolve = true;
+            .no_resolve = false;
         assert!(!migrate_config_in_place(&mut cfg));
-        assert!(cfg.rules.iter().find(|r| r.id == "builtin-cn-ip").unwrap().no_resolve);
+        assert!(!cfg.rules.iter().find(|r| r.id == "builtin-cn-ip").unwrap().no_resolve);
     }
 }

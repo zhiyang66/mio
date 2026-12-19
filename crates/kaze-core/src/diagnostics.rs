@@ -45,6 +45,23 @@ fn tun_warning(shared: Option<bool>, forwarding: Option<&[String]>) -> Option<St
 }
 
 #[cfg(any(windows, test))]
+fn is_ignorable_forwarding_adapter(name: &str) -> bool {
+    let lower = name.trim().to_ascii_lowercase();
+    lower == "kaze-tun"
+        || lower.starts_with("vethernet")
+        || lower.contains("wsl")
+        || lower.contains("hyper-v")
+        || lower.contains("default switch")
+        || lower.contains("docker")
+        || lower.contains("tailscale")
+        || lower.contains("wireguard")
+        || lower.contains("zerotier")
+        || lower.contains("vmware")
+        || lower.contains("virtualbox")
+        || lower.contains("loopback")
+}
+
+#[cfg(any(windows, test))]
 pub(crate) fn check_hosts_file_exists(path: &std::path::Path) -> Option<EnvironmentCheckItem> {
     if path.is_file() {
         return None;
@@ -58,16 +75,16 @@ pub(crate) fn check_hosts_file_exists(path: &std::path::Path) -> Option<Environm
             path.display()
         ),
         fix_command: Some(
-            "New-Item -ItemType File -Path \"$env:SystemRoot\\System32\\drivers\\etc\\hosts\" -Force"
+            "if (!(Test-Path \"$env:SystemRoot\\System32\\drivers\\etc\\hosts\")) { New-Item -ItemType File -Path \"$env:SystemRoot\\System32\\drivers\\etc\\hosts\" | Out-Null }"
                 .to_string(),
         ),
     })
 }
 
 #[cfg(any(windows, test))]
-pub(crate) fn build_env_checks(
+pub(crate) fn build_env_checks_with_indices(
     shared: Option<bool>,
-    forwarding: Option<&[String]>,
+    forwarding: Option<&[(Option<u32>, String)]>,
     hosts_path: &std::path::Path,
 ) -> Vec<EnvironmentCheckItem> {
     let mut items = Vec::new();
@@ -80,30 +97,48 @@ pub(crate) fn build_env_checks(
             fix_command: None,
         });
     }
-    if let Some(names) = forwarding {
-        let non_tun: Vec<&str> = names
+    if let Some(entries) = forwarding {
+        let non_virtual: Vec<&(Option<u32>, String)> = entries
             .iter()
-            .map(|s| s.as_str())
-            .filter(|n| !n.eq_ignore_ascii_case("kaze-tun"))
+            .filter(|(_, name)| !is_ignorable_forwarding_adapter(name))
             .collect();
-        if !non_tun.is_empty() {
-            let escaped_list = non_tun
+        if !non_virtual.is_empty() {
+            let names: Vec<&str> = non_virtual.iter().map(|(_, n)| n.as_str()).collect();
+            let indices: Vec<String> = non_virtual
                 .iter()
-                .map(|n| format!("'{}'", n.replace('\'', "''")))
-                .collect::<Vec<_>>()
-                .join(", ");
+                .filter_map(|(idx, _)| idx.map(|i| i.to_string()))
+                .collect();
+            let fix_command = if indices.len() == non_virtual.len() && !indices.is_empty() {
+                Some(format!(
+                    "Set-NetIPInterface -InterfaceIndex {} -AddressFamily IPv4 -Forwarding Disabled",
+                    indices.join(", ")
+                ))
+            } else {
+                let sanitized_list = non_virtual
+                    .iter()
+                    .map(|(_, n)| {
+                        let safe: String = n
+                            .chars()
+                            .filter(|c| !matches!(c, '\r' | '\n' | '\0' | '‘' | '’' | '‚' | '‛'))
+                            .collect();
+                        format!("'{}'", safe.replace('\'', "''"))
+                    })
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                Some(format!(
+                    "Set-NetIPInterface -InterfaceAlias {} -AddressFamily IPv4 -Forwarding Disabled",
+                    sanitized_list
+                ))
+            };
             items.push(EnvironmentCheckItem {
                 id: "windows-ipv4-forwarding".to_string(),
                 severity: "warn".to_string(),
                 title: "检测到残留 IPv4 转发网卡".to_string(),
                 detail: format!(
-                    "以下网卡开启了 IPv4 Forwarding：{}。可能是历史热点或虚拟网卡残留，可能干扰 TUN 路由接管。",
-                    non_tun.join("、")
+                    "以下物理网卡开启了 IPv4 Forwarding：{}。可能是历史热点残留，可能干扰 TUN 路由接管。",
+                    names.join("、")
                 ),
-                fix_command: Some(format!(
-                    "Set-NetIPInterface -InterfaceAlias {} -AddressFamily IPv4 -Forwarding Disabled",
-                    escaped_list
-                )),
+                fix_command,
             });
         }
     }
@@ -122,6 +157,20 @@ pub(crate) fn build_env_checks(
     items
 }
 
+#[cfg(any(windows, test))]
+pub(crate) fn build_env_checks(
+    shared: Option<bool>,
+    forwarding: Option<&[String]>,
+    hosts_path: &std::path::Path,
+) -> Vec<EnvironmentCheckItem> {
+    let wrapped = forwarding.map(|list| {
+        list.iter()
+            .map(|n| (None, n.clone()))
+            .collect::<Vec<(Option<u32>, String)>>()
+    });
+    build_env_checks_with_indices(shared, wrapped.as_deref(), hosts_path)
+}
+
 #[cfg(windows)]
 pub fn environment_health_checks() -> Vec<EnvironmentCheckItem> {
     let sys_root = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".to_string());
@@ -130,9 +179,15 @@ pub fn environment_health_checks() -> Vec<EnvironmentCheckItem> {
         .join("drivers")
         .join("etc")
         .join("hosts");
-    build_env_checks(
+    let fwd = windows_tun::forwarding_interfaces_with_index().map(|items| {
+        items
+            .into_iter()
+            .map(|(idx, name)| (Some(idx), name))
+            .collect::<Vec<_>>()
+    });
+    build_env_checks_with_indices(
         windows_tun::shared_access_running(),
-        windows_tun::forwarding_interfaces().as_deref(),
+        fwd.as_deref(),
         &hosts_path,
     )
 }
@@ -497,7 +552,11 @@ pub async fn test_route(
                     .find(|g| g.name != "DIRECT" && g.name != "REJECT" && g.name != "广告拦截")
                     .map(|g| g.name)
             })
-            .unwrap_or_else(|| "Proxy 节点选择".to_string())
+            .unwrap_or_else(|| {
+                models::resolve_fallback_target_name(&cfg.proxy_groups)
+                    .unwrap_or("Proxy 节点选择")
+                    .to_string()
+            })
     };
 
     // ② User's manual rules (always evaluated before builtin / subscription rules in both modes)
@@ -640,8 +699,15 @@ pub async fn test_route(
     }
 
     // ④ Fallback MATCH
-    if !is_ip {
-        notes.push("注：若实际连接经 DNS 解析后目标 IP 属于中国大陆段，Mihomo 仍会由 geoip-cn 规则直连。".to_string());
+    let cn_ip_resolves_domains = cfg.settings.use_client_rules
+        && cfg.rules.iter().any(|r| {
+            r.enabled
+                && r.rule_type == "RULE-SET"
+                && r.payload == "geoip-cn"
+                && !r.no_resolve
+        });
+    if !is_ip && cn_ip_resolves_domains {
+        notes.push("注：当前 geoip-cn 未启用 no-resolve，实际连接经 DNS 解析后若命中大陆 IP 仍会直连。".to_string());
     }
     Ok(finalize(
         "fallback",
@@ -1347,11 +1413,16 @@ async fn run_stun_udp_probe() -> Result<IpAddr, String> {
             last_err = format!("解析 {} 超时", srv);
             continue;
         };
-        let Ok(mut addrs) = addr_iter else {
+        let Ok(addrs_iter) = addr_iter else {
             last_err = format!("无法解析 {}", srv);
             continue;
         };
-        let Some(target) = addrs.find(|a| a.is_ipv4()).or_else(|| addrs.next()) else {
+        let addrs: Vec<std::net::SocketAddr> = addrs_iter.collect();
+        let Some(&target) = addrs
+            .iter()
+            .find(|a| a.is_ipv4())
+            .or_else(|| addrs.first())
+        else {
             continue;
         };
         let bind_addr = if target.is_ipv6() { "[::]:0" } else { "0.0.0.0:0" };
@@ -1359,13 +1430,13 @@ async fn run_stun_udp_probe() -> Result<IpAddr, String> {
             last_err = "创建 UDP 套接字失败".to_string();
             continue;
         };
-        if sock.send_to(&req, target).await.is_err() {
+        if sock.connect(target).await.is_err() || sock.send(&req).await.is_err() {
             last_err = format!("发送 STUN 请求至 {} 失败", srv);
             continue;
         }
         let mut buf = [0u8; 512];
-        match tokio::time::timeout(Duration::from_millis(2500), sock.recv_from(&mut buf)).await {
-            Ok(Ok((n, _))) => {
+        match tokio::time::timeout(Duration::from_millis(2500), sock.recv(&mut buf)).await {
+            Ok(Ok(n)) => {
                 if let Some(ip) = parse_stun_binding_response(&buf[..n], &txn) {
                     return Ok(ip);
                 }
@@ -1417,21 +1488,30 @@ async fn fetch_ipv6(client: &Client) -> Option<String> {
 
 async fn fetch_edns_resolver(client: &Client) -> Result<DnsLeakServer, String> {
     let nonce = uuid::Uuid::new_v4().simple().to_string();
+    // Note: ip-api.com free EDNS endpoint only serves HTTP (TLS handshakes fail).
     let urls = [
-        format!("https://{}.edns.ip-api.com/json", &nonce[..12]),
-        "https://edns.ip-api.com/json".to_string(),
+        format!("http://{}.edns.ip-api.com/json", &nonce[..12]),
+        "http://edns.ip-api.com/json".to_string(),
     ];
     let mut last_err = "DNS 解析器探测超时".to_string();
     for url in urls {
         match client.get(&url).timeout(Duration::from_secs(5)).send().await {
             Ok(resp) if resp.status().is_success() => {
-                if let Ok(json) = resp.json::<Value>().await {
+                let Ok(bytes) = resp.bytes().await else {
+                    last_err = "读取 DNS 探测响应失败".to_string();
+                    continue;
+                };
+                if bytes.len() > 32 * 1024 {
+                    last_err = "DNS 探测响应体异常过大".to_string();
+                    continue;
+                }
+                if let Ok(json) = serde_json::from_slice::<Value>(&bytes) {
                     if let Some(dns) = json.get("dns") {
                         let ip = dns
                             .get("ip")
                             .and_then(|v| v.as_str())
                             .map(|s| s.trim().to_string())
-                            .filter(|s| !s.is_empty());
+                            .filter(|s| s.parse::<IpAddr>().is_ok());
                         if let Some(ip) = ip {
                             let geo = dns
                                 .get("geo")
@@ -1494,12 +1574,14 @@ fn classify_leak_risk(
 
 pub async fn run_leak_test(cfg: &AppConfig, manager: &MihomoManager) -> Result<LeakTestResult> {
     let (running, _) = manager.is_running().await;
-    let direct_client = Client::builder()
+    let blocking_port_conflict = manager.has_blocking_port_conflict().await;
+    let os_client = Client::builder()
         .no_proxy()
         .timeout(Duration::from_secs(6))
         .build()
-        .context("创建直连探测客户端失败")?;
-    let proxy_client = if running && cfg.settings.mixed_port > 0 {
+        .context("创建系统路径探测客户端失败")?;
+
+    let proxy_client = if running && cfg.settings.mixed_port > 0 && !blocking_port_conflict {
         reqwest::Proxy::all(format!("http://127.0.0.1:{}", cfg.settings.mixed_port))
             .ok()
             .and_then(|p| {
@@ -1513,6 +1595,31 @@ pub async fn run_leak_test(cfg: &AppConfig, manager: &MihomoManager) -> Result<L
         None
     };
 
+    // Under TUN mode, raw `.no_proxy()` sockets still route into `kaze-tun`, so direct-vs-proxy
+    // comparison needs an explicit DIRECT reference via the isolated `__MioProbe` listener.
+    let _probe_guard = if running && cfg.settings.enable_tun {
+        Some(manager.acquire_probe_lock().await)
+    } else {
+        None
+    };
+    let true_direct_client = if running
+        && cfg.settings.enable_tun
+        && manager.select_probe_node(cfg, "DIRECT").await.is_ok()
+    {
+        reqwest::Proxy::all(format!("http://127.0.0.1:{}", config_gen::probe_port(cfg)))
+            .ok()
+            .and_then(|p| {
+                Client::builder()
+                    .proxy(p)
+                    .timeout(Duration::from_secs(6))
+                    .build()
+                    .ok()
+            })
+    } else {
+        None
+    };
+    let direct_ref_client = true_direct_client.as_ref().unwrap_or(&os_client);
+
     let proxy_trace_fut = async {
         match proxy_client.as_ref() {
             Some(c) => fetch_cf_trace(c).await,
@@ -1525,21 +1632,32 @@ pub async fn run_leak_test(cfg: &AppConfig, manager: &MihomoManager) -> Result<L
             None => None,
         }
     };
+    let os_v6_fut = async {
+        if true_direct_client.is_some() {
+            fetch_ipv6(&os_client).await
+        } else {
+            None
+        }
+    };
+
     let (
         (proxy_exit_ip, proxy_exit_country),
         (direct_exit_ip, direct_exit_country),
         ipv6_address_direct,
         ipv6_address_proxy,
+        ipv6_address_os,
         edns_res,
         stun_res,
     ) = tokio::join!(
         proxy_trace_fut,
-        fetch_cf_trace(&direct_client),
-        fetch_ipv6(&direct_client),
+        fetch_cf_trace(direct_ref_client),
+        fetch_ipv6(direct_ref_client),
         proxy_v6_fut,
-        fetch_edns_resolver(&direct_client),
+        os_v6_fut,
+        fetch_edns_resolver(&os_client),
         run_stun_udp_probe(),
     );
+    drop(_probe_guard);
 
     let (dns_servers, dns_leak, dns_note) = match edns_res {
         Ok(server) => {
@@ -1549,33 +1667,48 @@ pub async fn run_leak_test(cfg: &AppConfig, manager: &MihomoManager) -> Result<L
                 .as_deref()
                 .map(|c| !c.eq_ignore_ascii_case("CN"))
                 .unwrap_or(false);
-            let leak = if proxy_is_foreign && is_cn_dns {
-                Some(true)
-            } else if proxy_exit_country.is_some() {
-                Some(false)
+            if !cfg.settings.enable_tun {
+                // Without TUN, raw OS DNS naturally hits the local ISP resolver while browsers
+                // using HTTP/SOCKS system proxy send hostnames directly to Mihomo.
+                let note = "当前未开启 TUN，系统原生 DNS 默认直连本地解析器；浏览器经系统代理时域名由代理远程解析。如需接管全系统 DNS 请开启 TUN。".to_string();
+                (vec![server], None, Some(note))
             } else {
-                None
-            };
-            let note = if leak == Some(true) {
-                Some(
-                    "检测到系统 DNS 递归解析位于中国大陆，而代理出口在境外；请确认已开启 TUN + Fake-IP 或检查境外 DNS 覆写。"
-                        .to_string(),
-                )
-            } else if cfg.settings.enable_tun {
-                Some("已通过当前 TUN 网络路径探测递归 DNS 出口。".to_string())
-            } else {
-                Some("当前未开启 TUN，系统 DNS 默认直连本地解析器，结果仅供参考。".to_string())
-            };
-            (vec![server], leak, note)
+                let leak = if proxy_is_foreign && is_cn_dns {
+                    Some(true)
+                } else if proxy_exit_country.is_some() {
+                    Some(false)
+                } else {
+                    None
+                };
+                let note = if leak == Some(true) {
+                    Some(
+                        "检测到 TUN 模式下系统 DNS 递归解析位于中国大陆，而代理出口在境外；请检查 Fake-IP 与 geoip-cn no-resolve 或覆写配置。"
+                            .to_string(),
+                    )
+                } else {
+                    Some("已通过当前 TUN 网络路径探测递归 DNS 出口。".to_string())
+                };
+                (vec![server], leak, note)
+            }
         }
         Err(e) => (Vec::new(), None, Some(e)),
     };
 
-    let ipv6_leak = match (&ipv6_address_direct, &ipv6_address_proxy) {
-        (Some(d), Some(p)) => Some(d != p),
-        (Some(_), None) if proxy_exit_ip.is_some() && !cfg.settings.ipv6 => Some(true),
-        (None, _) if proxy_exit_ip.is_some() || direct_exit_ip.is_some() => Some(false),
-        _ => None,
+    let ipv6_leak = if !cfg.settings.enable_tun {
+        // Without TUN, raw OS IPv6 sockets naturally use ISP IPv6; treat as informational.
+        None
+    } else {
+        let observed_os_v6 = ipv6_address_os.as_ref();
+        match (observed_os_v6, ipv6_address_direct.as_ref(), ipv6_address_proxy.as_ref()) {
+            (None, _, _) if proxy_exit_ip.is_some() || direct_exit_ip.is_some() => Some(false),
+            (Some(os_v6), _, Some(p_v6)) if os_v6 == p_v6 => Some(false),
+            (Some(os_v6), Some(d_v6), Some(p_v6)) if os_v6 == d_v6 && d_v6 != p_v6 => Some(true),
+            (Some(_), _, None) if proxy_exit_ip.is_some() && !cfg.settings.ipv6 => Some(true),
+            (Some(os_v6), Some(d_v6), None) if os_v6 == d_v6 && proxy_exit_ip.is_some() => {
+                Some(true)
+            }
+            _ => None,
+        }
     };
 
     let (webrtc_mapped_ip, webrtc_leak, webrtc_note) = match stun_res {
@@ -1588,7 +1721,10 @@ pub async fn run_leak_test(cfg: &AppConfig, manager: &MihomoManager) -> Result<L
                 && proxy_exit_ip != direct_exit_ip
             {
                 Some(true)
-            } else if !cfg.settings.enable_tun && proxy_exit_ip.is_some() {
+            } else if !cfg.settings.enable_tun
+                && proxy_exit_ip.is_some()
+                && direct_exit_ip.is_none()
+            {
                 Some(true)
             } else {
                 None
@@ -1599,11 +1735,11 @@ pub async fn run_leak_test(cfg: &AppConfig, manager: &MihomoManager) -> Result<L
                         .to_string(),
                 )
             } else if leak == Some(true) {
-                Some("UDP STUN 映射地址与代理出口不一致，请检查规则或 UDP 转发策略。".to_string())
+                Some("UDP STUN 映射地址与直连公网 IP 一致，未经过代理，请检查规则或 UDP 转发策略。".to_string())
             } else if leak == Some(false) {
                 Some("UDP STUN 映射地址与代理出口一致，未暴露真实公网 IP。".to_string())
             } else {
-                Some("已获取 UDP STUN 映射地址。".to_string())
+                Some("已获取 UDP STUN 映射地址（部分节点 TCP/UDP 出口 IP 可能不同）。".to_string())
             };
             (Some(ip_s), leak, note)
         }
@@ -1762,22 +1898,38 @@ mod tests {
     }
 
     #[test]
-    fn env_health_checks_detect_missing_hosts_and_filter_kaze_tun() {
+    fn env_health_checks_detect_missing_hosts_and_filter_virtual_adapters() {
         let tmp = std::env::temp_dir().join(format!("kaze_hosts_test_{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&tmp).unwrap();
         let missing = tmp.join("hosts");
-        let checks = build_env_checks(
+        let checks = build_env_checks_with_indices(
             Some(true),
-            Some(&["以太网".to_string(), "kaze-tun".to_string()]),
+            Some(&[
+                (Some(12), "以太网".to_string()),
+                (Some(19), "kaze-tun".to_string()),
+                (Some(22), "vEthernet (WSL (Hyper-V firewall))".to_string()),
+                (Some(25), "Tailscale".to_string()),
+            ]),
             &missing,
         );
-        assert!(checks.iter().any(|c| c.id == "windows-hosts-missing" && c.fix_command.is_some()));
+        let hosts = checks.iter().find(|c| c.id == "windows-hosts-missing").unwrap();
+        let hosts_cmd = hosts.fix_command.as_deref().unwrap();
+        assert!(hosts_cmd.contains("Test-Path") && !hosts_cmd.contains("-Force"));
         assert!(checks.iter().any(|c| c.id == "windows-ics-running"));
         let fwd = checks.iter().find(|c| c.id == "windows-ipv4-forwarding").unwrap();
-        assert!(fwd.detail.contains("以太网") && !fwd.detail.contains("kaze-tun"));
+        assert!(fwd.detail.contains("以太网"));
+        assert!(!fwd.detail.contains("kaze-tun") && !fwd.detail.contains("WSL") && !fwd.detail.contains("Tailscale"));
+        assert_eq!(
+            fwd.fix_command.as_deref(),
+            Some("Set-NetIPInterface -InterfaceIndex 12 -AddressFamily IPv4 -Forwarding Disabled")
+        );
 
         std::fs::write(&missing, "127.0.0.1 localhost\n").unwrap();
-        let clean = build_env_checks(Some(false), Some(&["kaze-tun".to_string()]), &missing);
+        let clean = build_env_checks(
+            Some(false),
+            Some(&["kaze-tun".to_string(), "vEthernet (Default Switch)".to_string()]),
+            &missing,
+        );
         assert!(clean.is_empty(), "expected clean env checks, got {:?}", clean);
         let _ = std::fs::remove_dir_all(&tmp);
     }

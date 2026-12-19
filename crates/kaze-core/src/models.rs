@@ -664,8 +664,8 @@ pub fn default_rules() -> Vec<CustomRule> {
             payload: "geoip-cn".to_string(),
             action: "DIRECT".to_string(),
             enabled: true,
-            comment: "中国大陆 IP 段默认直连（允许域名解析以兜底大陆 CDN）".to_string(),
-            no_resolve: false,
+            comment: "中国大陆 IP 段默认直连（跳过 DNS，避免 Fake-IP 泄露）".to_string(),
+            no_resolve: true,
         },
     ]
 }

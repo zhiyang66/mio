@@ -189,6 +189,27 @@ impl AppService {
                 ));
             }
         }
+        let sanitize_keywords = |items: Vec<String>| -> Vec<String> {
+            let mut seen = std::collections::HashSet::new();
+            let mut out = Vec::new();
+            for raw in items {
+                let clean: String = raw
+                    .chars()
+                    .filter(|c| !matches!(c, '\r' | '\n' | '\0'))
+                    .collect();
+                let trimmed = clean.trim();
+                if trimmed.is_empty() {
+                    continue;
+                }
+                if seen.insert(trimmed.to_lowercase()) {
+                    out.push(trimmed.to_string());
+                }
+            }
+            out
+        };
+        settings.extra_exclude_keywords = sanitize_keywords(settings.extra_exclude_keywords);
+        settings.keep_node_keywords = sanitize_keywords(settings.keep_node_keywords);
+
         let (prev_cfg, old, new_cfg) = {
             let mut guard = self.config.lock().await;
             let prev = guard.clone();
@@ -1345,11 +1366,9 @@ impl AppService {
                 .map(|g| g.name.clone());
             guard.proxy_groups.retain(|g| g.id != id);
             if let Some(ref rname) = removed_name {
-                let fallback_target = guard
-                    .proxy_groups
-                    .first()
-                    .map(|g| g.name.clone())
-                    .unwrap_or_else(|| "DIRECT".to_string());
+                let fallback_target = models::resolve_primary_proxy_target_name(&guard.proxy_groups)
+                    .unwrap_or("DIRECT")
+                    .to_string();
                 for r in &mut guard.rules {
                     if r.action == *rname {
                         r.action = fallback_target.clone();

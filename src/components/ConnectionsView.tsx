@@ -85,11 +85,22 @@ interface ProcessGroupRow {
   downRate: number;
   upRate: number;
   totalBytes: number;
+  proxyBytes: number;
+  hasHighRateProxy: boolean;
   topHosts: string[];
   primaryOutbound: {
     label: string;
     tone: "proxy" | "direct" | "reject" | "idle";
   };
+}
+
+const LARGE_PROXY_CONN_BYTES = 20 * 1024 * 1024;
+const LARGE_PROXY_PROC_BYTES = 50 * 1024 * 1024;
+const HIGH_RATE_NODE_RE =
+  /(?:高倍|(?:^|[^0-9a-z.])(?:1\.0*[1-9][0-9]*|1[0-9]+(?:\.[0-9]+)?|[2-9][0-9]*(?:\.[0-9]+)?)[x×](?:$|[^0-9a-z])|(?:^|[^0-9.])(?:1\.0*[1-9][0-9]*|1[0-9]+(?:\.[0-9]+)?|[2-9][0-9]*(?:\.[0-9]+)?)倍|(?:^|[^0-9a-z])×(?:1\.0*[1-9][0-9]*|1[0-9]+(?:\.[0-9]+)?|[2-9][0-9]*(?:\.[0-9]+)?)(?:$|[^0-9a-z.])|(?:^|[^0-9a-z])x(?:1\.0*[1-9][0-9]*|[2-9](?:\.[0-9]+)?|1[0-9]|20)(?:$|[^0-9a-z.]))/i;
+
+function isHighRateNode(nodeLabel: string): boolean {
+  return HIGH_RATE_NODE_RE.test(nodeLabel);
 }
 
 function isIpLiteral(host: string): boolean {
@@ -454,6 +465,8 @@ export function ConnectionsView({
       downRate: number;
       upRate: number;
       totalBytes: number;
+      proxyBytes: number;
+      hasHighRateProxy: boolean;
       hostSet: Set<string>;
       outboundCounts: Map<
         string,
@@ -488,6 +501,8 @@ export function ConnectionsView({
           downRate: 0,
           upRate: 0,
           totalBytes: 0,
+          proxyBytes: 0,
+          hasHighRateProxy: false,
           hostSet: new Set(),
           outboundCounts: new Map(),
         });
@@ -578,6 +593,8 @@ export function ConnectionsView({
           downRate: 0,
           upRate: 0,
           totalBytes: 0,
+          proxyBytes: 0,
+          hasHighRateProxy: false,
           hostSet: new Set(),
           outboundCounts: new Map(),
         };
@@ -603,7 +620,14 @@ export function ConnectionsView({
         b.downRate += r.down;
         b.upRate += r.up;
       }
-      b.totalBytes += c.download + c.upload;
+      const connBytes = c.download + c.upload;
+      b.totalBytes += connBytes;
+      if (!outbound.isDirect && !outbound.isReject) {
+        b.proxyBytes += connBytes;
+        if (isHighRateNode(outbound.nodeLabel)) {
+          b.hasHighRateProxy = true;
+        }
+      }
       if (c.host.trim() && b.hostSet.size < 4) {
         b.hostSet.add(c.host.trim());
       }
@@ -653,6 +677,8 @@ export function ConnectionsView({
         downRate: b.downRate,
         upRate: b.upRate,
         totalBytes: b.totalBytes,
+        proxyBytes: b.proxyBytes,
+        hasHighRateProxy: b.hasHighRateProxy,
         topHosts: Array.from(b.hostSet),
         primaryOutbound: { label: best.label, tone: best.tone },
       };
@@ -756,6 +782,8 @@ export function ConnectionsView({
       rejectCount: 0,
       downRate: 0,
       upRate: 0,
+      proxyBytes: 0,
+      hasHighRateProxy: false,
       primaryOutbound: { label: "暂无活跃连接", tone: "idle" },
     };
   }, [selectedProcessKey, allProcessRows]);
@@ -1226,6 +1254,15 @@ export function ConnectionsView({
                                   系统
                                 </span>
                               )}
+                              {group.proxyBytes >= LARGE_PROXY_PROC_BYTES && (
+                                <span
+                                  className="tag-square badge-warning"
+                                  style={{ fontSize: 10 }}
+                                  title={`该应用当前走代理累计流量达 ${formatBytes(group.proxyBytes)}${group.hasHighRateProxy ? "（含高倍率节点）" : ""}。若是驱动/大文件更新，建议点开明细为具体下载域名添加 DIRECT 规则。`}
+                                >
+                                  {group.hasHighRateProxy ? "高倍大流量" : "代理大流量"}
+                                </span>
+                              )}
                             </div>
                             {subInfoText && (
                               <span className="mono process-hosts-preview" title={subInfoTitle}>
@@ -1465,6 +1502,10 @@ export function ConnectionsView({
                       : c.rule || "MATCH";
                     const r = rates[c.id] || { down: 0, up: 0 };
                     const endpoint = formatHostPort(c.host, c.dstPort);
+                    const totalBytes = c.download + c.upload;
+                    const isProxyConn = !outbound.isDirect && !outbound.isReject;
+                    const isHighRateConn = isProxyConn && isHighRateNode(outbound.nodeLabel);
+                    const isHeavyProxy = isProxyConn && totalBytes >= LARGE_PROXY_CONN_BYTES;
 
                     return (
                       <tr key={`${c.id}-${c.start}`}>
@@ -1473,12 +1514,39 @@ export function ConnectionsView({
                             style={{ display: "flex", flexDirection: "column", gap: 2 }}
                             title={`${endpoint}${c.process ? ` (${c.process})` : ""}`}
                           >
-                            <span
-                              className="mono conn-cell-host"
-                              style={{ fontSize: 13, fontWeight: 500, color: "var(--text)" }}
-                            >
-                              {endpoint}
-                            </span>
+                            <div style={{ display: "flex", alignItems: "center", gap: 6, minWidth: 0 }}>
+                              <span
+                                className="mono conn-cell-host"
+                                style={{ fontSize: 13, fontWeight: 500, color: "var(--text)" }}
+                              >
+                                {endpoint}
+                              </span>
+                              {isHeavyProxy && (
+                                <>
+                                  <span
+                                    className="tag-square badge-warning"
+                                    style={{ fontSize: 10, flexShrink: 0 }}
+                                    title={`该连接通过代理传输 ${formatBytes(totalBytes)}${isHighRateConn ? "（当前命中高倍率节点）" : ""}，若为下载/更新 CDN 建议改用直连`}
+                                  >
+                                    {isHighRateConn ? "高倍大流量" : "代理大流量"}
+                                  </span>
+                                  {onQuickCreateRule && c.host.trim() && !isIpLiteral(c.host) && (
+                                    <button
+                                      type="button"
+                                      className="btn btn-tint btn-xs"
+                                      style={{ flexShrink: 0 }}
+                                      title={`为 ${c.host} 快速创建 DIRECT 直连规则`}
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        onQuickCreateRule(c.host, false);
+                                      }}
+                                    >
+                                      改直连
+                                    </button>
+                                  )}
+                                </>
+                              )}
+                            </div>
                             <span
                               className="conn-cell-host"
                               style={{ fontSize: 11, color: "var(--text-sub)" }}

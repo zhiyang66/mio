@@ -703,6 +703,15 @@ fn list_tools(is_openwrt: bool) -> Value {
                 "additionalProperties": false
             }
         }),
+        json!({
+            "name": "run_leak_test",
+            "description": "一键检测 DNS、IPv6 与 WebRTC (UDP STUN) 泄露风险，并对比代理出口与直连出口 IP",
+            "inputSchema": {
+                "type": "object",
+                "properties": {},
+                "additionalProperties": false
+            }
+        }),
         // ---------- 3. Subscriptions & Custom / Chained Nodes ----------
         json!({
             "name": "import_url_subscription",
@@ -1135,6 +1144,9 @@ fn list_tools(is_openwrt: bool) -> Value {
                     "logLevel": { "type": "string", "enum": ["debug", "info", "warning", "error", "silent"] },
                     "testUrl": { "type": "string" },
                     "urlTestInterval": { "type": "integer", "minimum": 30, "maximum": 86400 },
+                    "avoidHighRateInAuto": { "type": "boolean", "description": "自动测速/优选与容灾池优先避让高倍率节点（如 2x/3x/高倍），若无普通节点则自动回退" },
+                    "extraExcludeKeywords": { "type": "array", "items": { "type": "string" }, "description": "自定义节点排除关键词列表（大小写不敏感子串匹配）" },
+                    "keepNodeKeywords": { "type": "array", "items": { "type": "string" }, "description": "强制保留节点关键词列表（优先于内置信息过滤与自定义排除）" },
                     "bypassDomains": { "type": "array", "items": { "type": "string" } },
                     "fakeIpFilterExtra": { "type": "array", "items": { "type": "string" } },
                     "theme": { "type": "string", "enum": ["light", "dark", "mist", "sakura", "aurora", "midnight"] },
@@ -1724,6 +1736,10 @@ async fn call_tool(
                 Err(e) => tool_err(e.to_string()),
             }
         }
+        "run_leak_test" => match service.run_leak_test().await {
+            Ok(r) => tool_json_ok(&serde_json::to_value(r).unwrap_or_else(|_| json!({}))),
+            Err(e) => tool_err(e.to_string()),
+        },
 
         // ---------- 3. Subscriptions & Custom / Chained Nodes ----------
         "import_url_subscription" => {
@@ -2755,6 +2771,18 @@ async fn call_tool(
             if let Some(v) = args.get("urlTestInterval").and_then(|v| v.as_u64()) {
                 next.url_test_interval = v.clamp(30, 86400);
                 changed.push("urlTestInterval");
+            }
+            if let Some(v) = args.get("avoidHighRateInAuto").and_then(|v| v.as_bool()) {
+                next.avoid_high_rate_in_auto = v;
+                changed.push("avoidHighRateInAuto");
+            }
+            if args.get("extraExcludeKeywords").is_some() {
+                next.extra_exclude_keywords = parse_string_vec(args.get("extraExcludeKeywords"));
+                changed.push("extraExcludeKeywords");
+            }
+            if args.get("keepNodeKeywords").is_some() {
+                next.keep_node_keywords = parse_string_vec(args.get("keepNodeKeywords"));
+                changed.push("keepNodeKeywords");
             }
             if let Some(v) = args.get("testUrl").and_then(|v| v.as_str()) {
                 let t = v.trim();

@@ -393,10 +393,7 @@ pub fn count_yaml_proxies(yaml_content: &str) -> usize {
     let Some(Value::Sequence(proxies)) = map.get(&Value::String("proxies".into())) else {
         return 0;
     };
-    let info_re = Regex::new(
-        "(?i)traffic|expire|到期|剩余|剩余流量|已用流量|总流量|流量剩余|流量重置|流量[:：]|官网|重置|过期|套餐|更新订阅|订阅地址|电报群|交流群|通知群|官方群|群组|通知|维护|失联|网址|邀请",
-    )
-    .ok();
+    let info_re = Regex::new(crate::config_gen::EXCLUDE_INFO_REGEX).ok();
     proxies
         .iter()
         .filter(|p| {
@@ -475,10 +472,7 @@ pub fn resolve_subscription_proxy_candidates(
         .collect();
 
     if let Some(root_group) = group_map.get(trimmed) {
-        let info_re = Regex::new(
-            "(?i)traffic|expire|到期|剩余|剩余流量|已用流量|总流量|流量剩余|流量重置|流量[:：]|官网|重置|过期|套餐|更新订阅|订阅地址|电报群|交流群|通知群|官方群|群组|通知|维护|失联|网址|邀请",
-        )
-        .ok();
+        let info_re = Regex::new(crate::config_gen::EXCLUDE_INFO_REGEX).ok();
         let is_info_node = |n: &str| info_re.as_ref().map(|re| re.is_match(n)).unwrap_or(false);
 
         let mut seen_nodes: HashSet<String> = HashSet::new();
@@ -854,6 +848,7 @@ mod tests {
                 },
             ],
             all_nodes: vec![mk("[Sub] SG-01", "Vless", Some(55), true)],
+            filtered_nodes: Vec::new(),
             total_nodes: 6,
             providers: HashMap::new(),
             subscription_infos: HashMap::new(),

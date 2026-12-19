@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { Suspense, lazy, useEffect, useState } from "react";
 import {
   AlertCircle,
   BookOpen,
@@ -34,6 +34,7 @@ import type {
   AppUpdateInfo,
   CoreStatus,
   CoreUpdateInfo,
+  EnvironmentCheckItem,
   GlobalOverrideConfig,
   LocalApiStatus,
   RuntimeMode,
@@ -41,9 +42,13 @@ import type {
   WebDavSyncConfig,
 } from "../types";
 import { BackupSyncCard } from "./BackupSyncCard";
-import { GlobalOverrideModal } from "./GlobalOverrideModal";
+const GlobalOverrideModal = lazy(() =>
+  import("./GlobalOverrideModal").then((m) => ({ default: m.GlobalOverrideModal }))
+);
 import { HelpTip } from "./HelpTip";
-import { MarkdownView } from "./MarkdownView";
+const MarkdownView = lazy(() =>
+  import("./MarkdownView").then((m) => ({ default: m.MarkdownView }))
+);
 import { Modal } from "./Modal";
 import { SelectMenu } from "./SelectMenu";
 import { SlidingTabs } from "./SlidingTabs";
@@ -150,6 +155,9 @@ export function SettingsView({
   const interval = settings.urlTestInterval ?? 3600;
   const [intervalDraft, setIntervalDraft] = useState(String(interval));
   const [tunWarning, setTunWarning] = useState<string | null>(null);
+  const [envChecks, setEnvChecks] = useState<EnvironmentCheckItem[]>([]);
+  const [extraExcludeInput, setExtraExcludeInput] = useState("");
+  const [keepNodeInput, setKeepNodeInput] = useState("");
   useEffect(() => setIntervalDraft(String(interval)), [interval]);
 
   useEffect(() => {
@@ -159,6 +167,9 @@ export function SettingsView({
       void api.tunPreflight()
         .then((message) => { if (current) setTunWarning(message); })
         .catch(() => { if (current) setTunWarning("无法读取 Windows 网络共享状态"); });
+      void api.getEnvironmentChecks()
+        .then((items) => { if (current) setEnvChecks(items); })
+        .catch(() => {});
     };
     check();
     window.addEventListener("focus", check);
@@ -444,6 +455,49 @@ export function SettingsView({
     onUpdateSettings({
       ...settings,
       fakeIpFilterExtra: fakeIpExtras.filter((x) => x !== item),
+    });
+  };
+
+  const extraExcludes = settings.extraExcludeKeywords ?? [];
+  const keepKeywords = settings.keepNodeKeywords ?? [];
+
+  const addExtraExclude = () => {
+    const items = extraExcludeInput
+      .split(/[,;，；\n]+/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+    if (items.length === 0) return;
+    setExtraExcludeInput("");
+    onUpdateSettings({
+      ...settings,
+      extraExcludeKeywords: Array.from(new Set([...extraExcludes, ...items])),
+    });
+  };
+
+  const removeExtraExclude = (item: string) => {
+    onUpdateSettings({
+      ...settings,
+      extraExcludeKeywords: extraExcludes.filter((x) => x !== item),
+    });
+  };
+
+  const addKeepKeyword = () => {
+    const items = keepNodeInput
+      .split(/[,;，；\n]+/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+    if (items.length === 0) return;
+    setKeepNodeInput("");
+    onUpdateSettings({
+      ...settings,
+      keepNodeKeywords: Array.from(new Set([...keepKeywords, ...items])),
+    });
+  };
+
+  const removeKeepKeyword = (item: string) => {
+    onUpdateSettings({
+      ...settings,
+      keepNodeKeywords: keepKeywords.filter((x) => x !== item),
     });
   };
 
@@ -955,6 +1009,68 @@ export function SettingsView({
               </button>
             </div>
           )}
+          {envChecks.length > 0 && (
+            <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+              {envChecks.map((item) => (
+                <div
+                  key={item.id}
+                  className={item.severity === "warn" ? "alert-warning-callout" : "card"}
+                  role="status"
+                  style={{
+                    padding: "10px 14px",
+                    display: "flex",
+                    alignItems: "flex-start",
+                    justifyContent: "space-between",
+                    gap: 12,
+                    flexWrap: "wrap",
+                  }}
+                >
+                  <div style={{ display: "flex", alignItems: "flex-start", gap: 9, minWidth: 0, flex: 1 }}>
+                    <AlertCircle
+                      size={15}
+                      style={{
+                        flexShrink: 0,
+                        marginTop: 2,
+                        color: item.severity === "warn" ? "var(--warning-fg)" : "var(--text-sub)",
+                      }}
+                    />
+                    <div style={{ minWidth: 0 }}>
+                      <div style={{ fontWeight: 600, fontSize: 13, marginBottom: 2 }}>{item.title}</div>
+                      <div style={{ fontSize: 12, lineHeight: 1.55, overflowWrap: "anywhere" }}>
+                        {item.detail}
+                      </div>
+                      {item.fixCommand && (
+                        <code
+                          className="mono"
+                          style={{
+                            display: "inline-block",
+                            marginTop: 6,
+                            fontSize: 11.5,
+                            padding: "3px 7px",
+                            borderRadius: 6,
+                            background: "var(--surface-2, rgba(0,0,0,0.06))",
+                            overflowWrap: "anywhere",
+                          }}
+                        >
+                          {item.fixCommand}
+                        </code>
+                      )}
+                    </div>
+                  </div>
+                  {item.fixCommand && onCopyText && (
+                    <button
+                      type="button"
+                      className="btn btn-secondary btn-sm"
+                      onClick={() => onCopyText(item.fixCommand!, "已复制管理员 PowerShell 修复命令")}
+                    >
+                      <Copy size={12} />
+                      <span>复制命令</span>
+                    </button>
+                  )}
+                </div>
+              ))}
+            </div>
+          )}
           <div className="settings-group">
             <div className="settings-group-head">
               <h2 className="settings-group-title">协议栈与域名解析</h2>
@@ -1340,6 +1456,128 @@ export function SettingsView({
                   />
                   <span className="setting-desc">秒</span>
                 </div>
+              </div>
+              <div className="setting-row">
+                <div className="setting-info">
+                  <div className="setting-title">
+                    <span>自动测速避让高倍率节点</span>
+                    <HelpTip
+                      title="自动测速避让高倍率节点"
+                      summary="开启后，Auto 自动测速、各场景自动优选与容灾池会自动排除节点名中包含 1.5x / 2x / 3x / 10x / 倍 / 高倍 的线路，避免大流量兜底误烧高倍流量或触发专线限速断流。"
+                      scenario="手选列表仍完整保留所有高倍节点，随时可以手动切换；若订阅里全部为高倍节点，会自动回退不过滤。"
+                      recommend="推荐开启"
+                    />
+                  </div>
+                  <div className="setting-desc">
+                    仅影响自动测速 / 自动优选 / 容灾池，手动选择列表仍保留全部节点
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={settings.avoidHighRateInAuto ?? true}
+                  className={`switch ${(settings.avoidHighRateInAuto ?? true) ? "on" : ""}`}
+                  onClick={() =>
+                    onUpdateSettings({
+                      ...settings,
+                      avoidHighRateInAuto: !(settings.avoidHighRateInAuto ?? true),
+                    })
+                  }
+                />
+              </div>
+              <div className="setting-row vertical">
+                <div className="setting-info">
+                  <div className="setting-title">
+                    <span>自定义节点排除关键词</span>
+                  </div>
+                  <div className="setting-desc">
+                    大小写不敏感子串匹配，命中的节点将被自动隐藏（可在「代理」页底部查看已过滤列表）
+                  </div>
+                </div>
+                <div style={{ display: "flex", gap: 8, width: "100%", flexWrap: "wrap" }}>
+                  <input
+                    type="text"
+                    className="input mono"
+                    style={{ flex: 1, minWidth: 200 }}
+                    placeholder="输入关键词回车添加，如：到期、测试、官网"
+                    value={extraExcludeInput}
+                    onChange={(e) => setExtraExcludeInput(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter") {
+                        e.preventDefault();
+                        addExtraExclude();
+                      }
+                    }}
+                  />
+                  <button type="button" className="btn btn-secondary btn-sm" onClick={addExtraExclude}>
+                    <Plus size={13} />
+                    <span>添加</span>
+                  </button>
+                </div>
+                {extraExcludes.length > 0 && (
+                  <div style={{ display: "flex", gap: 6, flexWrap: "wrap", marginTop: 6 }}>
+                    {extraExcludes.map((item) => (
+                      <span key={item} className="tag-pill mono" style={{ display: "inline-flex", alignItems: "center", gap: 4 }}>
+                        {item}
+                        <button
+                          type="button"
+                          aria-label={`移除排除关键词 ${item}`}
+                          style={{ border: "none", background: "transparent", cursor: "pointer", padding: 0, display: "inline-flex", color: "inherit" }}
+                          onClick={() => removeExtraExclude(item)}
+                        >
+                          <X size={12} />
+                        </button>
+                      </span>
+                    ))}
+                  </div>
+                )}
+              </div>
+              <div className="setting-row vertical">
+                <div className="setting-info">
+                  <div className="setting-title">
+                    <span>强制保留节点关键词</span>
+                  </div>
+                  <div className="setting-desc">
+                    优先级高于内置信息节点过滤与自定义排除，用于救回被误杀的真实节点
+                  </div>
+                </div>
+                <div style={{ display: "flex", gap: 8, width: "100%", flexWrap: "wrap" }}>
+                  <input
+                    type="text"
+                    className="input mono"
+                    style={{ flex: 1, minWidth: 200 }}
+                    placeholder="输入关键词或完整节点名回车添加"
+                    value={keepNodeInput}
+                    onChange={(e) => setKeepNodeInput(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter") {
+                        e.preventDefault();
+                        addKeepKeyword();
+                      }
+                    }}
+                  />
+                  <button type="button" className="btn btn-secondary btn-sm" onClick={addKeepKeyword}>
+                    <Plus size={13} />
+                    <span>添加</span>
+                  </button>
+                </div>
+                {keepKeywords.length > 0 && (
+                  <div style={{ display: "flex", gap: 6, flexWrap: "wrap", marginTop: 6 }}>
+                    {keepKeywords.map((item) => (
+                      <span key={item} className="tag-pill mono" style={{ display: "inline-flex", alignItems: "center", gap: 4 }}>
+                        {item}
+                        <button
+                          type="button"
+                          aria-label={`移除保留关键词 ${item}`}
+                          style={{ border: "none", background: "transparent", cursor: "pointer", padding: 0, display: "inline-flex", color: "inherit" }}
+                          onClick={() => removeKeepKeyword(item)}
+                        >
+                          <X size={12} />
+                        </button>
+                      </span>
+                    ))}
+                  </div>
+                )}
               </div>
               <div className="setting-row vertical">
                 <div className="setting-info">
@@ -2167,25 +2405,29 @@ export function SettingsView({
         </div>
       )}
 
-      <GlobalOverrideModal
-        open={overrideModalOpen}
-        initialConfig={effectiveOverride}
-        onClose={() => setOverrideModalOpen(false)}
-        onSaved={(resp) => {
-          onApplySnapshot?.(resp.state);
-          const warnNote =
-            resp.validation.warnings.length > 0
-              ? `（提示：${resp.validation.warnings[0]}）`
-              : "";
-          onToast?.(
-            resp.state.config.globalOverride?.enabled
-              ? `YAML 全局覆写已保存并热重载${warnNote}`
-              : "YAML 全局覆写已保存（当前未启用）"
-          );
-        }}
-        onInspectGeneratedYaml={onInspectGeneratedYaml}
-        onCopyText={onCopyText}
-      />
+      {overrideModalOpen && (
+        <Suspense fallback={null}>
+          <GlobalOverrideModal
+            open={overrideModalOpen}
+            initialConfig={effectiveOverride}
+            onClose={() => setOverrideModalOpen(false)}
+            onSaved={(resp) => {
+              onApplySnapshot?.(resp.state);
+              const warnNote =
+                resp.validation.warnings.length > 0
+                  ? `（提示：${resp.validation.warnings[0]}）`
+                  : "";
+              onToast?.(
+                resp.state.config.globalOverride?.enabled
+                  ? `YAML 全局覆写已保存并热重载${warnNote}`
+                  : "YAML 全局覆写已保存（当前未启用）"
+              );
+            }}
+            onInspectGeneratedYaml={onInspectGeneratedYaml}
+            onCopyText={onCopyText}
+          />
+        </Suspense>
+      )}
 
       <Modal
         open={aiGuideModalOpen}
@@ -2223,7 +2465,16 @@ export function SettingsView({
               <span>正在生成实时 AI 接入文档…</span>
             </div>
           ) : (
-            <MarkdownView content={aiGuideMd} />
+            <Suspense
+              fallback={
+                <div className="override-guide-loading">
+                  <Loader2 size={16} className="is-spinning" />
+                  <span>正在加载文档渲染器…</span>
+                </div>
+              }
+            >
+              <MarkdownView content={aiGuideMd} />
+            </Suspense>
           )}
         </div>
       </Modal>

@@ -1,5 +1,6 @@
 use crate::models::{
-    AppConfig, InspectedSubscriptionGroup, InspectedSubscriptionRule, SubscriptionInspection,
+    AppConfig, AppSettings, InspectedSubscriptionGroup, InspectedSubscriptionRule,
+    SubscriptionInspection,
 };
 use crate::store;
 use anyhow::{Context, Result};
@@ -30,7 +31,13 @@ pub fn probe_port(cfg: &AppConfig) -> u16 {
 }
 
 pub(crate) const EXCLUDE_INFO_REGEX: &str =
-    "(?i)traffic|expire|到期|剩余|剩余流量|已用流量|总流量|流量剩余|流量重置|流量[:：]|官网|重置|过期|套餐|更新订阅|订阅地址|电报群|交流群|通知群|官方群|群组|通知|维护|失联|网址|邀请";
+    r"(?i)traffic|expire|到期|剩余|剩余流量|已用流量|总流量|流量剩余|流量重置|流量[:：]|重置|过期|套餐|更新订阅|订阅地址|电报群|交流群|通知群|官方群|群组|通知|维护|失联|网址|邀请|客服|邮箱|kefu|联系我们|支持\s*ai\s*[:：]|解锁说明|[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}|^(?:\[[^\]]+\]\s*)*\s*(?:官网|域名|发布页|导航|公告|提示|说明|注意)";
+
+/// Matches high-multiplier proxy nodes (e.g. `1.5x`, `2x`, `3x流量`, `10x`, `×3`, `x3`, `2倍`, `高倍`)
+/// while preserving standard/low-rate nodes (`0.5x`, `1x`, `1.0x`, `低倍`) and words like `x64`/`Netflix`.
+/// Strictly Go RE2 / Rust regex compatible (no lookaround).
+pub(crate) const HIGH_RATE_MULTIPLIER_REGEX: &str =
+    r"(?i)(?:高倍|(?:^|[^0-9a-z.])(?:1\.0*[1-9][0-9]*|1[0-9]+(?:\.[0-9]+)?|[2-9][0-9]*(?:\.[0-9]+)?)[x×](?:$|[^0-9a-z])|(?:^|[^0-9.])(?:1\.0*[1-9][0-9]*|1[0-9]+(?:\.[0-9]+)?|[2-9][0-9]*(?:\.[0-9]+)?)倍|(?:^|[^0-9a-z])×(?:1\.0*[1-9][0-9]*|1[0-9]+(?:\.[0-9]+)?|[2-9][0-9]*(?:\.[0-9]+)?)(?:$|[^0-9a-z.])|(?:^|[^0-9a-z])x(?:1\.0*[1-9][0-9]*|[2-9](?:\.[0-9]+)?|1[0-9]|20)(?:$|[^0-9a-z.]))";
 
 pub(crate) fn compute_provider_prefix(
     sub: &crate::models::Subscription,
@@ -252,15 +259,158 @@ fn normalize_rule_line(line: &str) -> String {
 /// Checks cached provider YAML files to determine whether at least one real (non-info)
 /// proxy node matches `filter_pattern`. Prevents emitting an empty hidden url-test helper
 /// that Mihomo would turn into `COMPATIBLE` (DIRECT), causing silent proxy bypass.
+/// Escapes ASCII regex metacharacters in a Go RE2 and Rust `regex` safe way
+/// (avoids escaping `-` outside character classes, which RE2 rejects).
+pub(crate) fn escape_re2_literal(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for ch in s.chars() {
+        if matches!(
+            ch,
+            '.' | '+' | '*' | '?' | '(' | ')' | '|' | '[' | ']' | '{' | '}' | '^' | '$' | '\\'
+        ) {
+            out.push('\\');
+        }
+        out.push(ch);
+    }
+    out
+}
+
+fn normalized_keywords(items: &[String]) -> Vec<String> {
+    items
+        .iter()
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+        .map(|s| s.to_string())
+        .collect()
+}
+
+pub(crate) fn match_keep_keyword(name: &str, keep_keywords: &[String]) -> bool {
+    let lower = name.to_lowercase();
+    keep_keywords.iter().any(|kw| {
+        let t = kw.trim();
+        !t.is_empty() && lower.contains(&t.to_lowercase())
+    })
+}
+
+pub(crate) fn match_exclude_keyword(name: &str, extra_exclude_keywords: &[String]) -> Option<String> {
+    let lower = name.to_lowercase();
+    for kw in extra_exclude_keywords {
+        let t = kw.trim();
+        if !t.is_empty() && lower.contains(&t.to_lowercase()) {
+            return Some(t.to_string());
+        }
+    }
+    None
+}
+
+/// Returns `Some(reason)` if a proxy node should be excluded by built-in info rules
+/// or user `extra_exclude_keywords` (unless rescued by `keep_node_keywords`).
+pub(crate) fn classify_node_filter(name: &str, settings: &AppSettings) -> Option<String> {
+    if match_keep_keyword(name, &settings.keep_node_keywords) {
+        return None;
+    }
+    if let Ok(re) = regex::Regex::new(EXCLUDE_INFO_REGEX) {
+        if re.is_match(name) {
+            return Some("信息/公告节点".to_string());
+        }
+    }
+    if let Some(kw) = match_exclude_keyword(name, &settings.extra_exclude_keywords) {
+        return Some(format!("自定义排除: {}", kw));
+    }
+    None
+}
+
+fn base_exclude_regex_with_extra(extra_exclude_keywords: &[String]) -> String {
+    let extras = normalized_keywords(extra_exclude_keywords);
+    if extras.is_empty() {
+        return EXCLUDE_INFO_REGEX.to_string();
+    }
+    let parts: Vec<String> = extras
+        .iter()
+        .map(|kw| format!("(?i){}", escape_re2_literal(kw)))
+        .collect();
+    format!("(?:{})|{}", EXCLUDE_INFO_REGEX, parts.join("|"))
+}
+
+/// Builds the Go-RE2-safe `exclude-filter` combining built-in info-node rules,
+/// user `extra_exclude_keywords`, and `keep_node_keywords` rescue rules.
+fn build_effective_info_exclude_regex(
+    settings: &AppSettings,
+    runtime_dir: &Path,
+    provider_ids: &[String],
+    provider_prefixes: &std::collections::HashMap<String, String>,
+) -> String {
+    let keeps = normalized_keywords(&settings.keep_node_keywords);
+    if keeps.is_empty() {
+        return base_exclude_regex_with_extra(&settings.extra_exclude_keywords);
+    }
+
+    let mut excluded_names = Vec::new();
+    let mut seen = HashSet::new();
+    let mut saw_any_cached = false;
+
+    for pid in provider_ids {
+        let p = runtime_dir.join("providers").join(format!("{}.yaml", pid));
+        let Ok(raw) = fs::read_to_string(&p) else {
+            continue;
+        };
+        let Ok(Value::Mapping(map)) = serde_yaml::from_str::<Value>(&raw) else {
+            continue;
+        };
+        let Some(Value::Sequence(proxies)) = map.get(&y_str("proxies")) else {
+            continue;
+        };
+        saw_any_cached = true;
+        let prefix = provider_prefixes.get(pid).map(|s| s.as_str()).unwrap_or("");
+        for item in proxies {
+            let Some(raw_name) = item
+                .as_mapping()
+                .and_then(|m| m.get(&y_str("name")))
+                .and_then(|v| v.as_str())
+            else {
+                continue;
+            };
+            let full_name = if prefix.is_empty() {
+                raw_name.to_string()
+            } else {
+                format!("{}{}", prefix, raw_name)
+            };
+            let kept = match_keep_keyword(raw_name, &keeps)
+                || match_keep_keyword(&full_name, &keeps);
+            if kept {
+                continue;
+            }
+            if classify_node_filter(raw_name, settings).is_some()
+                || classify_node_filter(&full_name, settings).is_some()
+            {
+                if seen.insert(full_name.clone()) {
+                    excluded_names.push(escape_re2_literal(&full_name));
+                }
+                if !prefix.is_empty() && seen.insert(raw_name.to_string()) {
+                    excluded_names.push(escape_re2_literal(raw_name));
+                }
+            }
+        }
+    }
+
+    if !saw_any_cached {
+        return base_exclude_regex_with_extra(&settings.extra_exclude_keywords);
+    }
+    if excluded_names.is_empty() {
+        return String::new();
+    }
+    format!("^(?:{})$", excluded_names.join("|"))
+}
+
 fn cached_providers_match_filter(
     runtime_dir: &Path,
     provider_ids: &[String],
     filter_pattern: &str,
+    settings: &AppSettings,
 ) -> bool {
     let Ok(filter_re) = regex::Regex::new(filter_pattern) else {
         return false;
     };
-    let exclude_re = regex::Regex::new(EXCLUDE_INFO_REGEX).ok();
 
     for pid in provider_ids {
         let p = runtime_dir.join("providers").join(format!("{}.yaml", pid));
@@ -281,7 +431,7 @@ fn cached_providers_match_filter(
             else {
                 continue;
             };
-            if exclude_re.as_ref().map(|re| re.is_match(name)).unwrap_or(false) {
+            if classify_node_filter(name, settings).is_some() {
                 continue;
             }
             if filter_re.is_match(name) {
@@ -290,6 +440,88 @@ fn cached_providers_match_filter(
         }
     }
     false
+}
+
+fn cached_providers_have_non_high_rate(
+    runtime_dir: &Path,
+    provider_ids: &[String],
+    filter_pattern: Option<&str>,
+    settings: &AppSettings,
+) -> bool {
+    let filter_re = match filter_pattern.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(pat) => match regex::Regex::new(pat) {
+            Ok(re) => Some(re),
+            Err(_) => return false,
+        },
+        None => None,
+    };
+    let high_rate_re = match regex::Regex::new(HIGH_RATE_MULTIPLIER_REGEX) {
+        Ok(re) => re,
+        Err(_) => return false,
+    };
+
+    for pid in provider_ids {
+        let p = runtime_dir.join("providers").join(format!("{}.yaml", pid));
+        let Ok(raw) = fs::read_to_string(&p) else {
+            continue;
+        };
+        let Ok(Value::Mapping(map)) = serde_yaml::from_str::<Value>(&raw) else {
+            continue;
+        };
+        let Some(Value::Sequence(proxies)) = map.get(&y_str("proxies")) else {
+            continue;
+        };
+        for item in proxies {
+            let Some(name) = item
+                .as_mapping()
+                .and_then(|m| m.get(&y_str("name")))
+                .and_then(|v| v.as_str())
+            else {
+                continue;
+            };
+            if classify_node_filter(name, settings).is_some() {
+                continue;
+            }
+            if let Some(ref re) = filter_re {
+                if !re.is_match(name) {
+                    continue;
+                }
+            }
+            if !high_rate_re.is_match(name) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// Returns the `exclude-filter` for automatic selection groups (`url-test` / `fallback` / `load-balance`).
+/// Excludes high-rate nodes only when enabled AND at least one non-high-rate cached candidate exists,
+/// preventing empty auto groups when a subscription contains exclusively high-rate nodes or isn't cached yet.
+fn resolve_auto_exclude_filter(
+    settings: &AppSettings,
+    runtime_dir: &Path,
+    provider_ids: &[String],
+    provider_prefixes: &std::collections::HashMap<String, String>,
+    filter_pattern: Option<&str>,
+) -> String {
+    let info_excl = build_effective_info_exclude_regex(
+        settings,
+        runtime_dir,
+        provider_ids,
+        provider_prefixes,
+    );
+    if settings.avoid_high_rate_in_auto
+        && cached_providers_have_non_high_rate(runtime_dir, provider_ids, filter_pattern, settings)
+    {
+        if info_excl.is_empty() {
+            HIGH_RATE_MULTIPLIER_REGEX.to_string()
+        } else {
+            format!("(?:{})|(?:{})", info_excl, HIGH_RATE_MULTIPLIER_REGEX)
+        }
+    } else {
+        info_excl
+    }
 }
 
 fn strip_bracket_prefix(name: &str) -> Option<&str> {
@@ -1428,10 +1660,8 @@ fn generate_mihomo_yaml_with_mode_and_report(
         .iter()
         .map(|g| g.name.clone())
         .collect();
-    let planned_default_group = effective_groups
-        .iter()
-        .find(|g| g.id != "grp-reject" && g.name != "广告拦截")
-        .map(|g| g.name.as_str());
+    let planned_default_group =
+        crate::models::resolve_primary_proxy_target_name(&effective_groups);
     let (custom_proxy_yamls, enabled_custom_names, custom_nodes_by_group, hidden_relay_groups) =
         build_custom_nodes_payload(
             cfg,
@@ -1455,6 +1685,16 @@ fn generate_mihomo_yaml_with_mode_and_report(
 
     if has_any_proxy_source {
         let enabled_set: HashSet<&str> = all_ids.iter().map(|s| s.as_str()).collect();
+        let enabled_subs_for_prefix: Vec<_> = cfg.subscriptions.iter().filter(|sub| sub.enabled).collect();
+        let provider_prefix_map: std::collections::HashMap<String, String> = enabled_subs_for_prefix
+            .iter()
+            .map(|sub| {
+                (
+                    sub.id.clone(),
+                    compute_provider_prefix(sub, enabled_subs_for_prefix.len()),
+                )
+            })
+            .collect();
         let has_both_roles = !primary_ids.is_empty() && !backup_ids.is_empty();
 
         // Auxiliary primary/backup auto groups when both primary and backup exist
@@ -1464,7 +1704,16 @@ fn generate_mihomo_yaml_with_mode_and_report(
                 insert(&mut g, "name", y_str(gname));
                 insert(&mut g, "type", y_str("url-test"));
                 insert(&mut g, "use", y_seq(ids.iter().map(|i| y_str(i)).collect()));
-                insert(&mut g, "exclude-filter", y_str(EXCLUDE_INFO_REGEX));
+                let auto_exclude = resolve_auto_exclude_filter(
+                    s,
+                    runtime_dir,
+                    ids,
+                    &provider_prefix_map,
+                    None,
+                );
+                if !auto_exclude.is_empty() {
+                    insert(&mut g, "exclude-filter", y_str(&auto_exclude));
+                }
                 insert(&mut g, "url", y_str(&s.test_url));
                 insert(&mut g, "interval", y_u64(url_test_interval));
                 insert(&mut g, "tolerance", y_u64(URL_TEST_TOLERANCE_MS));
@@ -1516,6 +1765,7 @@ fn generate_mihomo_yaml_with_mode_and_report(
                 groups.push(Value::Mapping(g));
                 continue;
             }
+            let is_final_group = cg.id == "grp-final" || cg.name == "Final 兜底";
 
             let selected_provider_ids: Vec<String> = if cg.subscription_ids.is_empty() {
                 all_ids.clone()
@@ -1595,7 +1845,16 @@ fn generate_mihomo_yaml_with_mode_and_report(
                 if gtype == "select" {
                     let mut p_refs: Vec<Value> = Vec::new();
                     let prefer_direct = cg.id == "grp-apple-ms" || cg.name == "苹果与微软";
-                    if prefer_direct {
+                    if is_final_group {
+                        if let Some(primary_name) =
+                            crate::models::resolve_primary_proxy_target_name(&effective_groups)
+                        {
+                            if primary_name != cg.name && user_group_names.contains(primary_name) {
+                                p_refs.push(y_str(primary_name));
+                            }
+                        }
+                        p_refs.push(y_str("DIRECT"));
+                    } else if prefer_direct {
                         p_refs.push(y_str("DIRECT"));
                     }
                     // Prepend user's custom / chained nodes targeting this group so they are 1 click away
@@ -1614,6 +1873,7 @@ fn generate_mihomo_yaml_with_mode_and_report(
                             runtime_dir,
                             &selected_provider_ids,
                             filter_trimmed,
+                            s,
                         )
                     {
                         let helper_name = format!("{} · 自动优选", cg.name);
@@ -1626,7 +1886,16 @@ fn generate_mihomo_yaml_with_mode_and_report(
                             insert(&mut hg, "hidden", y_bool(true));
                             insert(&mut hg, "use", y_seq(selected_providers.clone()));
                             insert(&mut hg, "filter", y_str(filter_trimmed));
-                            insert(&mut hg, "exclude-filter", y_str(EXCLUDE_INFO_REGEX));
+                            let helper_exclude = resolve_auto_exclude_filter(
+                                s,
+                                runtime_dir,
+                                &selected_provider_ids,
+                                &provider_prefix_map,
+                                Some(filter_trimmed),
+                            );
+                            if !helper_exclude.is_empty() {
+                                insert(&mut hg, "exclude-filter", y_str(&helper_exclude));
+                            }
                             let turl = if cg.test_url.trim().is_empty() {
                                 &s.test_url
                             } else {
@@ -1652,7 +1921,7 @@ fn generate_mihomo_yaml_with_mode_and_report(
                             p_refs.push(y_str(cn));
                         }
                     }
-                    if !prefer_direct {
+                    if !prefer_direct && !is_final_group {
                         p_refs.push(y_str("DIRECT"));
                     }
                     insert(&mut g, "proxies", y_seq(p_refs));
@@ -1671,7 +1940,26 @@ fn generate_mihomo_yaml_with_mode_and_report(
                     if !cg.filter.trim().is_empty() {
                         insert(&mut g, "filter", y_str(cg.filter.trim()));
                     }
-                    insert(&mut g, "exclude-filter", y_str(EXCLUDE_INFO_REGEX));
+                    let exclude_filter = if gtype == "select" {
+                        build_effective_info_exclude_regex(
+                            s,
+                            runtime_dir,
+                            &selected_provider_ids,
+                            &provider_prefix_map,
+                        )
+                    } else {
+                        let fp = cg.filter.trim();
+                        resolve_auto_exclude_filter(
+                            s,
+                            runtime_dir,
+                            &selected_provider_ids,
+                            &provider_prefix_map,
+                            if fp.is_empty() { None } else { Some(fp) },
+                        )
+                    };
+                    if !exclude_filter.is_empty() {
+                        insert(&mut g, "exclude-filter", y_str(&exclude_filter));
+                    }
                 } else if g.get(&y_str("proxies")).is_none() {
                     insert(&mut g, "proxies", y_seq(vec![y_str("DIRECT")]));
                 }
@@ -1716,11 +2004,7 @@ fn generate_mihomo_yaml_with_mode_and_report(
     let default_proxy_target = if !has_any_proxy_source {
         "DIRECT"
     } else {
-        effective_groups
-            .iter()
-            .find(|g| g.id != "grp-reject" && g.name != "广告拦截")
-            .map(|g| g.name.as_str())
-            .unwrap_or("DIRECT")
+        crate::models::resolve_fallback_target_name(&effective_groups).unwrap_or("DIRECT")
     };
 
     let has_geoip =
@@ -2397,7 +2681,7 @@ rules:
         let pos_dev_v6 = multi_yaml.find("SRC-IP-CIDR,fd00::50/128,REJECT").unwrap();
         let pos_manual = multi_yaml.find("PROCESS-NAME,Antigravity,AI 服务").unwrap();
         let pos_builtin = multi_yaml.find("RULE-SET,ai-intl,AI 服务").unwrap();
-        let pos_match = multi_yaml.find("MATCH,Proxy 节点选择").unwrap();
+        let pos_match = multi_yaml.find("MATCH,Final 兜底").unwrap();
         assert!(pos_lan < pos_dev_tv, "LAN direct must precede device policy");
         assert!(pos_dev_tv < pos_dev_nas && pos_dev_nas < pos_dev_v6);
         assert!(pos_dev_v6 < pos_manual, "Device policies must precede manual rules");
@@ -2784,5 +3068,232 @@ rules:
             String::from_utf8_lossy(&check.stdout),
             String::from_utf8_lossy(&check.stderr)
         );
+    }
+
+    #[test]
+    fn final_group_decoupled_and_high_rate_avoidance_with_fallback() {
+        let high_re = regex::Regex::new(HIGH_RATE_MULTIPLIER_REGEX).unwrap();
+        for should_match in [
+            "🇭🇰 香港3x流量 01 IEPL",
+            "🇺🇸 美国高倍01 3x流量",
+            "JP Node 2x",
+            "SG 1.5X",
+            "TW 1.05x",
+            "US 10x",
+            "HK ×3 IEPL",
+            "HK x3",
+            "JP 2倍专线",
+            "SG 1.5倍",
+        ] {
+            assert!(high_re.is_match(should_match), "expected high-rate match: {}", should_match);
+        }
+        for should_keep in [
+            "🇭🇰 香港 01 IEPL",
+            "🇯🇵 日本 1x 专线",
+            "🇸🇬 新加坡 1.0x",
+            "🇺🇸 美国 0.5x 低倍",
+            "🇹🇼 台湾 0.2x",
+            "x64 Windows Relay",
+            "Netflix 解锁专线",
+            "Xbox 游戏线路",
+            "🇭🇰 香港低倍 01",
+            "v2.5x test",
+        ] {
+            assert!(!high_re.is_match(should_keep), "unexpected high-rate match: {}", should_keep);
+        }
+
+        let tmp = std::env::temp_dir().join(format!("kaze-final-hr-{}", uuid::Uuid::new_v4().simple()));
+        fs::create_dir_all(tmp.join("providers")).unwrap();
+
+        let sub_yaml = r#"
+proxies:
+  - name: "🇭🇰 香港3x流量 01 IEPL"
+    type: ss
+    server: 1.1.1.1
+    port: 443
+    cipher: aes-128-gcm
+    password: secret
+  - name: "🇯🇵 日本 01 标准"
+    type: ss
+    server: 1.1.1.2
+    port: 443
+    cipher: aes-128-gcm
+    password: secret
+"#;
+        fs::write(tmp.join("providers").join("sub-mixed.yaml"), sub_yaml).unwrap();
+
+        let only_high_yaml = r#"
+proxies:
+  - name: "🇭🇰 香港3x流量 01"
+    type: ss
+    server: 1.1.1.3
+    port: 443
+    cipher: aes-128-gcm
+    password: secret
+"#;
+        fs::write(tmp.join("providers").join("sub-high.yaml"), only_high_yaml).unwrap();
+
+        let mut cfg = AppConfig::default();
+        cfg.proxy_groups = crate::models::default_proxy_groups();
+        // Move "AI 服务" to index 0 to simulate user drag-reordering
+        let ai_pos = cfg.proxy_groups.iter().position(|g| g.id == "grp-ai").unwrap();
+        let ai_grp = cfg.proxy_groups.remove(ai_pos);
+        cfg.proxy_groups.insert(0, ai_grp);
+        cfg.subscriptions.push(crate::models::Subscription {
+            id: "sub-mixed".into(),
+            name: "Mixed".into(),
+            kind: "file".into(),
+            url: "sub-mixed.yaml".into(),
+            role: "primary".into(),
+            enabled: true,
+            interval: 86400,
+            prefix: String::new(),
+            updated_at: None,
+            traffic_info: None,
+            update_proxy: None,
+        });
+
+        let yaml = generate_mihomo_yaml(&cfg, &tmp).unwrap();
+        assert!(yaml.contains("MATCH,Final 兜底"), "MATCH must stay pinned to Final 兜底 after reordering");
+        assert!(yaml.contains("RULE-SET,geoip-cn,DIRECT\n"), "geoip-cn must omit no-resolve");
+        assert!(!yaml.contains("RULE-SET,geoip-cn,DIRECT,no-resolve"));
+        assert!(yaml.contains("DOMAIN-SUFFIX,download.nvidia.com,DIRECT"));
+        assert!(yaml.contains("+.download.nvidia.com"), "direct rule must enter fake-ip-filter");
+
+        let parsed: Value = serde_yaml::from_str(&yaml).unwrap();
+        let groups = parsed.get(&y_str("proxy-groups")).unwrap().as_sequence().unwrap();
+        let final_grp = groups
+            .iter()
+            .find(|g| g.get("name").and_then(|v| v.as_str()) == Some("Final 兜底"))
+            .expect("Final 兜底 missing");
+        let final_proxies: Vec<&str> = final_grp
+            .get("proxies")
+            .unwrap()
+            .as_sequence()
+            .unwrap()
+            .iter()
+            .filter_map(|v| v.as_str())
+            .collect();
+        assert_eq!(final_proxies[0], "Proxy 节点选择");
+        assert_eq!(final_proxies[1], "DIRECT");
+
+        let auto_grp = groups
+            .iter()
+            .find(|g| g.get("name").and_then(|v| v.as_str()) == Some("Auto 自动测速"))
+            .unwrap();
+        let auto_excl = auto_grp.get("exclude-filter").and_then(|v| v.as_str()).unwrap();
+        assert!(auto_excl.contains("高倍"), "Auto group should avoid high-rate nodes when normal nodes exist");
+
+        let proxy_grp = groups
+            .iter()
+            .find(|g| g.get("name").and_then(|v| v.as_str()) == Some("Proxy 节点选择"))
+            .unwrap();
+        let proxy_excl = proxy_grp.get("exclude-filter").and_then(|v| v.as_str()).unwrap();
+        assert!(!proxy_excl.contains("高倍"), "Manual select group must keep high-rate nodes available");
+
+        // Validate generated YAML with real mihomo -t (verifies Go RE2 regex + Final->Proxy acyclicity)
+        let bin = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../src-tauri/binaries")
+            .join(crate::mihomo::MihomoManager::target_sidecar_name());
+        let cfg_path = tmp.join("final-hr.yaml");
+        fs::write(&cfg_path, &yaml).unwrap();
+        let check = Command::new(&bin)
+            .args(["-t", "-d"])
+            .arg(&tmp)
+            .arg("-f")
+            .arg(&cfg_path)
+            .output()
+            .expect("mihomo -t failed");
+        assert!(
+            check.status.success(),
+            "Final + high-rate mihomo -t failed:\n{}\n{}",
+            String::from_utf8_lossy(&check.stdout),
+            String::from_utf8_lossy(&check.stderr)
+        );
+
+        // When subscription has ONLY high-rate nodes, Auto must NOT exclude them
+        cfg.subscriptions[0].id = "sub-high".into();
+        let yaml_only_high = generate_mihomo_yaml(&cfg, &tmp).unwrap();
+        let parsed_high: Value = serde_yaml::from_str(&yaml_only_high).unwrap();
+        let auto_high = parsed_high
+            .get(&y_str("proxy-groups"))
+            .unwrap()
+            .as_sequence()
+            .unwrap()
+            .iter()
+            .find(|g| g.get("name").and_then(|v| v.as_str()) == Some("Auto 自动测速"))
+            .unwrap();
+        let auto_high_excl = auto_high.get("exclude-filter").and_then(|v| v.as_str()).unwrap();
+        assert!(!auto_high_excl.contains("高倍"), "Auto must keep high-rate nodes when no normal nodes exist");
+
+        // Verify info-node filter catches contact/AI-summary pseudo nodes without killing real nodes carrying website ads
+        let info_re = regex::Regex::new(EXCLUDE_INFO_REGEX).unwrap();
+        for fake in [
+            "客服邮箱kefu@rioluii.link",
+            "[RioLU.443 精靈學院] 客服邮箱kefu@rioluii.link",
+            "官网 https://app.rioluiii.link",
+            "[RioLU.443 精靈學院] 官网 https://app.rioluiii.link",
+            "支持AI:新加坡/马来/美国/台湾",
+            "[RioLU.443 精靈學院] 支持AI:新加坡/马来/美国/台湾",
+            "Traffic: 87.73 GB | 150 GB",
+            "Expire: 2026-12-29",
+        ] {
+            assert!(info_re.is_match(fake), "expected info node to be excluded: {}", fake);
+        }
+        for real in [
+            "[RioLU.443 精靈學院] 🇭🇰 香港01 重新导入订阅若失效",
+            "[RioLU.443 精靈學院] 🇭🇰 香港02 官网https://ok.riolu.work",
+            "[RioLU.443 精靈學院] 🇯🇵 日本01 官网https://portal.riolu00.link",
+            "[RioLU.443 精靈學院] 🇯🇵 日本02 官网https://user.riolu.work",
+            "[api-huacloud.dev] 🇺🇸 美国 AI 专线",
+        ] {
+            assert!(!info_re.is_match(real), "real proxy node was wrongly excluded: {}", real);
+        }
+
+        // Verify custom keep / extra exclude keywords (Go RE2 safe)
+        let mut custom_cfg = cfg.clone();
+        custom_cfg.subscriptions[0].id = "sub-1".into();
+        custom_cfg.settings.extra_exclude_keywords = vec!["测试节点".into(), "foo.bar".into()];
+        custom_cfg.settings.keep_node_keywords = vec!["过期".into()];
+        let custom_dir = std::env::temp_dir().join(format!("kaze_test_keep_{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(custom_dir.join("providers")).unwrap();
+        fs::write(
+            custom_dir.join("providers").join("sub-1.yaml"),
+            "proxies:\n  - {name: '🇭🇰 香港正常', type: ss, server: 1.1.1.1, port: 443, cipher: aes-128-gcm, password: p}\n  - {name: '过期提示', type: ss, server: 1.1.1.1, port: 443, cipher: aes-128-gcm, password: p}\n  - {name: '客服邮箱kefu@rioluii.link', type: ss, server: 1.1.1.1, port: 443, cipher: aes-128-gcm, password: p}\n  - {name: '测试节点 01', type: ss, server: 1.1.1.1, port: 443, cipher: aes-128-gcm, password: p}\n",
+        )
+        .unwrap();
+        let custom_yaml = generate_mihomo_yaml(&custom_cfg, &custom_dir).unwrap();
+        let parsed_custom: Value = serde_yaml::from_str(&custom_yaml).unwrap();
+        let custom_proxy = parsed_custom
+            .get(&y_str("proxy-groups"))
+            .unwrap()
+            .as_sequence()
+            .unwrap()
+            .iter()
+            .find(|g| g.get("name").and_then(|v| v.as_str()) == Some("Proxy 节点选择"))
+            .unwrap();
+        let custom_excl = custom_proxy.get("exclude-filter").and_then(|v| v.as_str()).unwrap();
+        let custom_re = regex::Regex::new(custom_excl).unwrap();
+        assert!(!custom_re.is_match("过期提示"), "keep keyword must rescue matching node");
+        assert!(custom_re.is_match("客服邮箱kefu@rioluii.link"), "info node must stay excluded");
+        assert!(custom_re.is_match("测试节点 01"), "extra exclude keyword must hide node");
+        let custom_cfg_path = custom_dir.join("config.yaml");
+        fs::write(&custom_cfg_path, &custom_yaml).unwrap();
+        let custom_check = std::process::Command::new(&bin)
+            .args(["-t", "-d"])
+            .arg(&custom_dir)
+            .arg("-f")
+            .arg(&custom_cfg_path)
+            .output()
+            .expect("mihomo -t custom filter failed");
+        assert!(
+            custom_check.status.success(),
+            "custom filter mihomo -t failed:\n{}\n{}",
+            String::from_utf8_lossy(&custom_check.stdout),
+            String::from_utf8_lossy(&custom_check.stderr)
+        );
+        let _ = fs::remove_dir_all(&custom_dir);
+
+        let _ = fs::remove_dir_all(&tmp);
     }
 }

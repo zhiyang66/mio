@@ -170,6 +170,79 @@ pub fn migrate_config_in_place(cfg: &mut AppConfig) -> bool {
                 }
             }
         }
+    }
+
+    // Schema v4 migration:
+    // 1. Add dedicated "Final 兜底" group so MATCH is decoupled from GFW and immune to drag-reordering.
+    // 2. Remove `no_resolve` from trailing `builtin-cn-ip` (geoip-cn) so CN-IP domains resolve and go DIRECT.
+    // 3. Add common GPU/driver update CDN direct rules so Akamai/CDN geo-routing picks domestic mirrors.
+    if cfg.config_schema_version < 4 {
+        let has_builtin_rules = cfg.rules.iter().any(|r| r.id.starts_with("builtin-"));
+        if has_builtin_rules {
+            if let Some(cn_ip) = cfg.rules.iter_mut().find(|r| r.id == "builtin-cn-ip") {
+                if cn_ip.rule_type == "RULE-SET" && cn_ip.payload == "geoip-cn" {
+                    cn_ip.no_resolve = false;
+                    cn_ip.comment = "中国大陆 IP 段默认直连（允许域名解析以兜底大陆 CDN）".to_string();
+                }
+            }
+
+            let defaults = default_rules();
+            let driver_rule_ids = [
+                "builtin-nvidia-download-com",
+                "builtin-nvidia-download-cn",
+                "builtin-nvidia-ota-downloads",
+                "builtin-amd-drivers",
+                "builtin-intel-downloadmirror",
+            ];
+            let existing_rule_ids: HashSet<String> =
+                cfg.rules.iter().map(|r| r.id.clone()).collect();
+            let missing_driver_rules: Vec<_> = driver_rule_ids
+                .iter()
+                .filter(|id| !existing_rule_ids.contains(**id))
+                .filter_map(|id| defaults.iter().find(|r| r.id == *id).cloned())
+                .collect();
+            if !missing_driver_rules.is_empty() {
+                let anchor = cfg
+                    .rules
+                    .iter()
+                    .position(|r| r.id == "builtin-steam-cn")
+                    .map(|idx| idx + 1)
+                    .or_else(|| cfg.rules.iter().position(|r| r.id == "builtin-cn-domain"))
+                    .or_else(|| cfg.rules.iter().position(|r| r.id == "builtin-gfw"))
+                    .unwrap_or(cfg.rules.len());
+                for (offset, rule) in missing_driver_rules.into_iter().enumerate() {
+                    cfg.rules.insert(anchor + offset, rule);
+                }
+            }
+        }
+
+        let has_final = cfg
+            .proxy_groups
+            .iter()
+            .any(|g| g.id == "grp-final" || g.name == "Final 兜底");
+        let has_proxy_group = cfg
+            .proxy_groups
+            .iter()
+            .any(|g| g.id == "grp-proxy" || g.name == "Proxy 节点选择");
+        if !cfg.proxy_groups.is_empty() && has_proxy_group && !has_final {
+            if let Some(final_group) = default_proxy_groups()
+                .into_iter()
+                .find(|g| g.id == "grp-final")
+            {
+                let insert_pos = cfg
+                    .proxy_groups
+                    .iter()
+                    .position(|g| g.id == "grp-reject" || g.name == "广告拦截")
+                    .or_else(|| {
+                        cfg.proxy_groups
+                            .iter()
+                            .position(|g| g.id == "grp-failover" || g.name == "自动容灾")
+                    })
+                    .unwrap_or(cfg.proxy_groups.len());
+                cfg.proxy_groups.insert(insert_pos, final_group);
+            }
+        }
+
         cfg.config_schema_version = CURRENT_CONFIG_SCHEMA_VERSION;
         migrated = true;
     }
@@ -341,5 +414,97 @@ mod tests {
             cfg.rules.iter().find(|r| r.id == "builtin-google").unwrap().action,
             "Proxy 节点选择"
         );
+    }
+
+    #[test]
+    fn schema_v4_migrates_final_group_geoip_cn_and_driver_rules() {
+        let mut legacy_groups = default_proxy_groups();
+        legacy_groups.retain(|g| g.id != "grp-final");
+        let mut legacy_rules = default_rules();
+        legacy_rules.retain(|r| {
+            !matches!(
+                r.id.as_str(),
+                "builtin-nvidia-download-com"
+                    | "builtin-nvidia-download-cn"
+                    | "builtin-nvidia-ota-downloads"
+                    | "builtin-amd-drivers"
+                    | "builtin-intel-downloadmirror"
+            )
+        });
+        legacy_rules
+            .iter_mut()
+            .find(|r| r.id == "builtin-cn-ip")
+            .unwrap()
+            .no_resolve = true;
+
+        let mut cfg = AppConfig {
+            subscription_changes: Default::default(),
+            config_schema_version: 3,
+            settings: Default::default(),
+            subscriptions: vec![Subscription {
+                id: "sub-1".into(),
+                name: "Test".into(),
+                kind: "http".into(),
+                url: "https://example.com/sub".into(),
+                role: "primary".into(),
+                enabled: true,
+                interval: 86400,
+                prefix: String::new(),
+                updated_at: None,
+                traffic_info: None,
+                update_proxy: None,
+            }],
+            proxy_groups: legacy_groups,
+            rules: legacy_rules,
+            device_policies: Vec::new(),
+            custom_nodes: Vec::new(),
+            webdav: Default::default(),
+            global_override: Default::default(),
+        };
+
+        assert!(migrate_config_in_place(&mut cfg));
+        assert_eq!(cfg.config_schema_version, CURRENT_CONFIG_SCHEMA_VERSION);
+        assert!(cfg.settings.avoid_high_rate_in_auto);
+
+        let final_idx = cfg
+            .proxy_groups
+            .iter()
+            .position(|g| g.id == "grp-final")
+            .expect("grp-final should be added");
+        let reject_idx = cfg
+            .proxy_groups
+            .iter()
+            .position(|g| g.id == "grp-reject")
+            .expect("grp-reject should exist");
+        assert!(final_idx < reject_idx);
+        assert_eq!(cfg.proxy_groups[final_idx].name, "Final 兜底");
+
+        let cn_ip = cfg.rules.iter().find(|r| r.id == "builtin-cn-ip").unwrap();
+        assert!(!cn_ip.no_resolve, "geoip-cn must resolve domains to catch CN CDNs");
+
+        let idx_nv = cfg
+            .rules
+            .iter()
+            .position(|r| r.id == "builtin-nvidia-download-com")
+            .expect("nvidia direct rule missing");
+        let idx_cn_dom = cfg
+            .rules
+            .iter()
+            .position(|r| r.id == "builtin-cn-domain")
+            .unwrap();
+        assert!(idx_nv < idx_cn_dom);
+        assert!(cfg.rules.iter().any(|r| r.id == "builtin-nvidia-download-cn"));
+        assert!(cfg.rules.iter().any(|r| r.id == "builtin-nvidia-ota-downloads"));
+        assert!(cfg.rules.iter().any(|r| r.id == "builtin-amd-drivers"));
+        assert!(cfg.rules.iter().any(|r| r.id == "builtin-intel-downloadmirror"));
+
+        // Re-running migration is idempotent and preserves user manual edits
+        cfg.rules
+            .iter_mut()
+            .find(|r| r.id == "builtin-cn-ip")
+            .unwrap()
+            .no_resolve = true;
+        assert!(!migrate_config_in_place(&mut cfg));
+        assert!(cfg.rules.iter().find(|r| r.id == "builtin-cn-ip").unwrap().no_resolve);
     }
 }

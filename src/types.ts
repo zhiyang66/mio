@@ -41,6 +41,9 @@ export interface AppSettings {
   autoCloseConnections?: boolean;
   testUrl: string;
   urlTestInterval?: number;
+  avoidHighRateInAuto?: boolean;
+  extraExcludeKeywords?: string[];
+  keepNodeKeywords?: string[];
   theme: ThemeMode;
   bypassDomains: string[];
   useClientRules: boolean;
@@ -212,6 +215,22 @@ export interface TunPermissionInfo {
   hintCommand?: string | null;
 }
 
+export interface PortConflictInfo {
+  expectedPort: number;
+  actualPort: number;
+  ownerPid?: number | null;
+  ownerName?: string | null;
+  message: string;
+}
+
+export interface EnvironmentCheckItem {
+  id: string;
+  severity: "warn" | "info" | "ok" | string;
+  title: string;
+  detail: string;
+  fixCommand?: string | null;
+}
+
 export interface CoreStatus {
   running: boolean;
   version?: string | null;
@@ -222,6 +241,7 @@ export interface CoreStatus {
   pid?: number | null;
   startedAt?: number | null;
   lastError?: string | null;
+  portConflict?: PortConflictInfo | null;
   tunPermission: TunPermissionInfo;
 }
 
@@ -277,12 +297,44 @@ export interface SubscriptionTrafficInfo {
   source?: string | null;
 }
 
+export interface FilteredNodeItem {
+  name: string;
+  provider: string;
+  reason: string;
+}
+
 export interface ProxiesOverview {
   groups: ProxyGroupItem[];
   totalNodes: number;
   providers: Record<string, number>;
   subscriptionInfos?: Record<string, SubscriptionTrafficInfo>;
   allNodes?: ProxyNodeItem[];
+  filteredNodes?: FilteredNodeItem[];
+}
+
+export interface DnsLeakServer {
+  ip: string;
+  country?: string | null;
+  isp?: string | null;
+}
+
+export interface LeakTestResult {
+  testedAt: number;
+  proxyExitIp?: string | null;
+  proxyExitCountry?: string | null;
+  directExitIp?: string | null;
+  directExitCountry?: string | null;
+  dnsServers: DnsLeakServer[];
+  dnsLeak?: boolean | null;
+  dnsNote?: string | null;
+  ipv6AddressDirect?: string | null;
+  ipv6AddressProxy?: string | null;
+  ipv6Leak?: boolean | null;
+  webrtcMappedIp?: string | null;
+  webrtcLeak?: boolean | null;
+  webrtcNote?: string | null;
+  riskLevel: "safe" | "warn" | "unknown" | string;
+  summary: string;
 }
 
 export interface TrafficSnapshot {

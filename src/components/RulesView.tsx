@@ -24,6 +24,7 @@ import type {
   CustomProxyGroup,
   CustomRule,
   DevicePolicy,
+  LeakTestResult,
   RouteTestResult,
   RuleProviderItem,
   RuleSetGlobalMatch,
@@ -220,6 +221,35 @@ export function RulesView({
   const [testedContext, setTestedContext] = useState<string>("");
   const [routeError, setRouteError] = useState<string | null>(null);
   const routeSeqRef = useRef(0);
+
+  // DNS / IPv6 / WebRTC leak test state
+  const [leakOpen, setLeakOpen] = useState(false);
+  const [leakTesting, setLeakTesting] = useState(false);
+  const [leakResult, setLeakResult] = useState<LeakTestResult | null>(null);
+  const [leakError, setLeakError] = useState<string | null>(null);
+  const leakSeqRef = useRef(0);
+
+  const runLeakCheck = async () => {
+    const seq = ++leakSeqRef.current;
+    setLeakOpen(true);
+    setLeakTesting(true);
+    setLeakError(null);
+    try {
+      const res = await api.runLeakTest();
+      if (leakSeqRef.current === seq) {
+        setLeakResult(res);
+      }
+    } catch (e) {
+      if (leakSeqRef.current === seq) {
+        setLeakError(String(e));
+        setLeakResult(null);
+      }
+    } finally {
+      if (leakSeqRef.current === seq) {
+        setLeakTesting(false);
+      }
+    }
+  };
 
   const runRouteTest = async (overrideTarget?: string) => {
     const target = (overrideTarget ?? routeTarget).trim();
@@ -561,6 +591,23 @@ export function RulesView({
         </div>
 
         <div className="rule-priority-actions">
+          {!isOpenWrt && (
+            <button
+              type="button"
+              className={`mode-status-pill ${leakOpen ? "active" : ""}`}
+              onClick={() => {
+                if (!leakOpen && !leakResult && !leakTesting) {
+                  void runLeakCheck();
+                } else {
+                  setLeakOpen((v) => !v);
+                }
+              }}
+              title="一键检测 DNS、IPv6 与 WebRTC (UDP STUN) 是否存在泄露风险"
+            >
+              <ShieldCheck size={13} style={{ color: "var(--primary)" }} />
+              <span>隐私泄露检测</span>
+            </button>
+          )}
           <button
             type="button"
             className={`mode-status-pill ${routeOpen ? "active" : ""}`}
@@ -584,6 +631,182 @@ export function RulesView({
           </button>
         </div>
       </section>
+
+      {/* Expandable Privacy / Leak Check Card */}
+      {!isOpenWrt && leakOpen && (
+        <section aria-label="DNS / IPv6 / WebRTC 泄露检测" className="card route-tester-card">
+          <div className="route-tester-head">
+            <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+              <ShieldCheck size={15} style={{ color: "var(--primary)" }} />
+              <span style={{ fontWeight: 600, fontSize: 13.5 }}>DNS / IPv6 / WebRTC 泄露检测</span>
+              {leakResult && !leakTesting && (
+                <span
+                  className={`badge ${
+                    leakResult.riskLevel === "safe"
+                      ? "badge-success"
+                      : leakResult.riskLevel === "warn"
+                        ? "badge-warning"
+                        : "badge-neutral"
+                  }`}
+                >
+                  {leakResult.riskLevel === "safe"
+                    ? "未发现泄露"
+                    : leakResult.riskLevel === "warn"
+                      ? "存在泄露风险"
+                      : "结果不完整"}
+                </span>
+              )}
+            </div>
+            <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+              <button
+                type="button"
+                className="btn btn-primary btn-sm"
+                disabled={leakTesting}
+                onClick={() => void runLeakCheck()}
+              >
+                {leakTesting ? (
+                  <Loader2 size={13} className="is-spinning" />
+                ) : (
+                  <RefreshCw size={13} />
+                )}
+                <span>{leakTesting ? "探测中…" : "重新检测"}</span>
+              </button>
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm"
+                aria-label="收起泄露检测"
+                onClick={() => setLeakOpen(false)}
+              >
+                <X size={13} />
+              </button>
+            </div>
+          </div>
+
+          {leakError && <div className="form-error-banner">{leakError}</div>}
+
+          {leakResult && (
+            <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+              <div style={{ fontSize: 12.5, color: "var(--text-sub)", lineHeight: 1.5 }}>
+                {leakResult.summary}
+              </div>
+              <div
+                style={{
+                  display: "grid",
+                  gridTemplateColumns: "repeat(auto-fit, minmax(210px, 1fr))",
+                  gap: 8,
+                }}
+              >
+                <div className="sub-inset-box" style={{ gap: 4 }}>
+                  <div style={{ fontSize: 11.5, color: "var(--text-sub)" }}>代理出口 / 直连出口</div>
+                  <div className="mono" style={{ fontSize: 12.5 }}>
+                    代理：{leakResult.proxyExitIp || "未获取"}
+                    {leakResult.proxyExitCountry ? ` (${leakResult.proxyExitCountry})` : ""}
+                  </div>
+                  <div className="mono" style={{ fontSize: 12, color: "var(--text-sub)" }}>
+                    直连：{leakResult.directExitIp || "未获取"}
+                    {leakResult.directExitCountry ? ` (${leakResult.directExitCountry})` : ""}
+                  </div>
+                </div>
+
+                <div className="sub-inset-box" style={{ gap: 4 }}>
+                  <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 6 }}>
+                    <span style={{ fontSize: 11.5, color: "var(--text-sub)" }}>DNS 解析器</span>
+                    <span
+                      className={`badge ${
+                        leakResult.dnsLeak === false
+                          ? "badge-success"
+                          : leakResult.dnsLeak === true
+                            ? "badge-warning"
+                            : "badge-neutral"
+                      }`}
+                      style={{ fontSize: 10.5 }}
+                    >
+                      {leakResult.dnsLeak === false
+                        ? "正常"
+                        : leakResult.dnsLeak === true
+                          ? "疑似泄露"
+                          : "未知"}
+                    </span>
+                  </div>
+                  {leakResult.dnsServers.length > 0 ? (
+                    leakResult.dnsServers.map((s) => (
+                      <div key={s.ip} className="mono" style={{ fontSize: 12.5 }}>
+                        {s.ip}
+                        {s.country ? ` · ${s.country}` : ""}
+                      </div>
+                    ))
+                  ) : (
+                    <div style={{ fontSize: 12, color: "var(--text-sub)" }}>未探测到 DNS 解析器</div>
+                  )}
+                  {leakResult.dnsNote && (
+                    <div style={{ fontSize: 11.5, color: "var(--text-sub)", lineHeight: 1.45 }}>
+                      {leakResult.dnsNote}
+                    </div>
+                  )}
+                </div>
+
+                <div className="sub-inset-box" style={{ gap: 4 }}>
+                  <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 6 }}>
+                    <span style={{ fontSize: 11.5, color: "var(--text-sub)" }}>IPv6 泄露</span>
+                    <span
+                      className={`badge ${
+                        leakResult.ipv6Leak === false
+                          ? "badge-success"
+                          : leakResult.ipv6Leak === true
+                            ? "badge-warning"
+                            : "badge-neutral"
+                      }`}
+                      style={{ fontSize: 10.5 }}
+                    >
+                      {leakResult.ipv6Leak === false
+                        ? "未泄露"
+                        : leakResult.ipv6Leak === true
+                          ? "疑似绕过"
+                          : "未知"}
+                    </span>
+                  </div>
+                  <div className="mono" style={{ fontSize: 12, overflowWrap: "anywhere" }}>
+                    直连：{leakResult.ipv6AddressDirect || "无公网 IPv6"}
+                  </div>
+                  <div className="mono" style={{ fontSize: 12, color: "var(--text-sub)", overflowWrap: "anywhere" }}>
+                    代理：{leakResult.ipv6AddressProxy || "无公网 IPv6"}
+                  </div>
+                </div>
+
+                <div className="sub-inset-box" style={{ gap: 4 }}>
+                  <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 6 }}>
+                    <span style={{ fontSize: 11.5, color: "var(--text-sub)" }}>WebRTC (UDP STUN)</span>
+                    <span
+                      className={`badge ${
+                        leakResult.webrtcLeak === false
+                          ? "badge-success"
+                          : leakResult.webrtcLeak === true
+                            ? "badge-warning"
+                            : "badge-neutral"
+                      }`}
+                      style={{ fontSize: 10.5 }}
+                    >
+                      {leakResult.webrtcLeak === false
+                        ? "一致"
+                        : leakResult.webrtcLeak === true
+                          ? "暴露直连"
+                          : "未知"}
+                    </span>
+                  </div>
+                  <div className="mono" style={{ fontSize: 12.5 }}>
+                    {leakResult.webrtcMappedIp || "未获取"}
+                  </div>
+                  {leakResult.webrtcNote && (
+                    <div style={{ fontSize: 11.5, color: "var(--text-sub)", lineHeight: 1.45 }}>
+                      {leakResult.webrtcNote}
+                    </div>
+                  )}
+                </div>
+              </div>
+            </div>
+          )}
+        </section>
+      )}
 
       {/* Expandable Route Simulation Diagnostics Bar */}
       {routeOpen && (

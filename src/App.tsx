@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { isPhysicalNode } from "./lib/proxyNodes";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { listen } from "@tauri-apps/api/event";
@@ -28,29 +28,67 @@ import { Sidebar, type DesktopPlatform } from "./components/Sidebar";
 import { Titlebar } from "./components/Titlebar";
 import { SubscriptionSummary } from "./components/SubscriptionSummary";
 import { HomeView } from "./components/HomeView";
-import { ProxiesView } from "./components/ProxiesView";
-import { SubscriptionsView } from "./components/SubscriptionsView";
-import { ConnectionsView } from "./components/ConnectionsView";
-import { RulesView } from "./components/RulesView";
-import { DevicesView } from "./components/DevicesView";
-import { LogsView } from "./components/LogsView";
-import { DevicePolicyModal } from "./components/DevicePolicyModal";
-import { SettingsView } from "./components/SettingsView";
-import { GroupModal } from "./components/GroupModal";
-import { RuleModal } from "./components/RuleModal";
-import { RuleSetViewerModal } from "./components/RuleSetViewerModal";
-import { YamlEditorModal } from "./components/YamlEditorModal";
-import { ImportLocalModal } from "./components/ImportLocalModal";
-import { UpdateModal } from "./components/UpdateModal";
-import { CustomNodeModal, type ChainPresetKind } from "./components/CustomNodeModal";
-import { NodeProbeModal } from "./components/NodeProbeModal";
-import { LogsModal } from "./components/LogsModal";
 import { Modal } from "./components/Modal";
-import { GenYamlModal } from "./components/GenYamlModal";
 import {
   ConfirmDangerModal,
   ConfirmDeleteModal,
 } from "./components/ConfirmModals";
+import type { ChainPresetKind } from "./components/CustomNodeModal";
+
+const ProxiesView = lazy(() =>
+  import("./components/ProxiesView").then((m) => ({ default: m.ProxiesView }))
+);
+const SubscriptionsView = lazy(() =>
+  import("./components/SubscriptionsView").then((m) => ({ default: m.SubscriptionsView }))
+);
+const ConnectionsView = lazy(() =>
+  import("./components/ConnectionsView").then((m) => ({ default: m.ConnectionsView }))
+);
+const RulesView = lazy(() =>
+  import("./components/RulesView").then((m) => ({ default: m.RulesView }))
+);
+const DevicesView = lazy(() =>
+  import("./components/DevicesView").then((m) => ({ default: m.DevicesView }))
+);
+const LogsView = lazy(() =>
+  import("./components/LogsView").then((m) => ({ default: m.LogsView }))
+);
+const SettingsView = lazy(() =>
+  import("./components/SettingsView").then((m) => ({ default: m.SettingsView }))
+);
+const DevicePolicyModal = lazy(() =>
+  import("./components/DevicePolicyModal").then((m) => ({ default: m.DevicePolicyModal }))
+);
+const GroupModal = lazy(() =>
+  import("./components/GroupModal").then((m) => ({ default: m.GroupModal }))
+);
+const RuleModal = lazy(() =>
+  import("./components/RuleModal").then((m) => ({ default: m.RuleModal }))
+);
+const RuleSetViewerModal = lazy(() =>
+  import("./components/RuleSetViewerModal").then((m) => ({ default: m.RuleSetViewerModal }))
+);
+const YamlEditorModal = lazy(() =>
+  import("./components/YamlEditorModal").then((m) => ({ default: m.YamlEditorModal }))
+);
+const ImportLocalModal = lazy(() =>
+  import("./components/ImportLocalModal").then((m) => ({ default: m.ImportLocalModal }))
+);
+const UpdateModal = lazy(() =>
+  import("./components/UpdateModal").then((m) => ({ default: m.UpdateModal }))
+);
+const CustomNodeModal = lazy(() =>
+  import("./components/CustomNodeModal").then((m) => ({ default: m.CustomNodeModal }))
+);
+const NodeProbeModal = lazy(() =>
+  import("./components/NodeProbeModal").then((m) => ({ default: m.NodeProbeModal }))
+);
+const LogsModal = lazy(() =>
+  import("./components/LogsModal").then((m) => ({ default: m.LogsModal }))
+);
+const GenYamlModal = lazy(() =>
+  import("./components/GenYamlModal").then((m) => ({ default: m.GenYamlModal }))
+);
 import type {
   AppSettings,
   AppStateSnapshot,
@@ -786,7 +824,21 @@ export function App() {
 
   const resolveDefaultProxyTarget = (): string => {
     if (state?.config.settings.useClientRules) {
-      return state.config.proxyGroups[0]?.name || "DIRECT";
+      const groups = state.config.proxyGroups;
+      return (
+        groups.find((g) => g.id === "grp-proxy" || g.name === "Proxy 节点选择")
+          ?.name ||
+        groups.find(
+          (g) =>
+            g.id !== "grp-reject" &&
+            g.name !== "广告拦截" &&
+            g.id !== "grp-final" &&
+            g.name !== "Final 兜底"
+        )?.name ||
+        groups.find((g) => g.id !== "grp-reject" && g.name !== "广告拦截")
+          ?.name ||
+        "DIRECT"
+      );
     }
     return (
       proxies.groups.find(
@@ -1383,6 +1435,75 @@ export function App() {
         />
 
         <main className="workspace">
+          {state.core.portConflict && (
+            <div
+              className="alert-warning-callout"
+              role="alert"
+              style={{
+                marginBottom: 12,
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "space-between",
+                gap: 12,
+                flexWrap: "wrap",
+              }}
+            >
+              <div style={{ display: "flex", alignItems: "flex-start", gap: 9, minWidth: 0, flex: 1 }}>
+                <AlertCircle size={16} style={{ flexShrink: 0, marginTop: 2, color: "var(--warning-fg)" }} />
+                <div style={{ minWidth: 0 }}>
+                  <div style={{ fontWeight: 600, fontSize: 13, marginBottom: 2 }}>
+                    代理端口冲突告警（期望 {state.core.portConflict.expectedPort} / 实际 {state.core.portConflict.actualPort}）
+                  </div>
+                  <div style={{ fontSize: 12, lineHeight: 1.5, overflowWrap: "anywhere" }}>
+                    {state.core.portConflict.message}
+                  </div>
+                </div>
+              </div>
+              <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-sm"
+                  onClick={() => navigateTab("settings")}
+                >
+                  前往更换端口
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-primary btn-sm"
+                  onClick={() =>
+                    void api
+                      .restartCore()
+                      .then((next) => {
+                        setState(next);
+                        notify("已尝试重新启动内核并重新校验端口");
+                      })
+                      .catch((err) => notify(String(err), true))
+                  }
+                >
+                  <RotateCcw size={12} />
+                  <span>重试重启</span>
+                </button>
+              </div>
+            </div>
+          )}
+          <Suspense
+            fallback={
+              <section
+                className="card"
+                style={{
+                  padding: 48,
+                  display: "flex",
+                  alignItems: "center",
+                  justifyContent: "center",
+                  gap: 8,
+                  color: "var(--text-sub)",
+                }}
+              >
+                <Loader2 size={16} className="is-spinning" />
+                <span>正在加载页面…</span>
+              </section>
+            }
+          >
           {tab === "home" && (
             <HomeView
               systemProcesses={systemProcesses}
@@ -1474,6 +1595,14 @@ export function App() {
               }
               onGoSubscriptions={() => navigateTab("subscriptions")}
               onProbeNode={(n) => setProbeNodeName(n)}
+              onKeepFilteredNode={(nodeName) => {
+                const current = settings.keepNodeKeywords ?? [];
+                if (current.includes(nodeName)) return;
+                void handleUpdateSettings({
+                  ...settings,
+                  keepNodeKeywords: [...current, nodeName],
+                }).then(() => notify(`已保留节点「${nodeName}」并重载配置`));
+              }}
             />
           )}
 
@@ -1840,10 +1969,13 @@ export function App() {
               }
             />
           )}
+          </Suspense>
         </main>
       </div>
 
       {/* Modals */}
+      <Suspense fallback={null}>
+      {updateModalOpen && (
       <UpdateModal
         open={updateModalOpen}
         runtimeMode={runtimeMode}
@@ -1934,7 +2066,9 @@ export function App() {
             .catch((err) => notify(String(err), true))
         }
       />
+      )}
 
+      {groupModalOpen && (
       <GroupModal
         open={groupModalOpen}
         urlTestInterval={settings.urlTestInterval ?? 3600}
@@ -1964,8 +2098,9 @@ export function App() {
           })
         }
       />
+      )}
 
-      {runtimeMode !== "openwrt" && (
+      {runtimeMode !== "openwrt" && Boolean(viewingRuleset) && (
         <RuleSetViewerModal
           open={Boolean(viewingRuleset)}
           rulesetName={viewingRuleset?.name ?? null}
@@ -1987,6 +2122,7 @@ export function App() {
         />
       )}
 
+      {ruleModalOpen && (
       <RuleModal
         open={ruleModalOpen}
         initial={editingRule}
@@ -2015,8 +2151,9 @@ export function App() {
           })
         }
       />
+      )}
 
-      {runtimeMode === "openwrt" && (
+      {runtimeMode === "openwrt" && deviceModalOpen && (
         <DevicePolicyModal
           open={deviceModalOpen}
           initial={editingDevice?.policy ?? null}
@@ -2035,6 +2172,7 @@ export function App() {
         />
       )}
 
+      {Boolean(customNodeModal) && (
       <CustomNodeModal
         open={Boolean(customNodeModal)}
         editing={customNodeModal?.editing ?? null}
@@ -2055,12 +2193,15 @@ export function App() {
           );
         }}
       />
+      )}
 
+      {Boolean(probeNodeName) && (
       <NodeProbeModal
         open={Boolean(probeNodeName)}
         nodeName={probeNodeName}
         onClose={() => setProbeNodeName(null)}
       />
+      )}
 
       <Modal
         open={updatedIds.length > 0 || failedIds.length > 0}
@@ -2121,6 +2262,7 @@ export function App() {
             ))}
         </div>
       </Modal>
+      {yamlModalOpen && (
       <YamlEditorModal
         open={yamlModalOpen}
         payload={yamlPayload}
@@ -2134,7 +2276,9 @@ export function App() {
           notify("YAML 配置已校验保存并重载内核");
         }}
       />
+      )}
 
+      {importLocalOpen && (
       <ImportLocalModal
         open={importLocalOpen}
         onClose={() => setImportLocalOpen(false)}
@@ -2146,6 +2290,7 @@ export function App() {
           notify(`已导入本地配置 ${params.name}`);
         }}
       />
+      )}
 
       <Modal
         open={Boolean(tunWarning)}
@@ -2225,6 +2370,7 @@ export function App() {
         }}
       />
 
+      {logsModalOpen && (
       <LogsModal
         open={logsModalOpen}
         configPath={state.core.configPath}
@@ -2246,12 +2392,16 @@ export function App() {
             .catch((err) => notify(String(err), true))
         }
       />
+      )}
 
+      {Boolean(genYamlPreview) && (
       <GenYamlModal
         content={genYamlPreview}
         configPath={state.core.configPath}
         onClose={() => setGenYamlPreview(null)}
       />
+      )}
+      </Suspense>
 
       {toast && (
         <div

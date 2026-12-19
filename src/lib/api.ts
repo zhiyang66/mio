@@ -14,9 +14,11 @@ import type {
   CustomRule,
   DevicePolicy,
   DownloadedUpdateResult,
+  EnvironmentCheckItem,
   GlobalOverrideConfig,
   GlobalOverrideValidationResult,
   LanDeviceItem,
+  LeakTestResult,
   LocalApiStatus,
   LogEntry,
   NodeExitProbeResult,
@@ -266,6 +268,9 @@ let previewState: AppStateSnapshot = {
       autoCloseConnections: true,
       testUrl: "https://www.gstatic.com/generate_204",
       urlTestInterval: 3600,
+      avoidHighRateInAuto: true,
+      extraExcludeKeywords: [],
+      keepNodeKeywords: [],
       theme: "light",
       bypassDomains: ["localhost", "127.0.0.0/8", "10.0.0.0/8", "192.168.0.0/16"],
       useClientRules: true,
@@ -377,6 +382,16 @@ let previewState: AppStateSnapshot = {
         subscriptionIds: [],
         filter: "(?i)日本|新加坡|美国|台湾|JP|SG|US|TW",
         comment: "Antigravity / ChatGPT / Claude / Gemini / Google 全家桶海外原生线路",
+      },
+      {
+        id: "grp-final",
+        name: "Final 兜底",
+        groupType: "select",
+        testUrl: "https://www.gstatic.com/generate_204",
+        interval: 300,
+        subscriptionIds: [],
+        filter: "",
+        comment: "未命中任何规则的漏网流量兜底开关（独立于 GFW 与拖拽排序）",
       },
     ],
     rules: [
@@ -993,6 +1008,9 @@ export const api = {
   },
   async tunPreflight(): Promise<string | null> {
     return isTauri() ? invoke<string | null>("tun_preflight") : null;
+  },
+  async getEnvironmentChecks(): Promise<EnvironmentCheckItem[]> {
+    return isTauri() ? invoke<EnvironmentCheckItem[]>("get_environment_checks") : [];
   },
   async openHotspotSettings(): Promise<void> {
     if (isTauri()) await this.openExternalUrl("ms-settings:network-mobilehotspot");
@@ -2258,6 +2276,29 @@ export const api = {
         { id: "disney", name: "Disney+", status: "ok", detail: "可正常访问", latencyMs: 155 },
       ],
       checkedAt: new Date().toTimeString().slice(0, 8),
+    };
+  },
+
+  async runLeakTest(): Promise<LeakTestResult> {
+    if (isTauri()) return invoke<LeakTestResult>("run_leak_test");
+    await new Promise((r) => window.setTimeout(r, 550));
+    return {
+      testedAt: Math.floor(Date.now() / 1000),
+      proxyExitIp: "23.160.192.42",
+      proxyExitCountry: "US",
+      directExitIp: "114.242.198.41",
+      directExitCountry: "CN",
+      dnsServers: [{ ip: "172.68.146.12", country: "United States" }],
+      dnsLeak: false,
+      dnsNote: "预览模式示例：已通过模拟 TUN 路径探测递归 DNS 出口。",
+      ipv6AddressDirect: null,
+      ipv6AddressProxy: null,
+      ipv6Leak: false,
+      webrtcMappedIp: "23.160.192.42",
+      webrtcLeak: false,
+      webrtcNote: "预览模式示例：UDP STUN 映射地址与代理出口一致。",
+      riskLevel: "safe",
+      summary: "未发现明显的 DNS / IPv6 / WebRTC 泄露。",
     };
   },
 

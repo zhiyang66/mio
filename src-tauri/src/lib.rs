@@ -8,8 +8,9 @@ use kaze_core::mihomo::MihomoManager;
 use kaze_core::models::{
     AppConfig, AppSettings, AppStateSnapshot, AppUpdateInfo, BackupExportResult,
     BackupInspectResult, BackupScopes, ConnectionsSnapshot, CoreUpdateInfo, CoreUpgradeResult,
-    CustomNode, CustomProxyGroup, CustomRule, DownloadedUpdateResult, GlobalOverrideConfig,
-    GlobalOverrideValidationResult, LocalApiStatus, LogEntry, NodeExitProbeResult,
+    CustomNode, CustomProxyGroup, CustomRule, DownloadedUpdateResult, EnvironmentCheckItem,
+    GlobalOverrideConfig, GlobalOverrideValidationResult, LeakTestResult, LocalApiStatus,
+    LogEntry, NodeExitProbeResult,
     ParsedNodePreview, ProxiesOverview, RouteTestRequest, RouteTestResult, RuleProviderItem,
     RuleSetEntriesPage, RuleSetGlobalMatch, Subscription, SubscriptionInspection,
     SubscriptionYamlPayload, SystemAppProcess, TrafficSnapshot, WebDavSyncConfig,
@@ -299,6 +300,13 @@ async fn tun_preflight() -> Option<String> {
     {
         None
     }
+}
+
+#[tauri::command]
+async fn get_environment_checks() -> Vec<EnvironmentCheckItem> {
+    tokio::task::spawn_blocking(kaze_core::diagnostics::environment_health_checks)
+        .await
+        .unwrap_or_default()
 }
 
 #[tauri::command]
@@ -1134,6 +1142,15 @@ async fn probe_node_exit(
 }
 
 #[tauri::command]
+async fn run_leak_test(state: State<'_, AppState>) -> Result<LeakTestResult, String> {
+    state
+        .service
+        .run_leak_test()
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
 async fn export_backup(
     state: State<'_, AppState>,
     scopes: BackupScopes,
@@ -1393,6 +1410,9 @@ pub fn run() {
     };
 
     let app = tauri::Builder::default()
+        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+            show_main_window(app);
+        }))
         .manage(app_state)
         .setup(move |app| {
             if let Some(main_win) = app.get_webview_window("main") {
@@ -1662,6 +1682,20 @@ pub fn run() {
                         &boot_cfg.settings.bypass_domains,
                     );
                 }
+                #[cfg(windows)]
+                {
+                    let env_checks =
+                        tokio::task::spawn_blocking(kaze_core::diagnostics::environment_health_checks)
+                            .await
+                            .unwrap_or_default();
+                    for item in env_checks {
+                        if item.severity == "warn" {
+                            core_boot
+                                .push_log("warn", format!("环境检查 [{}]：{}", item.title, item.detail))
+                                .await;
+                        }
+                    }
+                }
                 {
                     let st = app_handle_boot.state::<AppState>();
                     let hook_app = app_handle_boot.clone();
@@ -1754,6 +1788,7 @@ pub fn run() {
             set_mode,
             toggle_system_proxy,
             tun_preflight,
+            get_environment_checks,
             toggle_tun,
             grant_tun_permission,
             toggle_autostart,
@@ -1812,6 +1847,7 @@ pub fn run() {
             probe_outbound,
             node_details,
             probe_node_exit,
+            run_leak_test,
             export_backup,
             inspect_backup,
             import_backup,

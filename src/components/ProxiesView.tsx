@@ -1,13 +1,15 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { Suspense, lazy, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import {
   Activity,
   ChevronDown,
+  Filter,
   FolderPlus,
   Globe2,
   GripVertical,
   Loader2,
   Pencil,
+  RotateCcw,
   Rss,
   ShieldCheck,
   Zap,
@@ -21,7 +23,9 @@ import {
   splitNodePrefix,
 } from "../lib/proxyNodes";
 import { HelpTip } from "./HelpTip";
-import { GlobeView } from "./GlobeView";
+const GlobeView = lazy(() =>
+  import("./GlobeView").then((m) => ({ default: m.GlobeView }))
+);
 import { SelectMenu, type SelectOption } from "./SelectMenu";
 import { SlidingTabs } from "./SlidingTabs";
 import { useNodeMenu } from "./useNodeMenu";
@@ -65,6 +69,7 @@ interface ProxiesViewProps {
   onReorderSingleGroups: (subId: string, names: string[]) => void;
   onGoSubscriptions: () => void;
   onProbeNode?: (nodeName: string) => void;
+  onKeepFilteredNode?: (nodeName: string) => void;
 }
 
 type ProxiesSubView = "groups" | "radar";
@@ -172,12 +177,22 @@ function buildGroupHitInfo(
       }
     }
 
-    const isPrimaryFallback =
-      customMeta?.id === "grp-proxy" ||
-      name === "Proxy 节点选择" ||
-      customGroups.find((g) => g.groupType === "select")?.name === name;
+    const hasDedicatedFinal = customGroups.some(
+      (g) => g.id === "grp-final" || g.name === "Final 兜底"
+    );
+    const isFinalGroup =
+      customMeta?.id === "grp-final" || name === "Final 兜底";
+    const isPrimaryFallback = hasDedicatedFinal
+      ? isFinalGroup
+      : customMeta?.id === "grp-proxy" ||
+        name === "Proxy 节点选择" ||
+        customGroups.find((g) => g.groupType === "select")?.name === name;
     if (isPrimaryFallback) {
-      pushTag("兜底流量（未命中直连/专线的境外站点）");
+      pushTag(
+        isFinalGroup
+          ? "MATCH 兜底流量（未命中任何规则的网站、CDN 与下载）"
+          : "兜底流量（未命中直连/专线的境外站点）"
+      );
     }
 
     if (platforms.length > 0) {
@@ -364,8 +379,10 @@ export function ProxiesView({
   onReorderSingleGroups,
   onGoSubscriptions,
   onProbeNode,
+  onKeepFilteredNode,
 }: ProxiesViewProps) {
   const [subView, setSubView] = useState<ProxiesSubView>("groups");
+  const [filteredPanelOpen, setFilteredPanelOpen] = useState(false);
 
   useEffect(() => {
     onGlobeActiveChange?.(subView === "radar");
@@ -590,23 +607,32 @@ export function ProxiesView({
       </section>
 
       {subView === "radar" ? (
-        <GlobeView
-          proxies={proxies}
-          subscriptions={subscriptions}
-          running={running}
-          windowVisible={windowVisible}
-          runtimeMode={runtimeMode}
-          connections={connections}
-          traffic={traffic}
-          searchQuery={searchQuery}
-          testingNodes={testingNodes}
-          healthTestProgress={healthTestProgress}
-          onTestAllHealth={onTestAllHealth}
-          onSelectProxy={onSelectProxy}
-          onTestSingle={onTestSingle}
-          onProbeNode={onProbeNode}
-          onGoSubscriptions={onGoSubscriptions}
-        />
+        <Suspense
+          fallback={
+            <section className="card" style={{ padding: 48, display: "flex", alignItems: "center", justifyContent: "center", gap: 8, color: "var(--text-sub)" }}>
+              <Loader2 size={16} className="is-spinning" />
+              <span>正在加载全球节点雷达…</span>
+            </section>
+          }
+        >
+          <GlobeView
+            proxies={proxies}
+            subscriptions={subscriptions}
+            running={running}
+            windowVisible={windowVisible}
+            runtimeMode={runtimeMode}
+            connections={connections}
+            traffic={traffic}
+            searchQuery={searchQuery}
+            testingNodes={testingNodes}
+            healthTestProgress={healthTestProgress}
+            onTestAllHealth={onTestAllHealth}
+            onSelectProxy={onSelectProxy}
+            onTestSingle={onTestSingle}
+            onProbeNode={onProbeNode}
+            onGoSubscriptions={onGoSubscriptions}
+          />
+        </Suspense>
       ) : !hasEnabledSubs || proxies.groups.length === 0 ? (
         <section className="card empty-state-box">
           <span className="empty-state-icon">
@@ -1184,6 +1210,91 @@ export function ProxiesView({
             </section>
           );
         })
+      )}
+
+      {/* Collapsible preview of auto-filtered info / custom-excluded nodes */}
+      {subView === "groups" && (proxies.filteredNodes?.length ?? 0) > 0 && (
+        <section aria-label="已自动过滤节点" className="card" style={{ padding: "10px 14px" }}>
+          <button
+            type="button"
+            style={{
+              width: "100%",
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "space-between",
+              gap: 10,
+              background: "transparent",
+              border: "none",
+              padding: "2px 0",
+              cursor: "pointer",
+              color: "var(--text)",
+              fontSize: 13,
+              fontWeight: 600,
+            }}
+            onClick={() => setFilteredPanelOpen((v) => !v)}
+          >
+            <span style={{ display: "inline-flex", alignItems: "center", gap: 8 }}>
+              <Filter size={14} style={{ color: "var(--text-sub)" }} />
+              <span>已自动过滤节点 ({proxies.filteredNodes!.length})</span>
+              <span style={{ fontSize: 11.5, fontWeight: 400, color: "var(--text-sub)" }}>
+                点击展开核对，误杀节点可一键保留
+              </span>
+            </span>
+            <ChevronDown
+              size={15}
+              style={{
+                color: "var(--text-sub)",
+                transform: filteredPanelOpen ? "rotate(180deg)" : "none",
+                transition: "transform 0.16s ease",
+              }}
+            />
+          </button>
+          {filteredPanelOpen && (
+            <div style={{ marginTop: 10, display: "flex", flexDirection: "column", gap: 6 }}>
+              {proxies.filteredNodes!.map((item) => (
+                <div
+                  key={`${item.provider}-${item.name}`}
+                  style={{
+                    display: "flex",
+                    alignItems: "center",
+                    justifyContent: "space-between",
+                    gap: 10,
+                    padding: "7px 10px",
+                    borderRadius: 8,
+                    background: "var(--surface-2, var(--bg-soft))",
+                    border: "1px solid var(--border)",
+                    flexWrap: "wrap",
+                  }}
+                >
+                  <div style={{ display: "flex", alignItems: "center", gap: 8, minWidth: 0, flex: 1, flexWrap: "wrap" }}>
+                    <span className="mono" style={{ fontSize: 12.5, color: "var(--text)", overflowWrap: "anywhere" }}>
+                      {item.name}
+                    </span>
+                    {item.provider && (
+                      <span className="badge badge-neutral" style={{ fontSize: 11 }}>
+                        {item.provider}
+                      </span>
+                    )}
+                    <span className="badge badge-neutral" style={{ fontSize: 11, color: "var(--text-sub)" }}>
+                      {item.reason}
+                    </span>
+                  </div>
+                  {onKeepFilteredNode && (
+                    <button
+                      type="button"
+                      className="btn btn-secondary btn-sm"
+                      title="将该节点加入强制保留列表并重载配置"
+                      onClick={() => onKeepFilteredNode(item.name)}
+                    >
+                      <RotateCcw size={12} />
+                      <span>保留</span>
+                    </button>
+                  )}
+                </div>
+              ))}
+            </div>
+          )}
+        </section>
       )}
 
       {/* Sleek 1x custom floating drag pill */}

@@ -4,7 +4,8 @@ use crate::models::{
     AppConfig, AppSettings, AppStateSnapshot, AppUpdateInfo, BackupExportResult,
     BackupInspectResult, BackupScopes, ConnectionsSnapshot, CoreUpdateInfo, CustomNode,
     CustomProxyGroup, CustomRule, DevicePolicy, DownloadedUpdateResult, GlobalOverrideConfig,
-    GlobalOverrideValidationResult, LogEntry, NodeExitProbeResult, ParsedNodePreview,
+    GlobalOverrideValidationResult, LeakTestResult, LogEntry, NodeExitProbeResult,
+    ParsedNodePreview,
     ProxiesOverview, RouteTestRequest, RouteTestResult, RuleProviderItem, Subscription,
     SubscriptionInspection, SubscriptionYamlPayload, TrafficSnapshot, TunPermissionInfo,
     WebDavSyncConfig, WebDavSyncResult, WebDavTestResult,
@@ -251,6 +252,9 @@ impl AppService {
             || old.ipv6 != new_cfg.settings.ipv6
             || old.test_url != new_cfg.settings.test_url
             || old.url_test_interval != new_cfg.settings.url_test_interval
+            || old.avoid_high_rate_in_auto != new_cfg.settings.avoid_high_rate_in_auto
+            || old.extra_exclude_keywords != new_cfg.settings.extra_exclude_keywords
+            || old.keep_node_keywords != new_cfg.settings.keep_node_keywords
             || old.use_client_rules != new_cfg.settings.use_client_rules
             || old.active_single_sub_id != new_cfg.settings.active_single_sub_id
             || old.log_level != new_cfg.settings.log_level
@@ -2155,6 +2159,13 @@ impl AppService {
     pub async fn probe_node_exit(&self, node_name: &str) -> ServiceResult<NodeExitProbeResult> {
         let cfg = self.config.lock().await.clone();
         diagnostics::probe_node_exit(&cfg, &self.core, node_name)
+            .await
+            .map_err(|e| ServiceError::bad_gateway(e.to_string()))
+    }
+
+    pub async fn run_leak_test(&self) -> ServiceResult<LeakTestResult> {
+        let cfg = self.config.lock().await.clone();
+        diagnostics::run_leak_test(&cfg, &self.core)
             .await
             .map_err(|e| ServiceError::bad_gateway(e.to_string()))
     }

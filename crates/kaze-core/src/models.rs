@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
-pub const CURRENT_CONFIG_SCHEMA_VERSION: u32 = 3;
+pub const CURRENT_CONFIG_SCHEMA_VERSION: u32 = 4;
 
 fn default_url_test_interval() -> u64 {
     3600
@@ -59,6 +59,12 @@ pub struct AppSettings {
     pub test_url: String,
     #[serde(default = "default_url_test_interval")]
     pub url_test_interval: u64,
+    #[serde(default = "default_true")]
+    pub avoid_high_rate_in_auto: bool,
+    #[serde(default)]
+    pub extra_exclude_keywords: Vec<String>,
+    #[serde(default)]
+    pub keep_node_keywords: Vec<String>,
     pub theme: String, // "light" | "dark"
     pub bypass_domains: Vec<String>,
     #[serde(default = "default_true")]
@@ -110,6 +116,9 @@ impl Default for AppSettings {
             auto_check_update: true,
             update_check_interval_mins: 60,
             url_test_interval: default_url_test_interval(),
+            avoid_high_rate_in_auto: true,
+            extra_exclude_keywords: Vec::new(),
+            keep_node_keywords: Vec::new(),
             test_url: "https://www.gstatic.com/generate_204".to_string(),
             theme: "light".to_string(),
             bypass_domains: vec![
@@ -295,6 +304,17 @@ pub fn default_proxy_groups() -> Vec<CustomProxyGroup> {
             filter: "(?i)(香港|日本|韩国|新加坡|台湾|HK|JP|KR|SG|TW|Hong\\s*Kong|Japan|Korea|Singapore|Taiwan|🇭🇰|🇯🇵|🇰🇷|🇸🇬|🇹🇼)"
                 .to_string(),
             comment: "Steam 商店与国际游戏服务（仅展示港日韩新台低延迟节点，国内下载 CDN 优先直连）".to_string(),
+        },
+        CustomProxyGroup {
+            id: "grp-final".to_string(),
+            name: "Final 兜底".to_string(),
+            group_type: "select".to_string(),
+            test_url: "https://www.gstatic.com/generate_204".to_string(),
+            interval: 300,
+            subscription_ids: Vec::new(),
+            selected_nodes: Vec::new(),
+            filter: String::new(),
+            comment: "未命中任何规则的漏网流量兜底开关（独立于 GFW 与拖拽排序），可一键切换 Proxy 节点选择 或 DIRECT 直连".to_string(),
         },
         CustomProxyGroup {
             id: "grp-reject".to_string(),
@@ -549,6 +569,51 @@ pub fn default_rules() -> Vec<CustomRule> {
             no_resolve: false,
         },
         CustomRule {
+            id: "builtin-nvidia-download-com".to_string(),
+            rule_type: "DOMAIN-SUFFIX".to_string(),
+            payload: "download.nvidia.com".to_string(),
+            action: "DIRECT".to_string(),
+            enabled: true,
+            comment: "NVIDIA 驱动官方 CDN 直连（确保就近调度国内节点，避免耗流量与断流）".to_string(),
+            no_resolve: false,
+        },
+        CustomRule {
+            id: "builtin-nvidia-download-cn".to_string(),
+            rule_type: "DOMAIN-SUFFIX".to_string(),
+            payload: "download.nvidia.cn".to_string(),
+            action: "DIRECT".to_string(),
+            enabled: true,
+            comment: "NVIDIA 驱动国内 CDN 直连".to_string(),
+            no_resolve: false,
+        },
+        CustomRule {
+            id: "builtin-nvidia-ota-downloads".to_string(),
+            rule_type: "DOMAIN-SUFFIX".to_string(),
+            payload: "ota-downloads.nvidia.com".to_string(),
+            action: "DIRECT".to_string(),
+            enabled: true,
+            comment: "NVIDIA App / 组件官方更新包直连".to_string(),
+            no_resolve: false,
+        },
+        CustomRule {
+            id: "builtin-amd-drivers".to_string(),
+            rule_type: "DOMAIN-SUFFIX".to_string(),
+            payload: "drivers.amd.com".to_string(),
+            action: "DIRECT".to_string(),
+            enabled: true,
+            comment: "AMD 显卡驱动官方 CDN 直连".to_string(),
+            no_resolve: false,
+        },
+        CustomRule {
+            id: "builtin-intel-downloadmirror".to_string(),
+            rule_type: "DOMAIN-SUFFIX".to_string(),
+            payload: "downloadmirror.intel.com".to_string(),
+            action: "DIRECT".to_string(),
+            enabled: true,
+            comment: "Intel 驱动与工具官方镜像直连".to_string(),
+            no_resolve: false,
+        },
+        CustomRule {
             id: "builtin-steam".to_string(),
             rule_type: "RULE-SET".to_string(),
             payload: "steam".to_string(),
@@ -599,10 +664,36 @@ pub fn default_rules() -> Vec<CustomRule> {
             payload: "geoip-cn".to_string(),
             action: "DIRECT".to_string(),
             enabled: true,
-            comment: "中国大陆 IP 段默认直连（跳过 DNS）".to_string(),
-            no_resolve: true,
+            comment: "中国大陆 IP 段默认直连（允许域名解析以兜底大陆 CDN）".to_string(),
+            no_resolve: false,
         },
     ]
+}
+
+pub fn resolve_primary_proxy_target_name(groups: &[CustomProxyGroup]) -> Option<&str> {
+    groups
+        .iter()
+        .find(|g| g.id == "grp-proxy" || g.name == "Proxy 节点选择")
+        .or_else(|| {
+            groups.iter().find(|g| {
+                g.id != "grp-reject"
+                    && g.name != "广告拦截"
+                    && g.id != "grp-final"
+                    && g.name != "Final 兜底"
+            })
+        })
+        .or_else(|| groups.iter().find(|g| g.id != "grp-reject" && g.name != "广告拦截"))
+        .map(|g| g.name.as_str())
+}
+
+pub fn resolve_fallback_target_name(groups: &[CustomProxyGroup]) -> Option<&str> {
+    groups
+        .iter()
+        .find(|g| g.id == "grp-final" || g.name == "Final 兜底")
+        .or_else(|| resolve_primary_proxy_target_name(groups).and_then(|name| {
+            groups.iter().find(|g| g.name == name)
+        }))
+        .map(|g| g.name.as_str())
 }
 
 pub fn is_builtin_group_id(id: &str) -> bool {
@@ -618,6 +709,7 @@ pub fn is_builtin_group_id(id: &str) -> bool {
             | "grp-dev"
             | "grp-apple-ms"
             | "grp-games"
+            | "grp-final"
             | "grp-reject"
     )
 }
@@ -955,6 +1047,29 @@ pub struct TunPermissionInfo {
     pub hint_command: Option<String>,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct PortConflictInfo {
+    pub expected_port: u16,
+    pub actual_port: u16,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner_pid: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner_name: Option<String>,
+    pub message: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct EnvironmentCheckItem {
+    pub id: String,
+    pub severity: String, // "warn" | "info" | "ok"
+    pub title: String,
+    pub detail: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fix_command: Option<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CoreStatus {
@@ -968,6 +1083,8 @@ pub struct CoreStatus {
     pub pid: Option<u32>,
     pub started_at: Option<i64>,
     pub last_error: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub port_conflict: Option<PortConflictInfo>,
     pub tun_permission: TunPermissionInfo,
 }
 
@@ -1014,6 +1131,15 @@ pub struct ProxyGroupItem {
     pub nodes: Vec<ProxyNodeItem>,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct FilteredNodeItem {
+    pub name: String,
+    #[serde(default)]
+    pub provider: String,
+    pub reason: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProxiesOverview {
@@ -1024,6 +1150,52 @@ pub struct ProxiesOverview {
     pub subscription_infos: HashMap<String, SubscriptionTrafficInfo>,
     #[serde(default)]
     pub all_nodes: Vec<ProxyNodeItem>,
+    #[serde(default)]
+    pub filtered_nodes: Vec<FilteredNodeItem>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct DnsLeakServer {
+    pub ip: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub country: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub isp: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LeakTestResult {
+    pub tested_at: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub proxy_exit_ip: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub proxy_exit_country: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub direct_exit_ip: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub direct_exit_country: Option<String>,
+    #[serde(default)]
+    pub dns_servers: Vec<DnsLeakServer>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dns_leak: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dns_note: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ipv6_address_direct: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ipv6_address_proxy: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ipv6_leak: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub webrtc_mapped_ip: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub webrtc_leak: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub webrtc_note: Option<String>,
+    pub risk_level: String,
+    pub summary: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]

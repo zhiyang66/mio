@@ -1,7 +1,8 @@
 use crate::config_gen;
 use crate::models::{
-    AppConfig, ConnectionItem, ConnectionsSnapshot, CoreStatus, LogEntry, ProxiesOverview,
-    ProxyGroupItem, ProxyNodeItem, SubscriptionTrafficInfo, TrafficSnapshot, TunPermissionInfo,
+    AppConfig, ConnectionItem, ConnectionsSnapshot, CoreStatus, FilteredNodeItem, LogEntry,
+    PortConflictInfo, ProxiesOverview, ProxyGroupItem, ProxyNodeItem, SubscriptionTrafficInfo,
+    TrafficSnapshot, TunPermissionInfo,
 };
 use crate::traffic_stats::{TrafficStatsSnapshot, TrafficStatsStore};
 use crate::{store, sub_fetch};
@@ -227,6 +228,7 @@ pub struct MihomoManager {
     last_error: Arc<Mutex<Option<String>>>,
     version: Arc<Mutex<Option<String>>>,
     started_at: Arc<Mutex<Option<i64>>>,
+    port_conflict: Arc<Mutex<Option<PortConflictInfo>>>,
     delays: Arc<Mutex<crate::delay_cache::DelayCache>>,
     node_providers: Arc<Mutex<HashMap<String, String>>>,
     active_ctrl: Arc<Mutex<Option<(String, String, bool)>>>,
@@ -262,6 +264,7 @@ impl MihomoManager {
             last_error: Arc::new(Mutex::new(None)),
             version: Arc::new(Mutex::new(None)),
             started_at: Arc::new(Mutex::new(None)),
+            port_conflict: Arc::new(Mutex::new(None)),
             delays: Arc::new(Mutex::new(crate::delay_cache::DelayCache::load())),
             node_providers: Arc::new(Mutex::new(HashMap::new())),
             active_ctrl: Arc::new(Mutex::new(None)),
@@ -459,6 +462,11 @@ impl MihomoManager {
                 None
             },
             last_error: self.last_error.lock().await.clone(),
+            port_conflict: if running {
+                self.port_conflict.lock().await.clone()
+            } else {
+                None
+            },
             tun_permission,
         }
     }
@@ -653,6 +661,8 @@ impl MihomoManager {
                     cfg.settings.enable_tun,
                 ));
                 self.start_connection_tracker(base_url, auth_header).await;
+                self.verify_mixed_port_binding(cfg).await;
+                self.spawn_provider_healthcheck_warmup(cfg);
                 self.push_log("info", format!("Mihomo 就绪 ({})", ver))
                     .await;
                 return Ok(());
@@ -785,6 +795,7 @@ impl MihomoManager {
 
     async fn stop_unlocked(&self) -> Result<()> {
         self.stop_connection_tracker().await;
+        *self.port_conflict.lock().await = None;
         let ctrl_info = self.active_ctrl.lock().await.take();
         let maybe_child = self.child.lock().await.take();
         if let Some(mut ch) = maybe_child {
@@ -938,7 +949,102 @@ impl MihomoManager {
             cfg.settings.enable_tun,
         ));
         self.push_log("info", "配置已热重载生效").await;
+        self.verify_mixed_port_binding(cfg).await;
+        self.spawn_provider_healthcheck_warmup(cfg);
         Ok(())
+    }
+
+    async fn fetch_runtime_mixed_port(&self, cfg: &AppConfig) -> Option<u16> {
+        let url = format!("{}/configs", Self::base_url(cfg));
+        let resp = self
+            .http
+            .get(&url)
+            .header("Authorization", Self::auth_header(cfg))
+            .timeout(Duration::from_secs(3))
+            .send()
+            .await
+            .ok()?;
+        if !resp.status().is_success() {
+            return None;
+        }
+        let val: Value = resp.json().await.ok()?;
+        val.get("mixed-port")
+            .and_then(|v| v.as_u64())
+            .and_then(|p| u16::try_from(p).ok())
+    }
+
+    async fn verify_mixed_port_binding(&self, cfg: &AppConfig) {
+        let expected = cfg.settings.mixed_port;
+        if expected == 0 {
+            *self.port_conflict.lock().await = None;
+            return;
+        }
+        let Some(actual) = self.fetch_runtime_mixed_port(cfg).await else {
+            return;
+        };
+        if actual == expected {
+            *self.port_conflict.lock().await = None;
+            return;
+        }
+        let own_pid = self.is_running().await.1;
+        let owner = tokio::task::spawn_blocking(move || detect_tcp_port_owner(expected, own_pid))
+            .await
+            .ok()
+            .flatten();
+        let conflict = build_port_conflict(expected, actual, owner);
+        self.push_log("warn", conflict.message.clone()).await;
+        *self.port_conflict.lock().await = Some(conflict);
+    }
+
+    fn spawn_provider_healthcheck_warmup(&self, cfg: &AppConfig) {
+        if is_openwrt_runtime() {
+            return;
+        }
+        let base_url = Self::base_url(cfg);
+        let auth_header = Self::auth_header(cfg);
+        let http = self.http.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(350)).await;
+            let url = format!("{}/providers/proxies", base_url);
+            let Ok(resp) = http
+                .get(&url)
+                .header("Authorization", &auth_header)
+                .timeout(Duration::from_secs(4))
+                .send()
+                .await
+            else {
+                return;
+            };
+            if !resp.status().is_success() {
+                return;
+            }
+            let Ok(val) = resp.json::<Value>().await else {
+                return;
+            };
+            let Some(providers) = val.get("providers").and_then(|v| v.as_object()) else {
+                return;
+            };
+            for (name, p) in providers {
+                let vtype = p
+                    .get("vehicleType")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("");
+                if !matches!(vtype, "File" | "HTTP") {
+                    continue;
+                }
+                let hc_url = format!(
+                    "{}/providers/proxies/{}/healthcheck",
+                    base_url,
+                    urlencoding::encode(name)
+                );
+                let _ = http
+                    .get(&hc_url)
+                    .header("Authorization", &auth_header)
+                    .timeout(Duration::from_secs(12))
+                    .send()
+                    .await;
+            }
+        });
     }
 
     pub async fn patch_mode(&self, cfg: &AppConfig, mode: &str) -> Result<()> {
@@ -1124,6 +1230,7 @@ impl MihomoManager {
                 providers: provider_counts,
                 subscription_infos,
                 all_nodes: cached_nodes,
+                filtered_nodes: Vec::new(),
             });
         }
 
@@ -1435,22 +1542,14 @@ impl MihomoManager {
             });
         }
 
-        let exclude_re = regex::Regex::new(config_gen::EXCLUDE_INFO_REGEX).ok();
         let mut all_nodes: Vec<ProxyNodeItem> = Vec::new();
         let mut seen_all_nodes: std::collections::HashSet<String> =
             std::collections::HashSet::new();
+        let mut filtered_nodes: Vec<FilteredNodeItem> = Vec::new();
+        let mut seen_filtered_nodes: std::collections::HashSet<String> =
+            std::collections::HashSet::new();
 
-        let mut push_physical_node = |nname: &str| {
-            if exclude_re
-                .as_ref()
-                .map(|re| re.is_match(nname))
-                .unwrap_or(false)
-            {
-                return;
-            }
-            if !seen_all_nodes.insert(nname.to_string()) {
-                return;
-            }
+        let mut push_physical_node = |nname: &str, provider_label: &str| {
             let nobj = proxies_map.get(nname);
             let node_type = nobj
                 .and_then(|o| o.get("type"))
@@ -1473,6 +1572,19 @@ impl MihomoManager {
             ) {
                 return;
             }
+            if let Some(reason) = config_gen::classify_node_filter(nname, &cfg.settings) {
+                if seen_filtered_nodes.insert(nname.to_string()) {
+                    filtered_nodes.push(FilteredNodeItem {
+                        name: nname.to_string(),
+                        provider: provider_label.to_string(),
+                        reason,
+                    });
+                }
+                return;
+            }
+            if !seen_all_nodes.insert(nname.to_string()) {
+                return;
+            }
             let (delay, alive) = extract_delay_and_alive(nobj);
             let (subscription_id, subscription_name) = node_source(nname);
             all_nodes.push(ProxyNodeItem {
@@ -1491,20 +1603,22 @@ impl MihomoManager {
         for sub in &cfg.subscriptions {
             if let Some(list) = provider_ordered_nodes.get(&sub.id) {
                 for nname in list {
-                    push_physical_node(nname);
+                    push_physical_node(nname, &sub.name);
                 }
             }
         }
-        for list in provider_ordered_nodes.values() {
+        for (pid, list) in &provider_ordered_nodes {
+            let label = sub_name_by_id.get(pid.as_str()).copied().unwrap_or(pid.as_str());
             for nname in list {
-                push_physical_node(nname);
+                push_physical_node(nname, label);
             }
         }
         // Exclusive profiles can mix top-level proxies and external providers.
         if single.is_some() || provider_ordered_nodes.is_empty() {
+            let single_label = single.map(|s| s.name.as_str()).unwrap_or("");
             for (name, entry) in &proxies_map {
                 if entry.get("all").is_none() && !custom_sources.contains_key(name.as_str()) {
-                    push_physical_node(name);
+                    push_physical_node(name, single_label);
                 }
             }
         }
@@ -1564,6 +1678,7 @@ impl MihomoManager {
             providers: provider_counts,
             subscription_infos,
             all_nodes,
+            filtered_nodes,
         };
         self.delays.lock().await.restore(cfg, &mut result, &node_provider_map);
         Ok(result)
@@ -2806,5 +2921,123 @@ mod tests {
         mgr.stop().await.expect("stop failed");
         let _ = std::fs::remove_dir_all(&tmp);
     }
+
+    #[test]
+    fn port_conflict_helpers_parse_owner_and_format_message() {
+        let sample = "\
+  TCP    0.0.0.0:7897           0.0.0.0:0              LISTENING       4321
+  TCP    127.0.0.1:19097        0.0.0.0:0              LISTENING       9999
+  TCP    127.0.0.1:7897         127.0.0.1:51234        ESTABLISHED     8888
+";
+        assert_eq!(parse_netstat_listener_pid(sample, 7897, Some(9999)), Some(4321));
+        assert_eq!(parse_netstat_listener_pid(sample, 7897, Some(4321)), None);
+        assert_eq!(parse_netstat_listener_pid(sample, 19198, None), None);
+
+        let c = build_port_conflict(7897, 0, Some((4321, Some("verge-mihomo.exe".to_string()))));
+        assert_eq!(c.expected_port, 7897);
+        assert_eq!(c.actual_port, 0);
+        assert!(c.message.contains("verge-mihomo.exe"));
+        assert!(c.message.contains("4321"));
+
+        let c_unknown = build_port_conflict(7897, 0, None);
+        assert!(c_unknown.message.contains("7897"));
+        assert!(c_unknown.message.contains("更换代理端口"));
+    }
+}
+
+pub(crate) fn build_port_conflict(
+    expected_port: u16,
+    actual_port: u16,
+    owner: Option<(u32, Option<String>)>,
+) -> PortConflictInfo {
+    let (owner_pid, owner_name) = match owner {
+        Some((pid, name)) => (Some(pid), name),
+        None => (None, None),
+    };
+    let message = match (&owner_name, owner_pid) {
+        (Some(name), Some(pid)) => format!(
+            "混合代理端口 {} 未成功监听（当前实际端口: {}），疑似被进程 {} (PID {}) 占用。请关闭冲突进程或在设置中更换代理端口。",
+            expected_port, actual_port, name, pid
+        ),
+        (None, Some(pid)) => format!(
+            "混合代理端口 {} 未成功监听（当前实际端口: {}），疑似被 PID {} 占用。请关闭冲突进程或在设置中更换代理端口。",
+            expected_port, actual_port, pid
+        ),
+        _ => format!(
+            "混合代理端口 {} 未成功监听（当前实际端口: {}），可能与其他本地代理或系统保留端口冲突。请在设置中更换代理端口后重试。",
+            expected_port, actual_port
+        ),
+    };
+    PortConflictInfo {
+        expected_port,
+        actual_port,
+        owner_pid,
+        owner_name,
+        message,
+    }
+}
+
+#[cfg(any(windows, test))]
+pub(crate) fn parse_netstat_listener_pid(
+    output: &str,
+    port: u16,
+    exclude_pid: Option<u32>,
+) -> Option<u32> {
+    let suffix = format!(":{}", port);
+    for line in output.lines() {
+        let cols: Vec<&str> = line.split_whitespace().collect();
+        if cols.len() < 5 {
+            continue;
+        }
+        if !cols[0].eq_ignore_ascii_case("TCP") {
+            continue;
+        }
+        if !cols[1].ends_with(&suffix) {
+            continue;
+        }
+        if !cols[3].eq_ignore_ascii_case("LISTENING") {
+            continue;
+        }
+        if let Ok(pid) = cols[4].parse::<u32>() {
+            if pid > 0 && Some(pid) != exclude_pid {
+                return Some(pid);
+            }
+        }
+    }
+    None
+}
+
+#[cfg(windows)]
+fn detect_tcp_port_owner(port: u16, exclude_pid: Option<u32>) -> Option<(u32, Option<String>)> {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x08000000;
+    let out = std::process::Command::new("netstat")
+        .args(["-ano", "-p", "tcp"])
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()
+        .ok()?;
+    let text = String::from_utf8_lossy(&out.stdout);
+    let pid = parse_netstat_listener_pid(&text, port, exclude_pid)?;
+    let name = std::process::Command::new("tasklist")
+        .args(["/FI", &format!("PID eq {}", pid), "/FO", "CSV", "/NH"])
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()
+        .ok()
+        .and_then(|o| {
+            let line = String::from_utf8_lossy(&o.stdout);
+            let first = line.lines().next()?.trim();
+            if !first.starts_with('"') {
+                return None;
+            }
+            let end = first[1..].find('"')?;
+            let proc_name = first[1..1 + end].trim();
+            (!proc_name.is_empty()).then(|| proc_name.to_string())
+        });
+    Some((pid, name))
+}
+
+#[cfg(not(windows))]
+fn detect_tcp_port_owner(_port: u16, _exclude_pid: Option<u32>) -> Option<(u32, Option<String>)> {
+    None
 }
 

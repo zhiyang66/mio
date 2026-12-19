@@ -1461,29 +1461,11 @@ pub fn run() {
 
     let app = builder
         .setup(move |app| {
-            #[cfg(target_os = "linux")]
-            ensure_linux_desktop_icon();
-
-            let mut initial_cfg = store::load_config().unwrap_or_default();
-            let reconciled_autostart =
-                autostart::reconcile_on_startup(initial_cfg.settings.launch_at_login);
-            if initial_cfg.settings.launch_at_login != reconciled_autostart {
-                initial_cfg.settings.launch_at_login = reconciled_autostart;
-                let _ = store::save_config(&initial_cfg);
-            }
-            let config_arc = Arc::new(Mutex::new(initial_cfg.clone()));
-            let core_arc = Arc::new(MihomoManager::new());
-            let service = AppService::new(config_arc.clone(), core_arc.clone());
-            let local_api = LocalApiManager::new();
-            let tray_arc = Arc::new(Mutex::new(None));
-            let skip_exit_arc = Arc::new(AtomicBool::new(false));
-
-            app.manage(AppState {
-                service,
-                local_api: local_api.clone(),
-                tray: tray_arc.clone(),
-                skip_exit_cleanup: skip_exit_arc.clone(),
-            });
+            let st = app.state::<AppState>();
+            let initial_cfg = tauri::async_runtime::block_on(st.service.config_clone());
+            let tray_arc = st.tray.clone();
+            let config_arc = st.service.config.clone();
+            let core_arc = st.service.core.clone();
 
             if let Some(main_win) = app.get_webview_window("main") {
                 if let Ok(win_icon) =
@@ -1947,10 +1929,37 @@ pub fn run() {
         .build(tauri::generate_context!())
         .expect("error while building Mihomo Desktop application");
 
-    let cleanup_core = app.state::<AppState>().service.core.clone();
-    let cleanup_local_api = app.state::<AppState>().local_api.clone();
-    let cleanup_cfg = app.state::<AppState>().service.config.clone();
-    let cleanup_skip = app.state::<AppState>().skip_exit_cleanup.clone();
+    // Initialize persistent config & AppState strictly AFTER `.build()` returns (where
+    // `tauri-plugin-single-instance` has already acquired the lock and exited any duplicate
+    // instance) and strictly BEFORE `app.run()` creates the webview window & runs `.setup()`.
+    #[cfg(target_os = "linux")]
+    ensure_linux_desktop_icon();
+
+    let mut initial_cfg = store::load_config().unwrap_or_default();
+    let reconciled_autostart =
+        autostart::reconcile_on_startup(initial_cfg.settings.launch_at_login);
+    if initial_cfg.settings.launch_at_login != reconciled_autostart {
+        initial_cfg.settings.launch_at_login = reconciled_autostart;
+        let _ = store::save_config(&initial_cfg);
+    }
+    let config_arc = Arc::new(Mutex::new(initial_cfg));
+    let core_arc = Arc::new(MihomoManager::new());
+    let service = AppService::new(config_arc.clone(), core_arc.clone());
+    let local_api = LocalApiManager::new();
+    let tray_arc = Arc::new(Mutex::new(None));
+    let skip_exit_arc = Arc::new(AtomicBool::new(false));
+
+    app.manage(AppState {
+        service,
+        local_api: local_api.clone(),
+        tray: tray_arc,
+        skip_exit_cleanup: skip_exit_arc.clone(),
+    });
+
+    let cleanup_core = core_arc;
+    let cleanup_local_api = local_api;
+    let cleanup_cfg = config_arc;
+    let cleanup_skip = skip_exit_arc;
 
     app.run(move |app_handle, event| {
         #[cfg(target_os = "macos")]

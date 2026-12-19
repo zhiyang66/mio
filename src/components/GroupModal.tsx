@@ -82,9 +82,29 @@ export function GroupModal({
   onSave,
   onRequestDelete,
 }: GroupModalProps) {
-  const [draft, setDraft] = useState<CustomProxyGroup>(EMPTY_GROUP);
-  const [intervalText, setIntervalText] = useState("300");
-  const [sourceMode, setSourceMode] = useState<NodeSourceMode>("nodes");
+  const [draft, setDraft] = useState<CustomProxyGroup>(() =>
+    initial
+      ? {
+          ...initial,
+          selectedNodes: [...(initial.selectedNodes ?? [])],
+        }
+      : { ...EMPTY_GROUP, selectedNodes: [] }
+  );
+  const [intervalText, setIntervalText] = useState(() => {
+    if (!initial) return "300";
+    return initial.groupType === "url-test" && !initial.interval
+      ? ""
+      : String(initial.interval || 300);
+  });
+  const [sourceMode, setSourceMode] = useState<NodeSourceMode>(() =>
+    initial
+      ? (initial.selectedNodes?.length ?? 0) > 0
+        ? "nodes"
+        : "rules"
+      : allNodes.length > 0
+        ? "nodes"
+        : "rules"
+  );
   const [nodeSearch, setNodeSearch] = useState("");
   const [subFilter, setSubFilter] = useState("__all__");
   const [regionFilter, setRegionFilter] = useState("ALL");
@@ -118,6 +138,8 @@ export function GroupModal({
   const selectedSet = useMemo(() => new Set(selectedNodes), [selectedNodes]);
   const isRejectGroup =
     draft.id === "grp-reject" || draft.name.trim() === "广告拦截";
+  const isFinalGroup =
+    draft.id === "grp-final" || draft.name.trim() === "Final 兜底";
 
   useEffect(() => {
     if (selectedNodes.length === 0 && onlySelected) {
@@ -282,18 +304,18 @@ export function GroupModal({
   const canSubmit =
     !saving &&
     Boolean(draft.name.trim()) &&
-    (isRejectGroup || sourceMode !== "nodes" || selectedNodes.length > 0);
+    (isRejectGroup || isFinalGroup || sourceMode !== "nodes" || selectedNodes.length > 0);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!draft.name.trim()) return;
-    if (!isRejectGroup && sourceMode === "nodes" && selectedNodes.length === 0) {
+    if (!isRejectGroup && !isFinalGroup && sourceMode === "nodes" && selectedNodes.length === 0) {
       setError("请至少勾选 1 个节点，或切换为「按订阅与正则筛选」模式");
       return;
     }
-    const isSelect = draft.groupType === "select";
+    const isSelect = isRejectGroup || isFinalGroup || draft.groupType === "select";
     const parsedInt = Number(intervalText);
-    const inherit = draft.groupType === "url-test" && !intervalText;
+    const inherit = !isSelect && draft.groupType === "url-test" && !intervalText;
     const maxInterval = draft.groupType === "url-test" ? 86400 : 3600;
     if (!isSelect && !inherit && (!Number.isInteger(parsedInt) || parsedInt < 30 || parsedInt > maxInterval)) {
       setError(`测速间隔请输入 30 至 ${maxInterval} 之间的整数秒`);
@@ -304,16 +326,17 @@ export function GroupModal({
     try {
       await onSave({
         ...draft,
+        groupType: isSelect ? "select" : draft.groupType,
         interval: isSelect ? 300 : inherit ? 0 : parsedInt,
         subscriptionIds:
-          isRejectGroup || sourceMode === "nodes"
+          isRejectGroup || isFinalGroup || sourceMode === "nodes"
             ? []
             : cleanedSelectedSubs.length === 0 ||
                 cleanedSelectedSubs.length === enabledSubs.length
               ? []
               : cleanedSelectedSubs,
-        selectedNodes: !isRejectGroup && sourceMode === "nodes" ? selectedNodes : [],
-        filter: isRejectGroup || sourceMode === "nodes" ? "" : draft.filter,
+        selectedNodes: !isRejectGroup && !isFinalGroup && sourceMode === "nodes" ? selectedNodes : [],
+        filter: isRejectGroup || isFinalGroup || sourceMode === "nodes" ? "" : draft.filter,
       });
       onClose();
     } catch (err) {
@@ -329,10 +352,10 @@ export function GroupModal({
       title={draft.id ? "编辑代理分组" : "新建代理分组"}
       subtitle="配置策略组调度方式，支持直接勾选指定节点或按订阅正则动态筛选"
       icon={<FolderPlus size={16} />}
-      size={!isRejectGroup && sourceMode === "nodes" ? "wide" : "default"}
+      size={!isRejectGroup && !isFinalGroup && sourceMode === "nodes" ? "wide" : "default"}
       onClose={onClose}
       leftFooter={
-        draft.id && canDelete && initial && onRequestDelete ? (
+        draft.id && canDelete && !isFinalGroup && initial && onRequestDelete ? (
           <button
             type="button"
             className="btn btn-text-danger btn-sm"
@@ -348,7 +371,7 @@ export function GroupModal({
       }
       footer={
         <>
-          {!isRejectGroup && sourceMode === "nodes" && selectedNodes.length === 0 && (
+          {!isRejectGroup && !isFinalGroup && sourceMode === "nodes" && selectedNodes.length === 0 && (
             <span style={{ fontSize: 11.5, color: "var(--text-muted)", marginRight: 4 }}>
               请至少勾选 1 个节点
             </span>
@@ -396,10 +419,14 @@ export function GroupModal({
             <label className="field-label">调度策略</label>
             <SelectMenu
               ariaLabel="调度策略"
-              value={draft.groupType}
-              options={STRATEGY_OPTIONS}
+              value={isRejectGroup || isFinalGroup ? "select" : draft.groupType}
+              options={
+                isRejectGroup || isFinalGroup
+                  ? STRATEGY_OPTIONS.filter((o) => o.value === "select")
+                  : STRATEGY_OPTIONS
+              }
               onChange={(val) => {
-                if (val === draft.groupType) return;
+                if (isRejectGroup || isFinalGroup || val === draft.groupType) return;
                 if (val === "url-test") setIntervalText("");
                 else if (draft.groupType === "url-test") setIntervalText("300");
                 setDraft({
@@ -451,6 +478,10 @@ export function GroupModal({
         {isRejectGroup ? (
           <div className="group-picker-empty" style={{ padding: "12px 14px" }}>
             「广告拦截」为内置拦截策略组，固定提供 REJECT（拦截）与 DIRECT（放行），无需单独挑选代理节点。
+          </div>
+        ) : isFinalGroup ? (
+          <div className="group-picker-empty" style={{ padding: "12px 14px" }}>
+            「Final 兜底」为全局 MATCH 兜底策略组，自动串联主代理分组、DIRECT 直连与全部可用节点池，固定为手动选择模式且不可删除。
           </div>
         ) : (
         <>

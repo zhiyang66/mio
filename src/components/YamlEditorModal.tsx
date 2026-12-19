@@ -36,11 +36,15 @@ export function YamlEditorModal({
   onClose,
   onSave,
 }: YamlEditorModalProps) {
-  const [name, setName] = useState("");
-  const [url, setUrl] = useState("");
-  const [interval, setInterval] = useState("86400");
-  const [updateProxy, setUpdateProxy] = useState("");
-  const [content, setContent] = useState("");
+  const [name, setName] = useState(() => payload?.subscription.name ?? "");
+  const [url, setUrl] = useState(() => payload?.subscription.url ?? "");
+  const [interval, setInterval] = useState(() =>
+    String(payload?.subscription.interval ?? 86400)
+  );
+  const [updateProxy, setUpdateProxy] = useState(() =>
+    normalizeUpdateProxyValue(payload?.subscription.updateProxy)
+  );
+  const [content, setContent] = useState(() => payload?.content ?? "");
   const [lintMsg, setLintMsg] = useState<string>("YAML 语法校验通过");
   const [lintOk, setLintOk] = useState(true);
   const [error, setError] = useState<string | null>(null);

@@ -89,7 +89,9 @@ export function RuleModal({
   onSave,
   onRequestDelete,
 }: RuleModalProps) {
-  const [draft, setDraft] = useState<CustomRule>(EMPTY_RULE);
+  const [draft, setDraft] = useState<CustomRule>(() =>
+    initial ? { ...initial } : { ...EMPTY_RULE }
+  );
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
 

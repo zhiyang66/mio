@@ -466,7 +466,7 @@ export function ConnectionsView({
       upRate: number;
       totalBytes: number;
       proxyBytes: number;
-      hasHighRateProxy: boolean;
+      highRateProxyBytes: number;
       hostSet: Set<string>;
       outboundCounts: Map<
         string,
@@ -502,7 +502,7 @@ export function ConnectionsView({
           upRate: 0,
           totalBytes: 0,
           proxyBytes: 0,
-          hasHighRateProxy: false,
+          highRateProxyBytes: 0,
           hostSet: new Set(),
           outboundCounts: new Map(),
         });
@@ -594,7 +594,7 @@ export function ConnectionsView({
           upRate: 0,
           totalBytes: 0,
           proxyBytes: 0,
-          hasHighRateProxy: false,
+          highRateProxyBytes: 0,
           hostSet: new Set(),
           outboundCounts: new Map(),
         };
@@ -625,7 +625,7 @@ export function ConnectionsView({
       if (!outbound.isDirect && !outbound.isReject) {
         b.proxyBytes += connBytes;
         if (isHighRateNode(outbound.nodeLabel)) {
-          b.hasHighRateProxy = true;
+          b.highRateProxyBytes += connBytes;
         }
       }
       if (c.host.trim() && b.hostSet.size < 4) {
@@ -678,7 +678,7 @@ export function ConnectionsView({
         upRate: b.upRate,
         totalBytes: b.totalBytes,
         proxyBytes: b.proxyBytes,
-        hasHighRateProxy: b.hasHighRateProxy,
+        hasHighRateProxy: b.highRateProxyBytes >= LARGE_PROXY_CONN_BYTES,
         topHosts: Array.from(b.hostSet),
         primaryOutbound: { label: best.label, tone: best.tone },
       };
@@ -1974,18 +1974,49 @@ export function ConnectionsView({
                       : c.rule || "MATCH";
                     const r = rates[c.id] || { down: 0, up: 0 };
                     const endpoint = formatHostPort(c.host, c.dstPort);
+                    const totalBytes = c.download + c.upload;
+                    const isProxyConn = !outbound.isDirect && !outbound.isReject;
+                    const isHighRateConn = isProxyConn && isHighRateNode(outbound.nodeLabel);
+                    const isHeavyProxy = isProxyConn && totalBytes >= LARGE_PROXY_CONN_BYTES;
 
                     return (
                       <tr key={`${c.id}-${c.start}`}>
                         <td>
                           <div style={{ display: "flex", flexDirection: "column", gap: 2 }}>
-                            <span
-                              className="mono conn-cell-host"
-                              style={{ fontSize: 12.5, fontWeight: 500, color: "var(--text)" }}
-                              title={endpoint}
-                            >
-                              {endpoint}
-                            </span>
+                            <div style={{ display: "flex", alignItems: "center", gap: 6, minWidth: 0, flexWrap: "wrap" }}>
+                              <span
+                                className="mono conn-cell-host"
+                                style={{ fontSize: 12.5, fontWeight: 500, color: "var(--text)" }}
+                                title={endpoint}
+                              >
+                                {endpoint}
+                              </span>
+                              {isHeavyProxy && (
+                                <>
+                                  <span
+                                    className="tag-square badge-warning"
+                                    style={{ fontSize: 10, flexShrink: 0 }}
+                                    title={`该连接通过代理传输 ${formatBytes(totalBytes)}${isHighRateConn ? "（当前命中高倍率节点）" : ""}，若为下载/更新 CDN 建议改用直连`}
+                                  >
+                                    {isHighRateConn ? "高倍大流量" : "代理大流量"}
+                                  </span>
+                                  {onQuickCreateRule && c.host.trim() && !isIpLiteral(c.host) && (
+                                    <button
+                                      type="button"
+                                      className="btn btn-tint btn-xs"
+                                      style={{ flexShrink: 0 }}
+                                      title={`为 ${c.host} 快速创建 DIRECT 直连规则`}
+                                      onClick={() => {
+                                        setSelectedProcessKey(null);
+                                        onQuickCreateRule(c.host, false);
+                                      }}
+                                    >
+                                      改直连
+                                    </button>
+                                  )}
+                                </>
+                              )}
+                            </div>
                             {!isOpenWrt &&
                               selectedProcessDetail.rawProcesses.length > 1 &&
                               c.process.trim() && (

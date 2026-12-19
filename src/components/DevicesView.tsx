@@ -9,7 +9,7 @@ import {
 } from "lucide-react";
 import { formatBytes } from "../lib/format";
 import type { DevicePolicy, LanDeviceItem } from "../types";
-import { buildDeviceActionOptions } from "./DevicePolicyModal";
+import { buildDeviceActionOptions } from "../lib/devicePolicy";
 import { SelectMenu } from "./SelectMenu";
 
 interface DevicesViewProps {

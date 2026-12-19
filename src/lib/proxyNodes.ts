@@ -1,5 +1,26 @@
 import { stripNodeSubPrefix } from "./geoNodes";
-import type { ProxiesOverview, ProxyNodeItem } from "../types";
+import type { CustomProxyGroup, ProxiesOverview, ProxyNodeItem } from "../types";
+
+export function resolvePrimaryProxyTarget(groups: CustomProxyGroup[]): string {
+  const primary =
+    groups.find((g) => g.id === "grp-proxy" || g.name === "Proxy 节点选择") ??
+    groups.find(
+      (g) =>
+        g.id !== "grp-reject" &&
+        g.name !== "广告拦截" &&
+        g.id !== "grp-final" &&
+        g.name !== "Final 兜底"
+    ) ??
+    groups.find((g) => g.id !== "grp-reject" && g.name !== "广告拦截");
+  return primary?.name || "Proxy 节点选择";
+}
+
+export function resolveFallbackTarget(groups: CustomProxyGroup[]): string {
+  const finalGrp = groups.find(
+    (g) => g.id === "grp-final" || g.name === "Final 兜底"
+  );
+  return finalGrp?.name || resolvePrimaryProxyTarget(groups);
+}
 
 export const META_NODE_TYPES = new Set([
   "selector",

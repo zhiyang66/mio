@@ -2,7 +2,10 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { MonitorSmartphone, Trash2 } from "lucide-react";
 import { Modal } from "./Modal";
 import { SelectMenu } from "./SelectMenu";
+import { buildDeviceActionOptions } from "../lib/devicePolicy";
 import type { DevicePolicy } from "../types";
+
+export { buildDeviceActionOptions };
 
 interface DevicePolicyModalProps {
   open: boolean;
@@ -24,27 +27,6 @@ const EMPTY_POLICY: DevicePolicy = {
   enabled: true,
 };
 
-export function buildDeviceActionOptions(groupNames: string[]) {
-  const seen = new Set<string>();
-  const proxyOpts = groupNames
-    .filter((n) => {
-      if (!n || n === "GLOBAL" || n === "DIRECT" || n === "REJECT" || n === "广告拦截") {
-        return false;
-      }
-      if (seen.has(n)) return false;
-      seen.add(n);
-      return true;
-    })
-    .map((n) => ({ value: n, label: `强制代理 · ${n}` }));
-
-  return [
-    { value: "FOLLOW", label: "跟随规则（默认）" },
-    { value: "DIRECT", label: "强制直连 (DIRECT)" },
-    ...proxyOpts,
-    { value: "REJECT", label: "禁止联网 (REJECT)" },
-  ];
-}
-
 export function DevicePolicyModal({
   open,
   initial,
@@ -55,7 +37,17 @@ export function DevicePolicyModal({
   onSave,
   onDelete,
 }: DevicePolicyModalProps) {
-  const [draft, setDraft] = useState<DevicePolicy>(EMPTY_POLICY);
+  const [draft, setDraft] = useState<DevicePolicy>(() =>
+    initial
+      ? {
+          ...initial,
+          action: initial.action || "FOLLOW",
+        }
+      : {
+          ...EMPTY_POLICY,
+          action: groupNames[0] || "DIRECT",
+        }
+  );
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const groupNamesRef = useRef(groupNames);

@@ -38,7 +38,11 @@ import {
   BUILTIN_PROVIDER_LABELS,
   convertRulesetEntryToRuleDraft,
   findExistingManualRule,
-} from "./RuleSetViewerModal";
+} from "../lib/rulesets";
+import {
+  resolveFallbackTarget,
+  resolvePrimaryProxyTarget,
+} from "../lib/proxyNodes";
 import { SelectMenu } from "./SelectMenu";
 import { RoutePipeline, buildRouteTestPipelineStages } from "./RoutePipeline";
 
@@ -229,6 +233,12 @@ export function RulesView({
   const [leakError, setLeakError] = useState<string | null>(null);
   const leakSeqRef = useRef(0);
 
+  useEffect(() => {
+    return () => {
+      leakSeqRef.current += 1;
+    };
+  }, []);
+
   const runLeakCheck = async () => {
     const seq = ++leakSeqRef.current;
     setLeakOpen(true);
@@ -241,7 +251,8 @@ export function RulesView({
       }
     } catch (e) {
       if (leakSeqRef.current === seq) {
-        setLeakError(String(e));
+        const msg = (e instanceof Error ? e.message : String(e)).replace(/^Error:\s*/i, "");
+        setLeakError(msg);
         setLeakResult(null);
       }
     } finally {
@@ -532,7 +543,11 @@ export function RulesView({
   };
 
   const defaultFallbackTarget = useClientRules
-    ? proxyGroups[0]?.name || "Proxy 节点选择"
+    ? resolveFallbackTarget(proxyGroups)
+    : inspection?.groups[0]?.name || "DIRECT";
+
+  const primaryProxyTarget = useClientRules
+    ? resolvePrimaryProxyTarget(proxyGroups)
     : inspection?.groups[0]?.name || "DIRECT";
 
   return (
@@ -637,24 +652,31 @@ export function RulesView({
         <section aria-label="DNS / IPv6 / WebRTC 泄露检测" className="card route-tester-card">
           <div className="route-tester-head">
             <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
-              <ShieldCheck size={15} style={{ color: "var(--primary)" }} />
+              <ShieldCheck size={15} style={{ color: "var(--primary)", display: "block", flexShrink: 0 }} />
               <span style={{ fontWeight: 600, fontSize: 13.5 }}>DNS / IPv6 / WebRTC 泄露检测</span>
               {leakResult && !leakTesting && (
-                <span
-                  className={`badge ${
-                    leakResult.riskLevel === "safe"
-                      ? "badge-success"
+                <>
+                  <span
+                    className={`badge ${
+                      leakResult.riskLevel === "safe"
+                        ? "badge-success"
+                        : leakResult.riskLevel === "warn"
+                          ? "badge-warning"
+                          : "badge-neutral"
+                    }`}
+                  >
+                    {leakResult.riskLevel === "safe"
+                      ? "未发现泄露"
                       : leakResult.riskLevel === "warn"
-                        ? "badge-warning"
-                        : "badge-neutral"
-                  }`}
-                >
-                  {leakResult.riskLevel === "safe"
-                    ? "未发现泄露"
-                    : leakResult.riskLevel === "warn"
-                      ? "存在泄露风险"
-                      : "结果不完整"}
-                </span>
+                        ? "存在泄露风险"
+                        : "结果不完整"}
+                  </span>
+                  {leakResult.testedAt > 0 && (
+                    <span className="mono" style={{ fontSize: 11, color: "var(--text-muted)" }}>
+                      检测于 {new Date(leakResult.testedAt * 1000).toTimeString().slice(0, 8)}
+                    </span>
+                  )}
+                </>
               )}
             </div>
             <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
@@ -673,7 +695,7 @@ export function RulesView({
               </button>
               <button
                 type="button"
-                className="btn btn-secondary btn-sm"
+                className="btn btn-secondary btn-icon btn-sm"
                 aria-label="收起泄露检测"
                 onClick={() => setLeakOpen(false)}
               >
@@ -682,10 +704,38 @@ export function RulesView({
             </div>
           </div>
 
-          {leakError && <div className="form-error-banner">{leakError}</div>}
+          {leakError && (
+            <div className="form-error-banner" role="alert">
+              {leakError}
+            </div>
+          )}
+
+          {leakTesting && !leakResult && (
+            <div
+              className="sub-inset-box"
+              style={{
+                flexDirection: "row",
+                alignItems: "center",
+                gap: 8,
+                color: "var(--text-sub)",
+                fontSize: 12.5,
+              }}
+            >
+              <Loader2 size={14} className="is-spinning" style={{ flexShrink: 0 }} />
+              <span>正在并行探测代理出口、直连出口、递归 DNS、IPv6 与 WebRTC UDP STUN…</span>
+            </div>
+          )}
 
           {leakResult && (
-            <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+            <div
+              style={{
+                display: "flex",
+                flexDirection: "column",
+                gap: 10,
+                opacity: leakTesting ? 0.6 : 1,
+                transition: "opacity 160ms ease",
+              }}
+            >
               <div style={{ fontSize: 12.5, color: "var(--text-sub)", lineHeight: 1.5 }}>
                 {leakResult.summary}
               </div>
@@ -698,11 +748,11 @@ export function RulesView({
               >
                 <div className="sub-inset-box" style={{ gap: 4 }}>
                   <div style={{ fontSize: 11.5, color: "var(--text-sub)" }}>代理出口 / 直连出口</div>
-                  <div className="mono" style={{ fontSize: 12.5 }}>
+                  <div className="mono" style={{ fontSize: 12.5, overflowWrap: "anywhere" }}>
                     代理：{leakResult.proxyExitIp || "未获取"}
                     {leakResult.proxyExitCountry ? ` (${leakResult.proxyExitCountry})` : ""}
                   </div>
-                  <div className="mono" style={{ fontSize: 12, color: "var(--text-sub)" }}>
+                  <div className="mono" style={{ fontSize: 12, color: "var(--text-sub)", overflowWrap: "anywhere" }}>
                     直连：{leakResult.directExitIp || "未获取"}
                     {leakResult.directExitCountry ? ` (${leakResult.directExitCountry})` : ""}
                   </div>
@@ -725,12 +775,12 @@ export function RulesView({
                         ? "正常"
                         : leakResult.dnsLeak === true
                           ? "疑似泄露"
-                          : "未知"}
+                          : "仅参考"}
                     </span>
                   </div>
                   {leakResult.dnsServers.length > 0 ? (
                     leakResult.dnsServers.map((s) => (
-                      <div key={s.ip} className="mono" style={{ fontSize: 12.5 }}>
+                      <div key={s.ip} className="mono" style={{ fontSize: 12.5, overflowWrap: "anywhere" }}>
                         {s.ip}
                         {s.country ? ` · ${s.country}` : ""}
                       </div>
@@ -762,7 +812,7 @@ export function RulesView({
                         ? "未泄露"
                         : leakResult.ipv6Leak === true
                           ? "疑似绕过"
-                          : "未知"}
+                          : "仅参考"}
                     </span>
                   </div>
                   <div className="mono" style={{ fontSize: 12, overflowWrap: "anywhere" }}>
@@ -793,7 +843,7 @@ export function RulesView({
                           : "未知"}
                     </span>
                   </div>
-                  <div className="mono" style={{ fontSize: 12.5 }}>
+                  <div className="mono" style={{ fontSize: 12.5, overflowWrap: "anywhere" }}>
                     {leakResult.webrtcMappedIp || "未获取"}
                   </div>
                   {leakResult.webrtcNote && (
@@ -926,7 +976,7 @@ export function RulesView({
                           : isV6
                             ? `${routeResult.normalizedTarget}/128`
                             : routeResult.normalizedTarget,
-                        action: routeResult.action === "DIRECT" ? defaultFallbackTarget : "DIRECT",
+                        action: routeResult.action === "DIRECT" ? primaryProxyTarget : "DIRECT",
                         enabled: true,
                         comment: `从分流诊断覆写（原命中 ${routeResult.action}）`,
                         noResolve: isV4 || isV6,
@@ -1466,7 +1516,7 @@ export function RulesView({
                                 hit.behavior,
                                 hit.name,
                                 hit.action,
-                                defaultFallbackTarget
+                                primaryProxyTarget
                               );
                               const existing = findExistingManualRule(
                                 manualRules,

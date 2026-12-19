@@ -52,8 +52,12 @@ const MarkdownView = lazy(() =>
 import { Modal } from "./Modal";
 import { SelectMenu } from "./SelectMenu";
 import { SlidingTabs } from "./SlidingTabs";
+import { ChunkErrorBoundary } from "./ChunkErrorBoundary";
+
+export type SettingsTab = "general" | "proxy" | "tun" | "advanced" | "updates";
 
 interface SettingsViewProps {
+  initialTab?: SettingsTab;
   settings: AppSettings;
   webdav?: WebDavSyncConfig;
   globalOverride?: GlobalOverrideConfig;
@@ -66,7 +70,7 @@ interface SettingsViewProps {
   checkingAppUpdate: boolean;
   checkingCoreUpdate: boolean;
   upgradingCore: boolean;
-  onUpdateSettings: (next: AppSettings) => void;
+  onUpdateSettings: (next: AppSettings) => Promise<boolean> | void;
   onApplySnapshot?: (snap: AppStateSnapshot) => void;
   onToast?: (msg: string, isError?: boolean) => void;
   onSelectTheme: (theme: ThemeMode) => void;
@@ -86,8 +90,6 @@ interface SettingsViewProps {
   onRequestClearCache: () => void;
 }
 
-type SettingsTab = "general" | "proxy" | "tun" | "advanced" | "updates";
-
 const DEFAULT_BYPASS_DOMAINS = [
   "localhost",
   "127.0.0.0/8",
@@ -105,6 +107,7 @@ const TEST_URL_PRESETS = [
 ];
 
 export function SettingsView({
+  initialTab,
   settings,
   webdav,
   globalOverride,
@@ -138,7 +141,10 @@ export function SettingsView({
 }: SettingsViewProps) {
   const isOpenWrt = runtimeMode === "openwrt";
 
-  const [activeTab, setActiveTab] = useState<SettingsTab>("general");
+  const [activeTab, setActiveTab] = useState<SettingsTab>(initialTab ?? "general");
+  useEffect(() => {
+    if (initialTab) setActiveTab(initialTab);
+  }, [initialTab]);
   const [mixedPort, setMixedPort] = useState(String(settings.mixedPort));
   const [controllerPort, setControllerPort] = useState(String(settings.controllerPort));
   const [localApiPort, setLocalApiPort] = useState(String(settings.localApiPort ?? 19198));
@@ -154,7 +160,6 @@ export function SettingsView({
   const [testUrlDraft, setTestUrlDraft] = useState(settings.testUrl);
   const interval = settings.urlTestInterval ?? 3600;
   const [intervalDraft, setIntervalDraft] = useState(String(interval));
-  const [tunWarning, setTunWarning] = useState<string | null>(null);
   const [envChecks, setEnvChecks] = useState<EnvironmentCheckItem[]>([]);
   const [extraExcludeInput, setExtraExcludeInput] = useState("");
   const [keepNodeInput, setKeepNodeInput] = useState("");
@@ -164,12 +169,21 @@ export function SettingsView({
     if (activeTab !== "tun" || core.tunPermission.platform !== "windows") return;
     let current = true;
     const check = () => {
-      void api.tunPreflight()
-        .then((message) => { if (current) setTunWarning(message); })
-        .catch(() => { if (current) setTunWarning("无法读取 Windows 网络共享状态"); });
       void api.getEnvironmentChecks()
         .then((items) => { if (current) setEnvChecks(items); })
-        .catch(() => {});
+        .catch(() => {
+          if (current) {
+            setEnvChecks([
+              {
+                id: "windows-net-status-partial",
+                severity: "info",
+                title: "未能完整读取 Windows 环境检查状态",
+                detail: "可稍后切换回此页面重试，或按需手动检查移动热点设置。",
+                fixCommand: null,
+              },
+            ]);
+          }
+        });
     };
     check();
     window.addEventListener("focus", check);
@@ -461,41 +475,64 @@ export function SettingsView({
   const extraExcludes = settings.extraExcludeKeywords ?? [];
   const keepKeywords = settings.keepNodeKeywords ?? [];
 
-  const addExtraExclude = () => {
+  const dedupKeywords = (existing: string[], incoming: string[]) => {
+    const seen = new Set(existing.map((s) => s.toLowerCase()));
+    const next = [...existing];
+    for (const item of incoming) {
+      const key = item.toLowerCase();
+      if (!seen.has(key)) {
+        seen.add(key);
+        next.push(item);
+      }
+    }
+    return next;
+  };
+
+  const addExtraExclude = async () => {
     const items = extraExcludeInput
       .split(/[,;，；\n]+/)
       .map((s) => s.trim())
       .filter(Boolean);
     if (items.length === 0) return;
-    setExtraExcludeInput("");
-    onUpdateSettings({
+    const next = dedupKeywords(extraExcludes, items);
+    if (next.length === extraExcludes.length) {
+      setExtraExcludeInput("");
+      return;
+    }
+    const ok = await onUpdateSettings({
       ...settings,
-      extraExcludeKeywords: Array.from(new Set([...extraExcludes, ...items])),
+      extraExcludeKeywords: next,
     });
+    if (ok !== false) setExtraExcludeInput("");
   };
 
   const removeExtraExclude = (item: string) => {
-    onUpdateSettings({
+    void onUpdateSettings({
       ...settings,
       extraExcludeKeywords: extraExcludes.filter((x) => x !== item),
     });
   };
 
-  const addKeepKeyword = () => {
+  const addKeepKeyword = async () => {
     const items = keepNodeInput
       .split(/[,;，；\n]+/)
       .map((s) => s.trim())
       .filter(Boolean);
     if (items.length === 0) return;
-    setKeepNodeInput("");
-    onUpdateSettings({
+    const next = dedupKeywords(keepKeywords, items);
+    if (next.length === keepKeywords.length) {
+      setKeepNodeInput("");
+      return;
+    }
+    const ok = await onUpdateSettings({
       ...settings,
-      keepNodeKeywords: Array.from(new Set([...keepKeywords, ...items])),
+      keepNodeKeywords: next,
     });
+    if (ok !== false) setKeepNodeInput("");
   };
 
   const removeKeepKeyword = (item: string) => {
-    onUpdateSettings({
+    void onUpdateSettings({
       ...settings,
       keepNodeKeywords: keepKeywords.filter((x) => x !== item),
     });
@@ -987,88 +1024,88 @@ export function SettingsView({
             </div>
           </section>
 
-          {tunWarning && (
-            <div className="alert-warning-callout" role="status" style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12, flexWrap: "wrap" }}>
-              <div style={{ display: "flex", alignItems: "flex-start", gap: 10, minWidth: 0, flex: 1 }}>
-                <AlertCircle size={16} style={{ flexShrink: 0, marginTop: 2, color: "var(--warning-fg)" }} />
-                <div style={{ minWidth: 0 }}>
-                  <div style={{ fontWeight: 600, fontSize: 13, marginBottom: 2 }}>
-                    开启 TUN 前请检查 Windows 网络共享
-                  </div>
-                  <div style={{ fontSize: 12, lineHeight: 1.55, overflowWrap: "anywhere" }}>
-                    {tunWarning}
-                  </div>
-                </div>
-              </div>
-              <button
-                type="button"
-                className="btn btn-secondary btn-sm"
-                onClick={() => void api.openHotspotSettings().catch((err) => onNotifyError(String(err)))}
-              >
-                打开移动热点设置
-              </button>
-            </div>
-          )}
           {envChecks.length > 0 && (
             <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-              {envChecks.map((item) => (
-                <div
-                  key={item.id}
-                  className={item.severity === "warn" ? "alert-warning-callout" : "card"}
-                  role="status"
-                  style={{
-                    padding: "10px 14px",
-                    display: "flex",
-                    alignItems: "flex-start",
-                    justifyContent: "space-between",
-                    gap: 12,
-                    flexWrap: "wrap",
-                  }}
-                >
-                  <div style={{ display: "flex", alignItems: "flex-start", gap: 9, minWidth: 0, flex: 1 }}>
-                    <AlertCircle
-                      size={15}
-                      style={{
-                        flexShrink: 0,
-                        marginTop: 2,
-                        color: item.severity === "warn" ? "var(--warning-fg)" : "var(--text-sub)",
-                      }}
-                    />
-                    <div style={{ minWidth: 0 }}>
-                      <div style={{ fontWeight: 600, fontSize: 13, marginBottom: 2 }}>{item.title}</div>
-                      <div style={{ fontSize: 12, lineHeight: 1.55, overflowWrap: "anywhere" }}>
-                        {item.detail}
+              {envChecks.map((item) => {
+                const showHotspotBtn =
+                  item.id === "windows-ics-running" ||
+                  item.id === "windows-net-status-partial";
+                return (
+                  <div
+                    key={item.id}
+                    className={item.severity === "warn" ? "alert-warning-callout" : "card"}
+                    role="status"
+                    style={{
+                      marginTop: 0,
+                      padding: "10px 14px",
+                      display: "flex",
+                      alignItems: "flex-start",
+                      justifyContent: "space-between",
+                      gap: 12,
+                      flexWrap: "wrap",
+                    }}
+                  >
+                    <div style={{ display: "flex", alignItems: "flex-start", gap: 9, minWidth: 0, flex: 1 }}>
+                      <AlertCircle
+                        size={15}
+                        style={{
+                          display: "block",
+                          flexShrink: 0,
+                          marginTop: 2,
+                          color: item.severity === "warn" ? "var(--warning-fg)" : "var(--text-sub)",
+                        }}
+                      />
+                      <div style={{ minWidth: 0 }}>
+                        <div style={{ fontWeight: 600, fontSize: 13, marginBottom: 2 }}>{item.title}</div>
+                        <div style={{ fontSize: 12, lineHeight: 1.55, overflowWrap: "anywhere" }}>
+                          {item.detail}
+                        </div>
+                        {item.fixCommand && (
+                          <code
+                            className="mono"
+                            style={{
+                              display: "inline-block",
+                              marginTop: 6,
+                              fontSize: 11.5,
+                              padding: "4px 8px",
+                              borderRadius: 6,
+                              background: "var(--surface-container)",
+                              color: "var(--text)",
+                              border: "1px solid var(--divider)",
+                              overflowWrap: "anywhere",
+                            }}
+                          >
+                            {item.fixCommand}
+                          </code>
+                        )}
                       </div>
-                      {item.fixCommand && (
-                        <code
-                          className="mono"
-                          style={{
-                            display: "inline-block",
-                            marginTop: 6,
-                            fontSize: 11.5,
-                            padding: "3px 7px",
-                            borderRadius: 6,
-                            background: "var(--surface-2, rgba(0,0,0,0.06))",
-                            overflowWrap: "anywhere",
-                          }}
+                    </div>
+                    <div style={{ display: "flex", alignItems: "center", gap: 8, flexShrink: 0 }}>
+                      {showHotspotBtn && (
+                        <button
+                          type="button"
+                          className="btn btn-secondary btn-sm"
+                          onClick={() =>
+                            void api.openHotspotSettings().catch((err) => onNotifyError(String(err)))
+                          }
                         >
-                          {item.fixCommand}
-                        </code>
+                          打开移动热点设置
+                        </button>
+                      )}
+                      {item.fixCommand && onCopyText && (
+                        <button
+                          type="button"
+                          className="btn btn-secondary btn-sm"
+                          onClick={() => onCopyText(item.fixCommand!, "已复制修复命令")}
+                        >
+                          <Copy size={12} />
+                          <span>复制命令</span>
+                        </button>
                       )}
                     </div>
                   </div>
-                  {item.fixCommand && onCopyText && (
-                    <button
-                      type="button"
-                      className="btn btn-secondary btn-sm"
-                      onClick={() => onCopyText(item.fixCommand!, "已复制管理员 PowerShell 修复命令")}
-                    >
-                      <Copy size={12} />
-                      <span>复制命令</span>
-                    </button>
-                  )}
-                </div>
-              ))}
+                );
+              })}
             </div>
           )}
           <div className="settings-group">
@@ -1457,7 +1494,15 @@ export function SettingsView({
                   <span className="setting-desc">秒</span>
                 </div>
               </div>
-              <div className="setting-row">
+              <div
+                className="setting-row clickable-row"
+                onClick={() =>
+                  void onUpdateSettings({
+                    ...settings,
+                    avoidHighRateInAuto: !(settings.avoidHighRateInAuto ?? true),
+                  })
+                }
+              >
                 <div className="setting-info">
                   <div className="setting-title">
                     <span>自动测速避让高倍率节点</span>
@@ -1475,57 +1520,72 @@ export function SettingsView({
                 <button
                   type="button"
                   role="switch"
+                  aria-label="自动测速避让高倍率节点"
                   aria-checked={settings.avoidHighRateInAuto ?? true}
-                  className={`switch ${(settings.avoidHighRateInAuto ?? true) ? "on" : ""}`}
-                  onClick={() =>
-                    onUpdateSettings({
+                  className="switch"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    void onUpdateSettings({
                       ...settings,
                       avoidHighRateInAuto: !(settings.avoidHighRateInAuto ?? true),
-                    })
-                  }
-                />
+                    });
+                  }}
+                >
+                  <span className="switch-thumb" />
+                </button>
               </div>
               <div className="setting-row vertical">
                 <div className="setting-info">
                   <div className="setting-title">
                     <span>自定义节点排除关键词</span>
+                    <HelpTip
+                      title="自定义节点排除关键词"
+                      summary="按字面子串（不区分大小写，非正则）过滤订阅里的无用节点，支持一次输入多个词并用逗号或分号分隔。"
+                      scenario="适用于机场带有非标准提示节点（如「返利」「测速专用」「维护中」）需要自动隐藏的场景。"
+                    />
                   </div>
                   <div className="setting-desc">
                     大小写不敏感子串匹配，命中的节点将被自动隐藏（可在「代理」页底部查看已过滤列表）
                   </div>
                 </div>
-                <div style={{ display: "flex", gap: 8, width: "100%", flexWrap: "wrap" }}>
+                <div className="setting-tag-input-row">
                   <input
                     type="text"
                     className="input mono"
-                    style={{ flex: 1, minWidth: 200 }}
-                    placeholder="输入关键词回车添加，如：到期、测试、官网"
+                    style={{ width: 280 }}
+                    aria-label="自定义节点排除关键词"
+                    placeholder="输入关键词回车添加（逗号分隔），如：到期、测试"
                     value={extraExcludeInput}
                     onChange={(e) => setExtraExcludeInput(e.target.value)}
                     onKeyDown={(e) => {
-                      if (e.key === "Enter") {
+                      if (e.key === "Enter" && !e.nativeEvent.isComposing && e.keyCode !== 229) {
                         e.preventDefault();
-                        addExtraExclude();
+                        void addExtraExclude();
                       }
                     }}
                   />
-                  <button type="button" className="btn btn-secondary btn-sm" onClick={addExtraExclude}>
+                  <button
+                    type="button"
+                    className="btn btn-secondary btn-sm"
+                    disabled={!extraExcludeInput.trim()}
+                    onClick={() => void addExtraExclude()}
+                  >
                     <Plus size={13} />
                     <span>添加</span>
                   </button>
                 </div>
                 {extraExcludes.length > 0 && (
-                  <div style={{ display: "flex", gap: 6, flexWrap: "wrap", marginTop: 6 }}>
+                  <div className="setting-tag-list">
                     {extraExcludes.map((item) => (
-                      <span key={item} className="tag-pill mono" style={{ display: "inline-flex", alignItems: "center", gap: 4 }}>
-                        {item}
+                      <span key={item} className="setting-chip mono">
+                        <span>{item}</span>
                         <button
                           type="button"
+                          className="setting-chip-del"
                           aria-label={`移除排除关键词 ${item}`}
-                          style={{ border: "none", background: "transparent", cursor: "pointer", padding: 0, display: "inline-flex", color: "inherit" }}
                           onClick={() => removeExtraExclude(item)}
                         >
-                          <X size={12} />
+                          <X size={11} />
                         </button>
                       </span>
                     ))}
@@ -1536,43 +1596,54 @@ export function SettingsView({
                 <div className="setting-info">
                   <div className="setting-title">
                     <span>强制保留节点关键词</span>
+                    <HelpTip
+                      title="强制保留节点关键词"
+                      summary="最高优先级的白名单子串匹配（不区分大小写），命中后会覆盖内置信息节点过滤与自定义排除规则。"
+                      scenario="当某条真实节点名称恰好包含「官网」「客服」等字样被误杀时，可在此添加或直接在代理页「已自动过滤节点」点击一键保留。"
+                    />
                   </div>
                   <div className="setting-desc">
                     优先级高于内置信息节点过滤与自定义排除，用于救回被误杀的真实节点
                   </div>
                 </div>
-                <div style={{ display: "flex", gap: 8, width: "100%", flexWrap: "wrap" }}>
+                <div className="setting-tag-input-row">
                   <input
                     type="text"
                     className="input mono"
-                    style={{ flex: 1, minWidth: 200 }}
-                    placeholder="输入关键词或完整节点名回车添加"
+                    style={{ width: 280 }}
+                    aria-label="强制保留节点关键词"
+                    placeholder="输入关键词或节点名回车添加（逗号分隔）"
                     value={keepNodeInput}
                     onChange={(e) => setKeepNodeInput(e.target.value)}
                     onKeyDown={(e) => {
-                      if (e.key === "Enter") {
+                      if (e.key === "Enter" && !e.nativeEvent.isComposing && e.keyCode !== 229) {
                         e.preventDefault();
-                        addKeepKeyword();
+                        void addKeepKeyword();
                       }
                     }}
                   />
-                  <button type="button" className="btn btn-secondary btn-sm" onClick={addKeepKeyword}>
+                  <button
+                    type="button"
+                    className="btn btn-secondary btn-sm"
+                    disabled={!keepNodeInput.trim()}
+                    onClick={() => void addKeepKeyword()}
+                  >
                     <Plus size={13} />
                     <span>添加</span>
                   </button>
                 </div>
                 {keepKeywords.length > 0 && (
-                  <div style={{ display: "flex", gap: 6, flexWrap: "wrap", marginTop: 6 }}>
+                  <div className="setting-tag-list">
                     {keepKeywords.map((item) => (
-                      <span key={item} className="tag-pill mono" style={{ display: "inline-flex", alignItems: "center", gap: 4 }}>
-                        {item}
+                      <span key={item} className="setting-chip mono">
+                        <span>{item}</span>
                         <button
                           type="button"
+                          className="setting-chip-del"
                           aria-label={`移除保留关键词 ${item}`}
-                          style={{ border: "none", background: "transparent", cursor: "pointer", padding: 0, display: "inline-flex", color: "inherit" }}
                           onClick={() => removeKeepKeyword(item)}
                         >
-                          <X size={12} />
+                          <X size={11} />
                         </button>
                       </span>
                     ))}
@@ -2465,16 +2536,18 @@ export function SettingsView({
               <span>正在生成实时 AI 接入文档…</span>
             </div>
           ) : (
-            <Suspense
-              fallback={
-                <div className="override-guide-loading">
-                  <Loader2 size={16} className="is-spinning" />
-                  <span>正在加载文档渲染器…</span>
-                </div>
-              }
-            >
-              <MarkdownView content={aiGuideMd} />
-            </Suspense>
+            <ChunkErrorBoundary compact>
+              <Suspense
+                fallback={
+                  <div className="override-guide-loading">
+                    <Loader2 size={16} className="is-spinning" />
+                    <span>正在加载文档渲染器…</span>
+                  </div>
+                }
+              >
+                <MarkdownView content={aiGuideMd} />
+              </Suspense>
+            </ChunkErrorBoundary>
           )}
         </div>
       </Modal>

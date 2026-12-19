@@ -632,8 +632,25 @@ let previewProxies: ProxiesOverview = {
         { name: "US-01 洛杉矶", nodeType: "VLESS", delay: 118, alive: true },
       ],
     },
+    {
+      name: "Final 兜底",
+      groupType: "Selector",
+      now: "Proxy 节点选择",
+      nodes: [
+        { name: "Proxy 节点选择", nodeType: "Selector", delay: 24, alive: true },
+        { name: "DIRECT", nodeType: "Direct", delay: 1, alive: true },
+        { name: "Auto 自动测速", nodeType: "URLTest", delay: 24, alive: true },
+      ],
+    },
+  ],
+  filteredNodes: [
+    { name: "[主订阅 Sub_01] 剩余流量：157.2 GB", provider: "主订阅 Sub_01", reason: "信息/公告节点" },
+    { name: "[主订阅 Sub_01] 官网最新地址: https://example.com", provider: "主订阅 Sub_01", reason: "信息/公告节点" },
+    { name: "[备用机场 Backup_HK] 到期时间：2027-01-15", provider: "备用机场 Backup_HK", reason: "信息/公告节点" },
   ],
 };
+
+const PREVIEW_INITIAL_FILTERED_NODES = structuredClone(previewProxies.filteredNodes ?? []);
 
 previewProxies.allNodes = previewProxies.groups[0].nodes
   .filter((n) => Boolean(n.subscriptionId))
@@ -1046,6 +1063,23 @@ export const api = {
       });
     }
     previewState.config.settings = settings;
+    const keeps = (settings.keepNodeKeywords ?? []).map((k) => k.trim().toLowerCase()).filter(Boolean);
+    const extras = (settings.extraExcludeKeywords ?? []).map((k) => k.trim().toLowerCase()).filter(Boolean);
+    const baseFiltered = PREVIEW_INITIAL_FILTERED_NODES.filter(
+      (item) => !keeps.some((kw) => item.name.toLowerCase().includes(kw))
+    );
+    const extraFiltered = (previewProxies.allNodes ?? [])
+      .filter((n) => {
+        const lower = n.name.toLowerCase();
+        if (keeps.some((kw) => lower.includes(kw))) return false;
+        return extras.some((kw) => lower.includes(kw));
+      })
+      .map((n) => ({
+        name: n.name,
+        provider: n.subscriptionName || "",
+        reason: `自定义排除: ${extras.find((kw) => n.name.toLowerCase().includes(kw)) || ""}`,
+      }));
+    previewProxies.filteredNodes = [...baseFiltered, ...extraFiltered];
     return structuredClone(previewState);
   },
   async importUrlSubscription(
@@ -2176,7 +2210,7 @@ export const api = {
       .toLowerCase();
     const isAi = /(openai|chatgpt|claude|anthropic|gemini|google|antigravity)/.test(clean);
     const isCn = /(baidu|qq|weixin|bilibili|taobao|jd|zhihu|\.cn$)/.test(clean);
-    const action = isAi ? "AI 服务" : isCn ? "DIRECT" : "Proxy 节点选择";
+    const action = isAi ? "AI 服务" : isCn ? "DIRECT" : "Final 兜底";
     return {
       normalizedTarget: clean || "example.com",
       targetKind: /^\d+\.\d+\.\d+\.\d+$/.test(clean) ? "ipv4" : "domain",
@@ -2187,14 +2221,14 @@ export const api = {
       matchedPayload: isAi ? "ai-intl" : isCn ? "geosite-cn" : "*",
       matchedRuleset: isAi ? "ai-intl" : isCn ? "geosite-cn" : null,
       matchedEntry: isAi ? `+.${clean}` : isCn ? `+.${clean}` : null,
-      matchedComment: isAi ? "海外 AI 服务走专属纯净线路" : isCn ? "中国大陆域名直连" : "未命中前置规则，由默认代理组兜底",
+      matchedComment: isAi ? "海外 AI 服务走专属纯净线路" : isCn ? "中国大陆域名直连" : "未命中前置规则，由默认兜底策略处理",
       action,
       resolvedChain:
         action === "DIRECT"
           ? ["DIRECT"]
           : isAi
             ? ["AI 服务", "🇺🇸 美国住宅落地 · 链式"]
-            : ["Proxy 节点选择", "Auto 自动测速", "🇭🇰 HK-01 香港高速"],
+            : ["Final 兜底", "Proxy 节点选择", "Auto 自动测速", "🇭🇰 HK-01 香港高速"],
       finalNode:
         action === "DIRECT"
           ? "DIRECT"
@@ -2281,6 +2315,9 @@ export const api = {
 
   async runLeakTest(): Promise<LeakTestResult> {
     if (isTauri()) return invoke<LeakTestResult>("run_leak_test");
+    if (isOpenWrt()) {
+      throw new Error("OpenWrt 路由器模式暂不支持桌面端隐私泄露检测");
+    }
     await new Promise((r) => window.setTimeout(r, 550));
     return {
       testedAt: Math.floor(Date.now() / 1000),

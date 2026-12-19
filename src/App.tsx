@@ -1,5 +1,9 @@
-import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { isPhysicalNode } from "./lib/proxyNodes";
+import { Suspense, lazy, startTransition, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  isPhysicalNode,
+  resolvePrimaryProxyTarget,
+  splitNodePrefix,
+} from "./lib/proxyNodes";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { listen } from "@tauri-apps/api/event";
 import {
@@ -29,11 +33,13 @@ import { Titlebar } from "./components/Titlebar";
 import { SubscriptionSummary } from "./components/SubscriptionSummary";
 import { HomeView } from "./components/HomeView";
 import { Modal } from "./components/Modal";
+import { ChunkErrorBoundary } from "./components/ChunkErrorBoundary";
 import {
   ConfirmDangerModal,
   ConfirmDeleteModal,
 } from "./components/ConfirmModals";
 import type { ChainPresetKind } from "./components/CustomNodeModal";
+import type { SettingsTab } from "./components/SettingsView";
 
 const ProxiesView = lazy(() =>
   import("./components/ProxiesView").then((m) => ({ default: m.ProxiesView }))
@@ -136,8 +142,11 @@ export function App() {
   const [bootError, setBootError] = useState<string | null>(null);
 
   const [tab, setTab] = useState<NavTab>("home");
+  const [settingsInitialTab, setSettingsInitialTab] = useState<SettingsTab | undefined>(undefined);
   const [searchQuery, setSearchQuery] = useState("");
   const [state, setState] = useState<AppStateSnapshot | null>(null);
+  const stateRef = useRef<AppStateSnapshot | null>(state);
+  stateRef.current = state;
   const [proxies, setProxies] = useState<ProxiesOverview>(EMPTY_PROXIES);
   const proxiesRef = useRef<ProxiesOverview>(proxies);
   proxiesRef.current = proxies;
@@ -146,6 +155,8 @@ export function App() {
   const [updatingProvider, setUpdatingProvider] = useState<string | null>(null);
   const [refreshingSubs, setRefreshingSubs] = useState(false);
   const [refreshingSubId, setRefreshingSubId] = useState<string | null>(null);
+  const [restartingCore, setRestartingCore] = useState(false);
+  const [keepingFilteredNodes, setKeepingFilteredNodes] = useState<Set<string>>(() => new Set());
   const [busyTun, setBusyTun] = useState(false);
   const [tunWarning, setTunWarning] = useState<string | null>(null);
   const [busyAutostart, setBusyAutostart] = useState(false);
@@ -251,9 +262,14 @@ export function App() {
   const [showStats, setShowStats] = useState(false);
   const [failedIds, setFailedIds] = useState<string[]>([]);
   const [updatedIds, setUpdatedIds] = useState<string[]>([]);
-  const navigateTab = useCallback((nextTab: NavTab) => {
+  const navigateTab = useCallback((nextTab: NavTab, nextSettingsTab?: SettingsTab) => {
     setShowStats(false);
-    setTab(nextTab);
+    if (nextTab === "settings") {
+      setSettingsInitialTab(nextSettingsTab);
+    }
+    startTransition(() => {
+      setTab(nextTab);
+    });
     setSearchQuery("");
   }, []);
 
@@ -677,20 +693,31 @@ export function App() {
     }
   };
 
-  const handleUpdateSettings = async (settings: AppSettings) => {
+  const handleUpdateSettings = async (
+    nextSettings: AppSettings,
+    successMessage = "设置已生效"
+  ): Promise<boolean> => {
     try {
-      const next = await api.updateSettings(settings);
+      const old = stateRef.current?.config.settings;
+      const next = await api.updateSettings(nextSettings);
       setState(next);
       if (next.core.running) {
-        const old = state?.config.settings;
-        if (old && (old.useClientRules !== settings.useClientRules || old.activeSingleSubId !== settings.activeSingleSubId)) {
+        if (
+          old &&
+          (old.useClientRules !== nextSettings.useClientRules ||
+            old.activeSingleSubId !== nextSettings.activeSingleSubId)
+        ) {
           await refreshSubscriptionNodes(true);
-        } else setProxies(await api.getProxies());
+        } else {
+          setProxies(await api.getProxies());
+        }
         setRuleProviders(await api.getRuleProviders().catch(() => []));
       }
-      notify("设置已生效");
+      notify(successMessage);
+      return true;
     } catch (err) {
       notify(String(err), true);
+      return false;
     }
   };
 
@@ -824,21 +851,7 @@ export function App() {
 
   const resolveDefaultProxyTarget = (): string => {
     if (state?.config.settings.useClientRules) {
-      const groups = state.config.proxyGroups;
-      return (
-        groups.find((g) => g.id === "grp-proxy" || g.name === "Proxy 节点选择")
-          ?.name ||
-        groups.find(
-          (g) =>
-            g.id !== "grp-reject" &&
-            g.name !== "广告拦截" &&
-            g.id !== "grp-final" &&
-            g.name !== "Final 兜底"
-        )?.name ||
-        groups.find((g) => g.id !== "grp-reject" && g.name !== "广告拦截")
-          ?.name ||
-        "DIRECT"
-      );
+      return resolvePrimaryProxyTarget(state.config.proxyGroups);
     }
     return (
       proxies.groups.find(
@@ -1440,6 +1453,7 @@ export function App() {
               className="alert-warning-callout"
               role="alert"
               style={{
+                marginTop: 0,
                 marginBottom: 12,
                 display: "flex",
                 alignItems: "center",
@@ -1449,10 +1463,12 @@ export function App() {
               }}
             >
               <div style={{ display: "flex", alignItems: "flex-start", gap: 9, minWidth: 0, flex: 1 }}>
-                <AlertCircle size={16} style={{ flexShrink: 0, marginTop: 2, color: "var(--warning-fg)" }} />
+                <AlertCircle size={16} style={{ display: "block", flexShrink: 0, marginTop: 2, color: "var(--warning-fg)" }} />
                 <div style={{ minWidth: 0 }}>
                   <div style={{ fontWeight: 600, fontSize: 13, marginBottom: 2 }}>
-                    代理端口冲突告警（期望 {state.core.portConflict.expectedPort} / 实际 {state.core.portConflict.actualPort}）
+                    代理端口冲突告警（期望{" "}
+                    <span className="mono">{state.core.portConflict.expectedPort}</span> / 实际{" "}
+                    <span className="mono">{state.core.portConflict.actualPort}</span>）
                   </div>
                   <div style={{ fontSize: 12, lineHeight: 1.5, overflowWrap: "anywhere" }}>
                     {state.core.portConflict.message}
@@ -1463,29 +1479,41 @@ export function App() {
                 <button
                   type="button"
                   className="btn btn-secondary btn-sm"
-                  onClick={() => navigateTab("settings")}
+                  onClick={() => navigateTab("settings", "proxy")}
                 >
                   前往更换端口
                 </button>
                 <button
                   type="button"
                   className="btn btn-primary btn-sm"
-                  onClick={() =>
+                  disabled={restartingCore}
+                  onClick={() => {
+                    if (restartingCore) return;
+                    setRestartingCore(true);
                     void api
                       .restartCore()
-                      .then((next) => {
+                      .then(async (next) => {
                         setState(next);
-                        notify("已尝试重新启动内核并重新校验端口");
+                        if (next.core.running) {
+                          setProxies(await api.getProxies().catch(() => EMPTY_PROXIES));
+                        }
+                        if (next.core.portConflict) {
+                          notify(next.core.portConflict.message, true);
+                        } else {
+                          notify("内核已重启，代理端口校验正常");
+                        }
                       })
                       .catch((err) => notify(String(err), true))
-                  }
+                      .finally(() => setRestartingCore(false));
+                  }}
                 >
-                  <RotateCcw size={12} />
-                  <span>重试重启</span>
+                  {restartingCore ? <Loader2 size={12} className="is-spinning" /> : <RotateCcw size={12} />}
+                  <span>{restartingCore ? "重启中…" : "重试重启"}</span>
                 </button>
               </div>
             </div>
           )}
+          <ChunkErrorBoundary>
           <Suspense
             fallback={
               <section
@@ -1595,13 +1623,33 @@ export function App() {
               }
               onGoSubscriptions={() => navigateTab("subscriptions")}
               onProbeNode={(n) => setProbeNodeName(n)}
-              onKeepFilteredNode={(nodeName) => {
-                const current = settings.keepNodeKeywords ?? [];
-                if (current.includes(nodeName)) return;
-                void handleUpdateSettings({
-                  ...settings,
-                  keepNodeKeywords: [...current, nodeName],
-                }).then(() => notify(`已保留节点「${nodeName}」并重载配置`));
+              keepingFilteredNodes={keepingFilteredNodes}
+              onKeepFilteredNode={async (nodeName) => {
+                const keyword = splitNodePrefix(nodeName).label.trim() || nodeName.trim();
+                const latestSettings = stateRef.current?.config.settings;
+                if (!latestSettings || !keyword) return;
+                const current = latestSettings.keepNodeKeywords ?? [];
+                if (current.some((k) => k.toLowerCase() === keyword.toLowerCase())) return;
+                setKeepingFilteredNodes((prev) => {
+                  const next = new Set(prev);
+                  next.add(nodeName);
+                  return next;
+                });
+                try {
+                  await handleUpdateSettings(
+                    {
+                      ...latestSettings,
+                      keepNodeKeywords: [...current, keyword],
+                    },
+                    `已保留节点「${keyword}」并重载配置`
+                  );
+                } finally {
+                  setKeepingFilteredNodes((prev) => {
+                    const next = new Set(prev);
+                    next.delete(nodeName);
+                    return next;
+                  });
+                }
               }}
             />
           )}
@@ -1836,7 +1884,7 @@ export function App() {
                 setDangerDialog({
                   title: "恢复推荐内置代理分组与规则？",
                   description:
-                    "执行后将重置为客户端内置的 10 个策略分组与 MetaCubeX 规则集（保留你手动添加的非内置自定义规则）。",
+                    "执行后将重置为客户端内置的 11 个策略分组与 MetaCubeX 规则集（保留你手动添加的非内置自定义规则）。",
                   hint: "注意：你此前自定义新增或修改过的代理分组将被重置为默认配置。",
                   icon: <RotateCcw size={19} />,
                   confirmLabel: "确认恢复",
@@ -1891,9 +1939,9 @@ export function App() {
               settings={settings}
               searchQuery={searchQuery}
               windowVisible={windowVisible}
-              onChangeLogLevel={(logLevel) =>
-                handleUpdateSettings({ ...settings, logLevel })
-              }
+              onChangeLogLevel={async (logLevel) => {
+                await handleUpdateSettings({ ...settings, logLevel });
+              }}
               onCopyText={(text, label) => handleCopyText(text, label)}
               onToast={(type, text) => notify(text, type === "err")}
             />
@@ -1901,6 +1949,7 @@ export function App() {
 
           {tab === "settings" && (
             <SettingsView
+              initialTab={settingsInitialTab}
               settings={settings}
               webdav={state.config.webdav}
               globalOverride={state.config.globalOverride}
@@ -1913,7 +1962,7 @@ export function App() {
               checkingAppUpdate={checkingAppUpdate}
               checkingCoreUpdate={checkingCoreUpdate}
               upgradingCore={upgradingCore}
-              onUpdateSettings={(next) => void handleUpdateSettings(next)}
+              onUpdateSettings={(next) => handleUpdateSettings(next)}
               onApplySnapshot={(next) => {
                 setState(next);
                 if (next.core.running) {
@@ -1970,12 +2019,14 @@ export function App() {
             />
           )}
           </Suspense>
+          </ChunkErrorBoundary>
         </main>
       </div>
 
-      {/* Modals */}
-      <Suspense fallback={null}>
+      {/* Modals (each lazy modal uses its own Suspense so stacked modals never hide each other) */}
+      <ChunkErrorBoundary compact>
       {updateModalOpen && (
+      <Suspense fallback={null}>
       <UpdateModal
         open={updateModalOpen}
         runtimeMode={runtimeMode}
@@ -2066,9 +2117,11 @@ export function App() {
             .catch((err) => notify(String(err), true))
         }
       />
+      </Suspense>
       )}
 
       {groupModalOpen && (
+      <Suspense fallback={null}>
       <GroupModal
         open={groupModalOpen}
         urlTestInterval={settings.urlTestInterval ?? 3600}
@@ -2098,9 +2151,11 @@ export function App() {
           })
         }
       />
+      </Suspense>
       )}
 
       {runtimeMode !== "openwrt" && Boolean(viewingRuleset) && (
+        <Suspense fallback={null}>
         <RuleSetViewerModal
           open={Boolean(viewingRuleset)}
           rulesetName={viewingRuleset?.name ?? null}
@@ -2120,9 +2175,11 @@ export function App() {
           }}
           onClose={() => setViewingRuleset(null)}
         />
+        </Suspense>
       )}
 
       {ruleModalOpen && (
+      <Suspense fallback={null}>
       <RuleModal
         open={ruleModalOpen}
         initial={editingRule}
@@ -2151,9 +2208,11 @@ export function App() {
           })
         }
       />
+      </Suspense>
       )}
 
       {runtimeMode === "openwrt" && deviceModalOpen && (
+        <Suspense fallback={null}>
         <DevicePolicyModal
           open={deviceModalOpen}
           initial={editingDevice?.policy ?? null}
@@ -2170,9 +2229,11 @@ export function App() {
               : undefined
           }
         />
+        </Suspense>
       )}
 
       {Boolean(customNodeModal) && (
+      <Suspense fallback={null}>
       <CustomNodeModal
         open={Boolean(customNodeModal)}
         editing={customNodeModal?.editing ?? null}
@@ -2193,15 +2254,19 @@ export function App() {
           );
         }}
       />
+      </Suspense>
       )}
 
       {Boolean(probeNodeName) && (
+      <Suspense fallback={null}>
       <NodeProbeModal
         open={Boolean(probeNodeName)}
         nodeName={probeNodeName}
         onClose={() => setProbeNodeName(null)}
       />
+      </Suspense>
       )}
+      </ChunkErrorBoundary>
 
       <Modal
         open={updatedIds.length > 0 || failedIds.length > 0}
@@ -2262,7 +2327,9 @@ export function App() {
             ))}
         </div>
       </Modal>
+      <ChunkErrorBoundary compact>
       {yamlModalOpen && (
+      <Suspense fallback={null}>
       <YamlEditorModal
         open={yamlModalOpen}
         payload={yamlPayload}
@@ -2276,9 +2343,11 @@ export function App() {
           notify("YAML 配置已校验保存并重载内核");
         }}
       />
+      </Suspense>
       )}
 
       {importLocalOpen && (
+      <Suspense fallback={null}>
       <ImportLocalModal
         open={importLocalOpen}
         onClose={() => setImportLocalOpen(false)}
@@ -2290,7 +2359,9 @@ export function App() {
           notify(`已导入本地配置 ${params.name}`);
         }}
       />
+      </Suspense>
       )}
+      </ChunkErrorBoundary>
 
       <Modal
         open={Boolean(tunWarning)}
@@ -2370,7 +2441,9 @@ export function App() {
         }}
       />
 
+      <ChunkErrorBoundary compact>
       {logsModalOpen && (
+      <Suspense fallback={null}>
       <LogsModal
         open={logsModalOpen}
         configPath={state.core.configPath}
@@ -2392,16 +2465,19 @@ export function App() {
             .catch((err) => notify(String(err), true))
         }
       />
+      </Suspense>
       )}
 
       {Boolean(genYamlPreview) && (
+      <Suspense fallback={null}>
       <GenYamlModal
         content={genYamlPreview}
         configPath={state.core.configPath}
         onClose={() => setGenYamlPreview(null)}
       />
-      )}
       </Suspense>
+      )}
+      </ChunkErrorBoundary>
 
       {toast && (
         <div

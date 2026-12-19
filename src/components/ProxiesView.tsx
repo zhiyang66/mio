@@ -23,6 +23,7 @@ import {
   splitNodePrefix,
 } from "../lib/proxyNodes";
 import { HelpTip } from "./HelpTip";
+import { ChunkErrorBoundary } from "./ChunkErrorBoundary";
 const GlobeView = lazy(() =>
   import("./GlobeView").then((m) => ({ default: m.GlobeView }))
 );
@@ -69,7 +70,8 @@ interface ProxiesViewProps {
   onReorderSingleGroups: (subId: string, names: string[]) => void;
   onGoSubscriptions: () => void;
   onProbeNode?: (nodeName: string) => void;
-  onKeepFilteredNode?: (nodeName: string) => void;
+  onKeepFilteredNode?: (nodeName: string) => Promise<void> | void;
+  keepingFilteredNodes?: ReadonlySet<string>;
 }
 
 type ProxiesSubView = "groups" | "radar";
@@ -380,6 +382,7 @@ export function ProxiesView({
   onGoSubscriptions,
   onProbeNode,
   onKeepFilteredNode,
+  keepingFilteredNodes,
 }: ProxiesViewProps) {
   const [subView, setSubView] = useState<ProxiesSubView>("groups");
   const [filteredPanelOpen, setFilteredPanelOpen] = useState(false);
@@ -607,15 +610,16 @@ export function ProxiesView({
       </section>
 
       {subView === "radar" ? (
-        <Suspense
-          fallback={
-            <section className="card" style={{ padding: 48, display: "flex", alignItems: "center", justifyContent: "center", gap: 8, color: "var(--text-sub)" }}>
-              <Loader2 size={16} className="is-spinning" />
-              <span>正在加载全球节点雷达…</span>
-            </section>
-          }
-        >
-          <GlobeView
+        <ChunkErrorBoundary>
+          <Suspense
+            fallback={
+              <section className="card" style={{ padding: 48, display: "flex", alignItems: "center", justifyContent: "center", gap: 8, color: "var(--text-sub)" }}>
+                <Loader2 size={16} className="is-spinning" />
+                <span>正在加载全球节点雷达…</span>
+              </section>
+            }
+          >
+            <GlobeView
             proxies={proxies}
             subscriptions={subscriptions}
             running={running}
@@ -632,7 +636,8 @@ export function ProxiesView({
             onProbeNode={onProbeNode}
             onGoSubscriptions={onGoSubscriptions}
           />
-        </Suspense>
+          </Suspense>
+        </ChunkErrorBoundary>
       ) : !hasEnabledSubs || proxies.groups.length === 0 ? (
         <section className="card empty-state-box">
           <span className="empty-state-icon">
@@ -839,6 +844,14 @@ export function ProxiesView({
                     <span className="badge badge-neutral">
                       {formatGroupTypePill(group.groupType, customMeta?.interval || urlTestInterval)}
                     </span>
+                    {(customMeta?.id === "grp-final" || group.name === "Final 兜底") && (
+                      <span
+                        className="badge badge-primary"
+                        title="全局未命中规则时的默认兜底分组 (MATCH)"
+                      >
+                        MATCH 兜底
+                      </span>
+                    )}
                     {customMeta?.selectedNodes && customMeta.selectedNodes.length > 0 && (
                       <span
                         className="badge badge-primary mono"
@@ -1217,6 +1230,8 @@ export function ProxiesView({
         <section aria-label="已自动过滤节点" className="card" style={{ padding: "10px 14px" }}>
           <button
             type="button"
+            className="filtered-nodes-toggle"
+            aria-expanded={filteredPanelOpen}
             style={{
               width: "100%",
               display: "flex",
@@ -1225,17 +1240,21 @@ export function ProxiesView({
               gap: 10,
               background: "transparent",
               border: "none",
+              borderRadius: 6,
               padding: "2px 0",
               cursor: "pointer",
               color: "var(--text)",
               fontSize: 13,
               fontWeight: 600,
+              textAlign: "left",
             }}
             onClick={() => setFilteredPanelOpen((v) => !v)}
           >
-            <span style={{ display: "inline-flex", alignItems: "center", gap: 8 }}>
-              <Filter size={14} style={{ color: "var(--text-sub)" }} />
-              <span>已自动过滤节点 ({proxies.filteredNodes!.length})</span>
+            <span style={{ display: "inline-flex", alignItems: "center", gap: 8, flexWrap: "wrap", minWidth: 0 }}>
+              <Filter size={14} style={{ color: "var(--text-sub)", display: "block", flexShrink: 0 }} />
+              <span>
+                已自动过滤节点 <span className="mono">({proxies.filteredNodes!.length})</span>
+              </span>
               <span style={{ fontSize: 11.5, fontWeight: 400, color: "var(--text-sub)" }}>
                 点击展开核对，误杀节点可一键保留
               </span>
@@ -1244,54 +1263,68 @@ export function ProxiesView({
               size={15}
               style={{
                 color: "var(--text-sub)",
+                display: "block",
+                flexShrink: 0,
                 transform: filteredPanelOpen ? "rotate(180deg)" : "none",
                 transition: "transform 0.16s ease",
               }}
             />
           </button>
           {filteredPanelOpen && (
-            <div style={{ marginTop: 10, display: "flex", flexDirection: "column", gap: 6 }}>
-              {proxies.filteredNodes!.map((item) => (
-                <div
-                  key={`${item.provider}-${item.name}`}
-                  style={{
-                    display: "flex",
-                    alignItems: "center",
-                    justifyContent: "space-between",
-                    gap: 10,
-                    padding: "7px 10px",
-                    borderRadius: 8,
-                    background: "var(--surface-2, var(--bg-soft))",
-                    border: "1px solid var(--border)",
-                    flexWrap: "wrap",
-                  }}
-                >
-                  <div style={{ display: "flex", alignItems: "center", gap: 8, minWidth: 0, flex: 1, flexWrap: "wrap" }}>
-                    <span className="mono" style={{ fontSize: 12.5, color: "var(--text)", overflowWrap: "anywhere" }}>
-                      {item.name}
-                    </span>
-                    {item.provider && (
-                      <span className="badge badge-neutral" style={{ fontSize: 11 }}>
-                        {item.provider}
+            <div
+              style={{
+                marginTop: 10,
+                display: "flex",
+                flexDirection: "column",
+                gap: 6,
+                maxHeight: 280,
+                overflowY: "auto",
+              }}
+            >
+              {proxies.filteredNodes!.map((item) => {
+                const keeping = keepingFilteredNodes?.has(item.name) ?? false;
+                return (
+                  <div
+                    key={`${item.provider}-${item.name}`}
+                    style={{
+                      display: "flex",
+                      alignItems: "center",
+                      justifyContent: "space-between",
+                      gap: 10,
+                      padding: "7px 10px",
+                      borderRadius: "var(--radius-sm)",
+                      background: "var(--surface-tile)",
+                      flexWrap: "wrap",
+                    }}
+                  >
+                    <div style={{ display: "flex", alignItems: "center", gap: 8, minWidth: 0, flex: 1, flexWrap: "wrap" }}>
+                      <span className="mono" style={{ fontSize: 12.5, color: "var(--text)", overflowWrap: "anywhere" }}>
+                        {item.name}
                       </span>
+                      {item.provider && (
+                        <span className="badge badge-neutral" style={{ fontSize: 11 }}>
+                          {item.provider}
+                        </span>
+                      )}
+                      <span className="badge badge-neutral" style={{ fontSize: 11, color: "var(--text-sub)" }}>
+                        {item.reason}
+                      </span>
+                    </div>
+                    {onKeepFilteredNode && (
+                      <button
+                        type="button"
+                        className="btn btn-secondary btn-sm"
+                        disabled={keeping}
+                        title="将该节点加入强制保留列表并重载配置"
+                        onClick={() => void onKeepFilteredNode(item.name)}
+                      >
+                        {keeping ? <Loader2 size={12} className="is-spinning" /> : <RotateCcw size={12} />}
+                        <span>{keeping ? "保留中…" : "保留"}</span>
+                      </button>
                     )}
-                    <span className="badge badge-neutral" style={{ fontSize: 11, color: "var(--text-sub)" }}>
-                      {item.reason}
-                    </span>
                   </div>
-                  {onKeepFilteredNode && (
-                    <button
-                      type="button"
-                      className="btn btn-secondary btn-sm"
-                      title="将该节点加入强制保留列表并重载配置"
-                      onClick={() => onKeepFilteredNode(item.name)}
-                    >
-                      <RotateCcw size={12} />
-                      <span>保留</span>
-                    </button>
-                  )}
-                </div>
-              ))}
+                );
+              })}
             </div>
           )}
         </section>

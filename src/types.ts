@@ -42,6 +42,7 @@ export interface AppSettings {
   testUrl: string;
   urlTestInterval?: number;
   avoidHighRateInAuto?: boolean;
+  resolveCnIpForDirect?: boolean;
   extraExcludeKeywords?: string[];
   keepNodeKeywords?: string[];
   theme: ThemeMode;

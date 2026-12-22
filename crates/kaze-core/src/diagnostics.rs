@@ -701,13 +701,18 @@ pub async fn test_route(
     // ④ Fallback MATCH
     let cn_ip_resolves_domains = cfg.settings.use_client_rules
         && cfg.rules.iter().any(|r| {
+            let effective_no_resolve = if r.id == "builtin-cn-ip" {
+                !cfg.settings.resolve_cn_ip_for_direct
+            } else {
+                r.no_resolve
+            };
             r.enabled
                 && r.rule_type == "RULE-SET"
                 && r.payload == "geoip-cn"
-                && !r.no_resolve
+                && !effective_no_resolve
         });
     if !is_ip && cn_ip_resolves_domains {
-        notes.push("注：当前 geoip-cn 未启用 no-resolve，实际连接经 DNS 解析后若命中大陆 IP 仍会直连。".to_string());
+        notes.push("注：当前已开启国内 DNS 解析判定大陆 IP（geoip-cn 未启用 no-resolve），实际连接经阿里/腾讯 DoH 解析后若命中大陆 IP 会直接走 DIRECT。".to_string());
     }
     Ok(finalize(
         "fallback",
@@ -1681,10 +1686,17 @@ pub async fn run_leak_test(cfg: &AppConfig, manager: &MihomoManager) -> Result<L
                     None
                 };
                 let note = if leak == Some(true) {
-                    Some(
-                        "检测到 TUN 模式下系统 DNS 递归解析位于中国大陆，而代理出口在境外；请检查 Fake-IP 与 geoip-cn no-resolve 或覆写配置。"
-                            .to_string(),
-                    )
+                    if cfg.settings.resolve_cn_ip_for_direct {
+                        Some(
+                            "检测到 TUN 模式下系统 DNS 递归解析位于中国大陆。当前已开启「使用国内 DNS 解析判定大陆 IP」，未收录域名经阿里/腾讯 DoH 解析属正常预期；如需严格防泄露，可在设置中关闭该开关。"
+                                .to_string(),
+                        )
+                    } else {
+                        Some(
+                            "检测到 TUN 模式下系统 DNS 递归解析位于中国大陆，而代理出口在境外；请检查 Fake-IP 与 geoip-cn no-resolve 或覆写配置。"
+                                .to_string(),
+                        )
+                    }
                 } else {
                     Some("已通过当前 TUN 网络路径探测递归 DNS 出口。".to_string())
                 };

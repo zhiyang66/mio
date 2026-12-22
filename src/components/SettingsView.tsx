@@ -1534,6 +1534,46 @@ export function SettingsView({
                   <span className="switch-thumb" />
                 </button>
               </div>
+              <div
+                className="setting-row clickable-row"
+                onClick={() =>
+                  void onUpdateSettings({
+                    ...settings,
+                    resolveCnIpForDirect: !(settings.resolveCnIpForDirect ?? true),
+                  })
+                }
+              >
+                <div className="setting-info">
+                  <div className="setting-title">
+                    <span>使用国内 DNS 解析判定大陆 IP</span>
+                    <HelpTip
+                      title="使用国内 DNS 解析判定大陆 IP"
+                      summary="开启后，geoip-cn 与末尾 GEOIP,CN 将移除 no-resolve，未收录进 geosite-cn 的国内域名（如 rumt-zh.com、小众国内 CDN）会经阿里/腾讯加密 DoH 解析出大陆 IP 并直接走 DIRECT，避免误入 Final 兜底。"
+                      scenario="日常优先省流量与国内直连速度时保持开启；若追求严格零境内 DNS 泄露（让泄露检测保持全绿），可关闭此开关。"
+                      recommend="默认开启"
+                    />
+                  </div>
+                  <div className="setting-desc">
+                    默认开启以兜底绝大多数国内直连流量；关闭后恢复 no-resolve 严格防 DNS 泄露
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-label="使用国内 DNS 解析判定大陆 IP"
+                  aria-checked={settings.resolveCnIpForDirect ?? true}
+                  className="switch"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    void onUpdateSettings({
+                      ...settings,
+                      resolveCnIpForDirect: !(settings.resolveCnIpForDirect ?? true),
+                    });
+                  }}
+                >
+                  <span className="switch-thumb" />
+                </button>
+              </div>
               <div className="setting-row vertical">
                 <div className="setting-info">
                   <div className="setting-title">

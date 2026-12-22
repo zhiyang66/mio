@@ -2128,7 +2128,15 @@ fn generate_mihomo_yaml_with_mode_and_report(
                 && BUILTIN_RULE_SETS
                     .iter()
                     .any(|sp| sp.name == payload && sp.behavior == "ipcidr"));
-        let line = if is_ip_or_ipset && r.no_resolve {
+        let effective_no_resolve = if r.id == "builtin-cn-ip"
+            && r.rule_type == "RULE-SET"
+            && payload == "geoip-cn"
+        {
+            !s.resolve_cn_ip_for_direct
+        } else {
+            r.no_resolve
+        };
+        let line = if is_ip_or_ipset && effective_no_resolve {
             format!("{},{},{},no-resolve", r.rule_type, payload, target)
         } else {
             format!("{},{},{}", r.rule_type, payload, target)
@@ -2145,7 +2153,12 @@ fn generate_mihomo_yaml_with_mode_and_report(
     }
 
     if has_geoip {
-        push_unique_rule(&mut rules, &mut seen_rules, "GEOIP,CN,DIRECT,no-resolve");
+        let geoip_rule = if s.resolve_cn_ip_for_direct {
+            "GEOIP,CN,DIRECT"
+        } else {
+            "GEOIP,CN,DIRECT,no-resolve"
+        };
+        push_unique_rule(&mut rules, &mut seen_rules, geoip_rule);
     }
 
     rules.push(y_str(&format!("MATCH,{}", match_fallback_target)));
@@ -3199,8 +3212,19 @@ proxies:
         let yaml = generate_mihomo_yaml(&cfg, &tmp).unwrap();
         assert!(yaml.contains("MATCH,Final 兜底"), "MATCH must stay pinned to Final 兜底 after reordering");
         assert!(
-            yaml.contains("RULE-SET,geoip-cn,DIRECT,no-resolve\n"),
-            "geoip-cn must keep no-resolve to avoid Fake-IP DNS leaks"
+            yaml.contains("RULE-SET,geoip-cn,DIRECT\n"),
+            "default resolve_cn_ip_for_direct=true must omit no-resolve so domestic domains go DIRECT"
+        );
+        assert!(
+            !yaml.contains("RULE-SET,geoip-cn,DIRECT,no-resolve"),
+            "default resolve_cn_ip_for_direct=true must not append no-resolve to geoip-cn"
+        );
+        let mut strict_cfg = cfg.clone();
+        strict_cfg.settings.resolve_cn_ip_for_direct = false;
+        let strict_yaml = generate_mihomo_yaml(&strict_cfg, &tmp).unwrap();
+        assert!(
+            strict_yaml.contains("RULE-SET,geoip-cn,DIRECT,no-resolve\n"),
+            "resolve_cn_ip_for_direct=false must keep no-resolve to avoid Fake-IP DNS leaks"
         );
         assert!(yaml.contains("DOMAIN-SUFFIX,download.nvidia.com,DIRECT"));
         assert!(yaml.contains("+.download.nvidia.com"), "direct rule must enter fake-ip-filter");

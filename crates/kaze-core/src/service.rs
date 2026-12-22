@@ -274,6 +274,7 @@ impl AppService {
             || old.test_url != new_cfg.settings.test_url
             || old.url_test_interval != new_cfg.settings.url_test_interval
             || old.avoid_high_rate_in_auto != new_cfg.settings.avoid_high_rate_in_auto
+            || old.resolve_cn_ip_for_direct != new_cfg.settings.resolve_cn_ip_for_direct
             || old.extra_exclude_keywords != new_cfg.settings.extra_exclude_keywords
             || old.keep_node_keywords != new_cfg.settings.keep_node_keywords
             || old.use_client_rules != new_cfg.settings.use_client_rules

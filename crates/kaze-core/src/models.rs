@@ -61,6 +61,8 @@ pub struct AppSettings {
     pub url_test_interval: u64,
     #[serde(default = "default_true")]
     pub avoid_high_rate_in_auto: bool,
+    #[serde(default = "default_true")]
+    pub resolve_cn_ip_for_direct: bool,
     #[serde(default)]
     pub extra_exclude_keywords: Vec<String>,
     #[serde(default)]
@@ -117,6 +119,7 @@ impl Default for AppSettings {
             update_check_interval_mins: 60,
             url_test_interval: default_url_test_interval(),
             avoid_high_rate_in_auto: true,
+            resolve_cn_ip_for_direct: true,
             extra_exclude_keywords: Vec::new(),
             keep_node_keywords: Vec::new(),
             test_url: "https://www.gstatic.com/generate_204".to_string(),

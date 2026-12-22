@@ -1136,6 +1136,7 @@ fn list_tools(is_openwrt: bool) -> Value {
                     "testUrl": { "type": "string" },
                     "urlTestInterval": { "type": "integer", "minimum": 30, "maximum": 86400 },
                     "avoidHighRateInAuto": { "type": "boolean", "description": "自动测速/优选与容灾池优先避让高倍率节点（如 2x/3x/高倍），若无普通节点则自动回退" },
+                    "resolveCnIpForDirect": { "type": "boolean", "description": "使用国内 DoH（阿里/腾讯）解析未收录域名以判定大陆 IP 直连（默认开启；关闭后 geoip-cn/GEOIP,CN 强制 no-resolve 以严防 DNS 泄露）" },
                     "extraExcludeKeywords": { "type": "array", "items": { "type": "string" }, "description": "自定义节点排除关键词列表（大小写不敏感子串匹配）" },
                     "keepNodeKeywords": { "type": "array", "items": { "type": "string" }, "description": "强制保留节点关键词列表（优先于内置信息过滤与自定义排除）" },
                     "bypassDomains": { "type": "array", "items": { "type": "string" } },
@@ -2776,6 +2777,10 @@ async fn call_tool(
             if let Some(v) = args.get("avoidHighRateInAuto").and_then(|v| v.as_bool()) {
                 next.avoid_high_rate_in_auto = v;
                 changed.push("avoidHighRateInAuto");
+            }
+            if let Some(v) = args.get("resolveCnIpForDirect").and_then(|v| v.as_bool()) {
+                next.resolve_cn_ip_for_direct = v;
+                changed.push("resolveCnIpForDirect");
             }
             if let Some(raw) = args.get("extraExcludeKeywords") {
                 if !raw.is_array() {

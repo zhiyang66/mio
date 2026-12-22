@@ -269,6 +269,7 @@ let previewState: AppStateSnapshot = {
       testUrl: "https://www.gstatic.com/generate_204",
       urlTestInterval: 3600,
       avoidHighRateInAuto: true,
+      resolveCnIpForDirect: true,
       extraExcludeKeywords: [],
       keepNodeKeywords: [],
       theme: "light",

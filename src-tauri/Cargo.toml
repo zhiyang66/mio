@@ -1,6 +1,6 @@
 [package]
 name = "kaze"
-version = "1.2.6"
+version = "1.2.7"
 description = "Lightweight cross-platform desktop client powered by Mihomo"
 authors = ["zhiyang"]
 edition = "2021"

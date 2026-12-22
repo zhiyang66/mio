@@ -157,7 +157,7 @@ export async function initRuntime(): Promise<RuntimeInfo> {
     currentRuntimeMode = "desktop";
     currentRuntimeInfo = {
       runtime: "desktop",
-      version: "1.2.6",
+      version: "1.2.7",
       arch: "desktop",
       authRequired: false,
       authenticated: true,
@@ -194,7 +194,7 @@ export async function initRuntime(): Promise<RuntimeInfo> {
   currentRuntimeMode = "preview";
   currentRuntimeInfo = {
     runtime: "preview",
-    version: "1.2.6",
+    version: "1.2.7",
     arch: "preview",
     authRequired: false,
     authenticated: true,
@@ -531,7 +531,7 @@ let previewState: AppStateSnapshot = {
   core: {
     running: true,
     version: "v1.19.34",
-    appVersion: "1.2.6",
+    appVersion: "1.2.7",
     binaryPath: "src-tauri/binaries/mihomo-x86_64-unknown-linux-gnu",
     configPath: "~/.config/kaze/runtime/config.yaml",
     dataDir: "~/.config/kaze",
@@ -1990,24 +1990,23 @@ export const api = {
     if (isTauri()) return invoke("check_app_update");
     if (isOpenWrt()) return owrtFetch<AppUpdateInfo>("/api/updates/app");
     return {
-      currentVersion: "1.2.6",
-      latestVersion: "1.2.6",
+      currentVersion: "1.2.7",
+      latestVersion: "1.2.7",
       hasUpdate: false,
-      releaseName: "Mio v1.2.6",
+      releaseName: "Mio v1.2.7",
       releaseNotes: [
-        "### Mio v1.2.6 Final 兜底策略组、端口冲突与单实例保护、隐私泄露检测、自定义节点过滤与前端懒加载分包",
-        "- **独立 `Final 兜底` 分组与高倍率节点自动避让**：新增受保护的 `Final 兜底`（`MATCH 兜底`）策略组解耦主代理与兜底规则，补充 NVIDIA / AMD / Intel 国内驱动镜像直连规则；支持自动测速/容灾池自动避让高倍率节点，并开放自定义排除与强制保留关键词及「已自动过滤节点」一键救回。",
-        "- **端口冲突检测、桌面单实例保护与 Windows 环境体检**：启动/热重载自动校验混合端口监听状态并跨平台识别占用进程（冲突阻塞时跳过写入坏系统代理）；接入桌面单实例锁并完善 Windows UAC 提权平稳交接与 `KAZE_DATA_DIR` 隔离兼容；新增 Windows 缺失 `hosts` 与残余物理网卡 IPv4 Forwarding 体检与幂等修复命令。",
-        "- **DNS / IPv6 / WebRTC 隐私泄露检测与前端懒加载提速**：规则页与桌面 MCP 新增一键隐私泄露检测（TUN 模式下经 `__MioProbe` 隔离通道精准比对直连与代理出口，连接页大流量告警支持一键改直连）；全站按路由/弹窗拆分为独立懒加载分包并补齐 `ChunkErrorBoundary` 错边界，主包体积减半。",
+        "### Mio v1.2.7 国内 DNS 解析判定大陆 IP 开关（默认开启）与泄露检测联动",
+        "- **「使用国内 DNS 解析判定大陆 IP」开关（设置 + MCP 全打通）**：默认开启，使 `geoip-cn` 与 `GEOIP,CN` 移除 `no-resolve`，未收录进 `geosite-cn` 的国内域名经阿里/腾讯 DoH 解析出大陆 IP 后直接走 `DIRECT`；关闭后立即恢复 `no-resolve` 严防 DNS 泄露。",
+        "- **路由诊断与隐私泄露检测智能联动**：路由诊断同步提示当前大陆 IP 解析策略；TUN 模式隐私泄露检测精准区分“开启大陆 IP 解析导致的预期境内 DoH 解析”与“关闭状态下的异常泄露”。",
       ].join("\n"),
       publishedAt: new Date().toISOString(),
       htmlUrl: "https://github.com/zhiyang66/mio/releases",
-      assetName: "Mio_1.2.6_amd64.deb",
+      assetName: "Mio_1.2.7_amd64.deb",
       assetSize: 26_800_000,
       downloadUrl:
-        "https://github.com/zhiyang66/mio/releases/download/v1.2.6/Mio_1.2.6_amd64.deb",
+        "https://github.com/zhiyang66/mio/releases/download/v1.2.7/Mio_1.2.7_amd64.deb",
       repoUrl: "https://github.com/zhiyang66/mio",
-      message: "当前已是最新版本 v1.2.6",
+      message: "当前已是最新版本 v1.2.7",
     };
   },
   async downloadAppUpdate(
@@ -2360,7 +2359,7 @@ export const api = {
         encrypted: Boolean(passphrase),
         exportedAt: new Date().toISOString().slice(0, 19).replace("T", " "),
         sourcePlatform: "preview-web",
-        sourceAppVersion: "1.2.6",
+        sourceAppVersion: "1.2.7",
         scopes,
         payload: {
           subscriptions: scopes.subscriptions ? previewState.config.subscriptions : undefined,
@@ -2403,7 +2402,7 @@ export const api = {
       needsPassphrase: Boolean(parsed.encrypted && !passphrase),
       exportedAt: parsed.exportedAt || "刚刚",
       sourcePlatform: parsed.sourcePlatform || "linux-x86_64",
-      sourceAppVersion: parsed.sourceAppVersion || "1.2.6",
+      sourceAppVersion: parsed.sourceAppVersion || "1.2.7",
       availableScopes: parsed.scopes || {
         subscriptions: true,
         manualRules: true,

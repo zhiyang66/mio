@@ -140,7 +140,7 @@ export function useDelayTest({
       let done = 0;
       let okCount = 0;
       const pendingSet = new Set(queue);
-      const concurrency = Math.min(isOpenWrt() ? 3 : 10, queue.length);
+      const concurrency = Math.min(isOpenWrt() ? 6 : 24, queue.length);
 
       const worker = async () => {
         while (cursor < queue.length) {
@@ -148,7 +148,7 @@ export function useDelayTest({
           const nodeName = queue[cursor++];
           let delay: number | null = null;
           try {
-            delay = await api.testProxyDelay(nodeName);
+            delay = await api.testProxyDelay(nodeName, true);
           } catch {
             delay = null;
           }
@@ -283,7 +283,7 @@ export function useDelayTest({
       let done = 0;
       let okCount = 0;
       const pendingSet = new Set(queue);
-      const concurrency = Math.min(isOpenWrt() ? 3 : 12, queue.length);
+      const concurrency = Math.min(isOpenWrt() ? 6 : 28, queue.length);
 
       const worker = async () => {
         while (cursor < queue.length) {
@@ -291,7 +291,7 @@ export function useDelayTest({
           const nodeName = queue[cursor++];
           let delay: number | null = null;
           try {
-            delay = await api.testProxyDelay(nodeName);
+            delay = await api.testProxyDelay(nodeName, true);
           } catch {
             delay = null;
           }

@@ -1869,19 +1869,23 @@ impl MihomoManager {
         cfg: &AppConfig,
         provider: &str,
         name: &str,
+        timeout_ms: u64,
     ) -> Result<(reqwest::StatusCode, Option<u64>)> {
+        let clamped_timeout = timeout_ms.clamp(1000, 15000);
         let url = format!(
-            "{}/providers/proxies/{}/{}/healthcheck?url={}&timeout=5000",
+            "{}/providers/proxies/{}/{}/healthcheck?url={}&timeout={}",
             Self::base_url(cfg),
             urlencoding::encode(provider),
             urlencoding::encode(name),
-            urlencoding::encode(&cfg.settings.test_url)
+            urlencoding::encode(&cfg.settings.test_url),
+            clamped_timeout
         );
+        let http_timeout = Duration::from_millis(clamped_timeout + 2000);
         let resp = self
             .http
             .get(&url)
             .header("Authorization", Self::auth_header(cfg))
-            .timeout(Duration::from_secs(7))
+            .timeout(http_timeout)
             .send()
             .await?;
         let status = resp.status();
@@ -1896,12 +1900,27 @@ impl MihomoManager {
     }
 
     pub async fn test_proxy_delay(&self, cfg: &AppConfig, name: &str) -> Result<Option<u64>> {
-        let mut result = self.test_proxy_delay_once(cfg, name).await;
-        if matches!(result, Ok(None)) || result.as_ref().err()
-            .and_then(|e| e.downcast_ref::<reqwest::Error>()).is_some_and(|e| e.is_timeout())
+        self.test_proxy_delay_with_opts(cfg, name, 5000, true).await
+    }
+
+    pub async fn test_proxy_delay_with_opts(
+        &self,
+        cfg: &AppConfig,
+        name: &str,
+        timeout_ms: u64,
+        retry: bool,
+    ) -> Result<Option<u64>> {
+        let mut result = self.test_proxy_delay_once(cfg, name, timeout_ms).await;
+        if retry
+            && (matches!(result, Ok(None))
+                || result
+                    .as_ref()
+                    .err()
+                    .and_then(|e| e.downcast_ref::<reqwest::Error>())
+                    .is_some_and(|e| e.is_timeout()))
         {
             tokio::time::sleep(Duration::from_millis(300)).await;
-            result = self.test_proxy_delay_once(cfg, name).await;
+            result = self.test_proxy_delay_once(cfg, name, timeout_ms).await;
         }
         if let Ok(ms) = result {
             let provider = self.node_providers.lock().await.get(name).cloned();
@@ -1910,17 +1929,28 @@ impl MihomoManager {
         result
     }
 
-    async fn test_proxy_delay_once(&self, cfg: &AppConfig, name: &str) -> Result<Option<u64>> {
+    async fn test_proxy_delay_once(
+        &self,
+        cfg: &AppConfig,
+        name: &str,
+        timeout_ms: u64,
+    ) -> Result<Option<u64>> {
+        let clamped_timeout = timeout_ms.clamp(1000, 15000);
+        let http_timeout = Duration::from_millis(clamped_timeout + 2000);
         let cached_provider = self.node_providers.lock().await.get(name).cloned();
         if let Some(provider) = cached_provider {
-            match self.fetch_provider_node_delay(cfg, &provider, name).await {
+            match self
+                .fetch_provider_node_delay(cfg, &provider, name, clamped_timeout)
+                .await
+            {
                 Ok((status, delay)) if status != reqwest::StatusCode::NOT_FOUND => return Ok(delay),
                 Err(e) => return Err(e),
                 _ => {
                     let refreshed = self.refresh_node_provider_map(cfg).await;
                     if let Some(next_prov) = refreshed.get(name) {
-                        if let Ok((_, delay)) =
-                            self.fetch_provider_node_delay(cfg, next_prov, name).await
+                        if let Ok((_, delay)) = self
+                            .fetch_provider_node_delay(cfg, next_prov, name, clamped_timeout)
+                            .await
                         {
                             return Ok(delay);
                         }
@@ -1930,22 +1960,26 @@ impl MihomoManager {
         }
 
         let url = format!(
-            "{}/proxies/{}/delay?url={}&timeout=5000",
+            "{}/proxies/{}/delay?url={}&timeout={}",
             Self::base_url(cfg),
             urlencoding::encode(name),
-            urlencoding::encode(&cfg.settings.test_url)
+            urlencoding::encode(&cfg.settings.test_url),
+            clamped_timeout
         );
         let resp = self
             .http
             .get(&url)
             .header("Authorization", Self::auth_header(cfg))
-            .timeout(Duration::from_secs(7))
+            .timeout(http_timeout)
             .send()
             .await?;
         if resp.status() == reqwest::StatusCode::NOT_FOUND {
             let refreshed = self.refresh_node_provider_map(cfg).await;
             if let Some(provider) = refreshed.get(name) {
-                if let Ok((_, delay)) = self.fetch_provider_node_delay(cfg, provider, name).await {
+                if let Ok((_, delay)) = self
+                    .fetch_provider_node_delay(cfg, provider, name, clamped_timeout)
+                    .await
+                {
                     return Ok(delay);
                 }
             }

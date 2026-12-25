@@ -858,12 +858,14 @@ async fn test_group_delay(
 async fn test_proxy_delay(
     state: State<'_, AppState>,
     name: String,
+    batch: Option<bool>,
 ) -> Result<Option<u64>, String> {
-    state
-        .service
-        .test_proxy_delay(&name)
-        .await
-        .map_err(|e| e.to_string())
+    if batch.unwrap_or(false) {
+        state.service.test_proxy_delay_batch(&name).await
+    } else {
+        state.service.test_proxy_delay(&name).await
+    }
+    .map_err(|e| e.to_string())
 }
 
 #[tauri::command]

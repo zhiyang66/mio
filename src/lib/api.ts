@@ -1774,12 +1774,12 @@ export const api = {
     });
     return out;
   },
-  async testProxyDelay(name: string): Promise<number | null> {
-    if (isTauri()) return invoke("test_proxy_delay", { name });
+  async testProxyDelay(name: string, batch = false): Promise<number | null> {
+    if (isTauri()) return invoke("test_proxy_delay", { name, batch });
     if (isOpenWrt()) {
       return owrtFetch<number | null>("/api/proxies/test-node", {
         method: "POST",
-        body: JSON.stringify({ name }),
+        body: JSON.stringify({ name, batch }),
       });
     }
     const waitMs = 120 + Math.floor(Math.random() * 580);

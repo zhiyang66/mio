@@ -1003,18 +1003,21 @@ async fn test_group_delay(
 struct NameReq {
     #[serde(alias = "proxy")]
     name: String,
+    #[serde(default)]
+    batch: bool,
 }
 
 async fn test_proxy_delay(
     State(state): State<ServerState>,
     Json(req): Json<NameReq>,
 ) -> ApiResult<Option<u64>> {
-    state
-        .service
-        .test_proxy_delay(&req.name)
-        .await
-        .map(Json)
-        .map_err(svc_err)
+    if req.batch {
+        state.service.test_proxy_delay_batch(&req.name).await
+    } else {
+        state.service.test_proxy_delay(&req.name).await
+    }
+    .map(Json)
+    .map_err(svc_err)
 }
 
 async fn get_traffic(State(state): State<ServerState>) -> Json<TrafficSnapshot> {

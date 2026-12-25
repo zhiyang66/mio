@@ -1819,6 +1819,14 @@ impl AppService {
             .map_err(|e| ServiceError::internal(e.to_string()))
     }
 
+    pub async fn test_proxy_delay_batch(&self, name: &str) -> ServiceResult<Option<u64>> {
+        let cfg = self.config.lock().await.clone();
+        self.core
+            .test_proxy_delay_with_opts(&cfg, name, 3500, false)
+            .await
+            .map_err(|e| ServiceError::internal(e.to_string()))
+    }
+
     pub async fn get_traffic(&self) -> TrafficSnapshot {
         let cfg = self.config.lock().await.clone();
         self.core.get_traffic_once(&cfg).await

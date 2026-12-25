@@ -1292,6 +1292,358 @@ fn append_probe_listener_and_group(
     insert(root, "proxy-groups", y_seq(groups));
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum HostTarget {
+    Domain(String),
+    LiteralIp,
+}
+
+#[derive(Default, Clone)]
+struct HostAliasTable {
+    exact: std::collections::HashMap<String, HostTarget>,
+    /// Keyed by `(kind, suffix)` where `kind` is `'*'` (`*.suffix`), `'+'` (`+.suffix`), or `'.'` (`.suffix`).
+    wildcards: std::collections::HashMap<(char, String), HostTarget>,
+}
+
+impl HostAliasTable {
+    fn from_hosts_mapping(hmap: &Mapping) -> Self {
+        let mut table = Self::default();
+        table.merge_hosts_mapping(hmap);
+        table
+    }
+
+    fn merge_hosts_mapping(&mut self, hmap: &Mapping) {
+        for (k, v) in hmap {
+            let Some(raw_key) = k.as_str() else {
+                continue;
+            };
+            let key = raw_key.trim().trim_end_matches('.').to_ascii_lowercase();
+            if key.is_empty() {
+                continue;
+            }
+            if v.is_null() {
+                if let Some(suffix) = key.strip_prefix("*.") {
+                    self.wildcards.remove(&('*', suffix.to_string()));
+                } else if let Some(suffix) = key.strip_prefix("+.") {
+                    self.wildcards.remove(&('+', suffix.to_string()));
+                } else if let Some(suffix) = key.strip_prefix('.') {
+                    self.wildcards.remove(&('.', suffix.to_string()));
+                } else {
+                    self.exact.remove(&key);
+                }
+                continue;
+            }
+            let Some(target) = parse_host_target(v) else {
+                continue;
+            };
+            if let Some(suffix) = key.strip_prefix("*.") {
+                if !suffix.is_empty() {
+                    self.wildcards.insert(('*', suffix.to_string()), target);
+                }
+            } else if let Some(suffix) = key.strip_prefix("+.") {
+                if !suffix.is_empty() {
+                    self.wildcards.insert(('+', suffix.to_string()), target);
+                }
+            } else if let Some(suffix) = key.strip_prefix('.') {
+                if !suffix.is_empty() {
+                    self.wildcards.insert(('.', suffix.to_string()), target);
+                }
+            } else {
+                self.exact.insert(key, target);
+            }
+        }
+    }
+
+    fn has_domain_aliases(&self) -> bool {
+        self.exact
+            .values()
+            .chain(self.wildcards.values())
+            .any(|t| matches!(t, HostTarget::Domain(_)))
+    }
+
+    fn lookup_one(&self, host: &str) -> Option<&HostTarget> {
+        if let Some(t) = self.exact.get(host) {
+            return Some(t);
+        }
+        // Single-level wildcard `*.suffix` (matches `label.suffix` only, takes precedence over `.suffix`/`+.suffix`)
+        if let Some(dot) = host.find('.') {
+            let first_label = &host[..dot];
+            let rest = &host[dot + 1..];
+            if !first_label.is_empty() && !rest.is_empty() {
+                if let Some(t) = self.wildcards.get(&('*', rest.to_string())) {
+                    return Some(t);
+                }
+            }
+        }
+        // Multi-level suffix wildcard `.suffix` / `+.suffix` (longest suffix wins)
+        let mut best: Option<(usize, char, &HostTarget)> = None;
+        for ((kind, suffix), target) in &self.wildcards {
+            let matched = match *kind {
+                '+' => {
+                    host == suffix.as_str()
+                        || (host.len() > suffix.len()
+                            && host.ends_with(suffix.as_str())
+                            && host.as_bytes()[host.len() - suffix.len() - 1] == b'.')
+                }
+                '.' => {
+                    host.len() > suffix.len()
+                        && host.ends_with(suffix.as_str())
+                        && host.as_bytes()[host.len() - suffix.len() - 1] == b'.'
+                }
+                _ => false,
+            };
+            if matched {
+                let better = match best {
+                    None => true,
+                    Some((best_len, best_kind, _)) => {
+                        suffix.len() > best_len || (suffix.len() == best_len && *kind < best_kind)
+                    }
+                };
+                if better {
+                    best = Some((suffix.len(), *kind, target));
+                }
+            }
+        }
+        best.map(|(_, _, t)| t)
+    }
+
+    /// Resolves domain-to-domain `hosts:` redirections (which Mihomo's `ProxyServerHostResolver`
+    /// ignores when dialing proxy servers directly). Literal IP entries return `None` so Mihomo
+    /// resolves them natively via `hosts:` + `use-hosts: true`.
+    fn resolve_domain_alias(&self, raw_server: &str) -> Option<String> {
+        if !self.has_domain_aliases() {
+            return None;
+        }
+        let orig = raw_server.trim().trim_end_matches('.').to_ascii_lowercase();
+        if orig.is_empty() || orig.parse::<std::net::IpAddr>().is_ok() {
+            return None;
+        }
+        let mut cur = orig.clone();
+        let mut visited = HashSet::new();
+        visited.insert(cur.clone());
+        let mut rewrote = false;
+        for _ in 0..8 {
+            match self.lookup_one(&cur) {
+                Some(HostTarget::Domain(next)) => {
+                    if !visited.insert(next.clone()) {
+                        break;
+                    }
+                    cur = next.clone();
+                    rewrote = true;
+                }
+                Some(HostTarget::LiteralIp) | None => break,
+            }
+        }
+        if rewrote && cur != orig {
+            Some(cur)
+        } else {
+            None
+        }
+    }
+}
+
+fn parse_host_target(val: &Value) -> Option<HostTarget> {
+    match val {
+        Value::Sequence(seq) if !seq.is_empty() => Some(HostTarget::LiteralIp),
+        Value::String(raw) => {
+            let trimmed = raw.trim();
+            if trimmed.is_empty() {
+                return None;
+            }
+            let stripped = trimmed
+                .strip_prefix("domain:")
+                .or_else(|| trimmed.strip_prefix("DOMAIN:"))
+                .unwrap_or(trimmed)
+                .trim()
+                .trim_end_matches('.');
+            if stripped.is_empty() {
+                return None;
+            }
+            if stripped.parse::<std::net::IpAddr>().is_ok() {
+                return Some(HostTarget::LiteralIp);
+            }
+            let valid_domain = stripped.len() <= 253
+                && stripped.contains('.')
+                && stripped
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_'));
+            if valid_domain {
+                Some(HostTarget::Domain(stripped.to_ascii_lowercase()))
+            } else {
+                None
+            }
+        }
+        _ => None,
+    }
+}
+
+fn mapping_str_non_empty(map: &Mapping, key: &str) -> bool {
+    map.get(&y_str(key))
+        .and_then(|v| v.as_str())
+        .map(|s| !s.trim().is_empty())
+        .unwrap_or(false)
+}
+
+/// Rewrites a single proxy entry's `server` when matched by a domain-to-domain `hosts:` alias,
+/// preserving default TLS SNI / `servername` / WebSocket `Host` when not explicitly configured.
+fn rewrite_proxy_server_from_hosts(proxy_map: &mut Mapping, table: &HostAliasTable) -> bool {
+    let Some(orig_server) = proxy_map
+        .get(&y_str("server"))
+        .and_then(|v| v.as_str())
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+    else {
+        return false;
+    };
+    let Some(resolved) = table.resolve_domain_alias(&orig_server) else {
+        return false;
+    };
+
+    insert(proxy_map, "server", y_str(&resolved));
+
+    let ptype = proxy_map
+        .get(&y_str("type"))
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim()
+        .to_ascii_lowercase();
+    let tls_enabled = proxy_map
+        .get(&y_str("tls"))
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+
+    match ptype.as_str() {
+        "trojan" | "hysteria" | "hysteria2" | "tuic" | "anytls" | "juicity" => {
+            if !mapping_str_non_empty(proxy_map, "sni") {
+                insert(proxy_map, "sni", y_str(&orig_server));
+            }
+        }
+        "vmess" | "vless" => {
+            if tls_enabled && !mapping_str_non_empty(proxy_map, "servername") {
+                insert(proxy_map, "servername", y_str(&orig_server));
+            }
+            let is_ws = proxy_map
+                .get(&y_str("network"))
+                .and_then(|v| v.as_str())
+                .map(|s| s.eq_ignore_ascii_case("ws"))
+                .unwrap_or(false);
+            if is_ws {
+                let ws_entry = proxy_map
+                    .entry(y_str("ws-opts"))
+                    .or_insert_with(|| Value::Mapping(Mapping::new()));
+                if let Value::Mapping(ws_map) = ws_entry {
+                    let headers_entry = ws_map
+                        .entry(y_str("headers"))
+                        .or_insert_with(|| Value::Mapping(Mapping::new()));
+                    if let Value::Mapping(hmap) = headers_entry {
+                        let has_host = hmap.iter().any(|(k, v)| {
+                            k.as_str()
+                                .map(|s| s.eq_ignore_ascii_case("host"))
+                                .unwrap_or(false)
+                                && v.as_str().map(|s| !s.trim().is_empty()).unwrap_or(false)
+                        });
+                        if !has_host {
+                            insert(hmap, "Host", y_str(&orig_server));
+                        }
+                    }
+                }
+            }
+        }
+        "http" | "socks5" => {
+            if tls_enabled && !mapping_str_non_empty(proxy_map, "sni") {
+                insert(proxy_map, "sni", y_str(&orig_server));
+            }
+        }
+        "ss" => {
+            let plugin = proxy_map
+                .get(&y_str("plugin"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .trim()
+                .to_ascii_lowercase();
+            if matches!(
+                plugin.as_str(),
+                "v2ray-plugin" | "gost-plugin" | "shadow-tls" | "restls"
+            ) {
+                if let Some(Value::Mapping(opts)) = proxy_map.get_mut(&y_str("plugin-opts")) {
+                    let needs_host = matches!(plugin.as_str(), "shadow-tls" | "restls")
+                        || opts
+                            .get(&y_str("tls"))
+                            .and_then(|v| v.as_bool())
+                            .unwrap_or(false);
+                    if needs_host && !mapping_str_non_empty(opts, "host") {
+                        insert(opts, "host", y_str(&orig_server));
+                    }
+                }
+            }
+        }
+        _ => {}
+    }
+
+    true
+}
+
+fn rewrite_proxies_seq_from_hosts(proxies: &mut [Value], table: &HostAliasTable) -> usize {
+    if !table.has_domain_aliases() {
+        return 0;
+    }
+    let mut changed = 0usize;
+    for item in proxies.iter_mut() {
+        if let Some(pmap) = item.as_mapping_mut() {
+            if rewrite_proxy_server_from_hosts(pmap, table) {
+                changed += 1;
+            }
+        }
+    }
+    changed
+}
+
+fn rewrite_root_proxies_from_hosts(root: &mut Mapping) {
+    let Some(table) = root
+        .get(&y_str("hosts"))
+        .and_then(|v| v.as_mapping())
+        .map(HostAliasTable::from_hosts_mapping)
+        .filter(|t| t.has_domain_aliases())
+    else {
+        return;
+    };
+    if let Some(Value::Sequence(proxies)) = root.get_mut(&y_str("proxies")) {
+        rewrite_proxies_seq_from_hosts(proxies, &table);
+    }
+}
+
+fn write_file_if_changed_atomic(path: &Path, content: &str) -> Result<()> {
+    if let Ok(existing) = fs::read_to_string(path) {
+        if existing == content {
+            return Ok(());
+        }
+    }
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let parent = path.parent().unwrap_or_else(|| Path::new("."));
+    let tmp = parent.join(format!(
+        ".{}.{}.tmp",
+        path.file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("provider"),
+        uuid::Uuid::new_v4().simple()
+    ));
+    fs::write(&tmp, content).with_context(|| format!("failed to write {}", tmp.display()))?;
+    if let Err(err) = fs::rename(&tmp, path) {
+        #[cfg(windows)]
+        {
+            let _ = fs::remove_file(path);
+            if fs::rename(&tmp, path).is_ok() {
+                return Ok(());
+            }
+        }
+        let _ = fs::remove_file(&tmp);
+        return Err(err).with_context(|| format!("failed to replace {}", path.display()));
+    }
+    Ok(())
+}
+
 pub fn generate_mihomo_yaml(cfg: &AppConfig, runtime_dir: &Path) -> Result<String> {
     let (yaml, _) = generate_mihomo_yaml_with_mode_and_report(cfg, runtime_dir, is_openwrt_mode())?;
     Ok(yaml)
@@ -1544,6 +1896,11 @@ fn generate_mihomo_yaml_with_mode_and_report(
                                 crate::override_yaml::OverrideApplyReport::default()
                             };
 
+                            // Mihomo's ProxyServerHostResolver ignores domain-to-domain `hosts:`
+                            // aliases unless routed via loopback DNS; expand them onto `proxies`
+                            // directly so subscriptions like TAGMeta work cleanly in Mode B.
+                            rewrite_root_proxies_from_hosts(&mut sub_map);
+
                             let probe_extra =
                                 crate::override_yaml::collect_top_level_proxy_names(&sub_map);
                             let sub_provider_ids: Vec<String> = sub_map
@@ -1659,13 +2016,11 @@ fn generate_mihomo_yaml_with_mode_and_report(
         }
     }
 
-    if !providers.is_empty() {
-        insert(&mut root, "proxy-providers", Value::Mapping(providers));
-    }
-
     // Merge top-level `hosts:` from every enabled subscription's cached YAML so any
     // subscription using custom host aliases for its proxy servers resolves cleanly in Mode A.
     let mut merged_hosts = Mapping::new();
+    let mut parsed_sub_yamls: std::collections::HashMap<String, Mapping> =
+        std::collections::HashMap::new();
     for sid in &all_ids {
         let p = runtime_dir.join("providers").join(format!("{}.yaml", sid));
         let Ok(raw) = fs::read_to_string(&p) else {
@@ -1679,9 +2034,83 @@ fn generate_mihomo_yaml_with_mode_and_report(
                 merged_hosts.entry(k.clone()).or_insert_with(|| v.clone());
             }
         }
+        parsed_sub_yamls.insert(sid.clone(), sub_yaml);
     }
     if !merged_hosts.is_empty() {
-        insert(&mut root, "hosts", Value::Mapping(merged_hosts));
+        insert(&mut root, "hosts", Value::Mapping(merged_hosts.clone()));
+    }
+
+    // Optional `hosts:` from global override so domain aliases defined there also apply to providers.
+    let override_hosts_map: Option<Mapping> = if cfg.global_override.enabled
+        && !cfg.global_override.yaml.trim().is_empty()
+    {
+        serde_yaml::from_str::<Value>(&cfg.global_override.yaml)
+            .ok()
+            .and_then(|v| v.as_mapping().cloned())
+            .and_then(|m| m.get(&y_str("hosts")).and_then(|h| h.as_mapping()).cloned())
+    } else {
+        None
+    };
+
+    // Mihomo's ProxyServerHostResolver ignores domain-to-domain `hosts:` redirections when dialing
+    // proxy-provider nodes directly. When a subscription's proxies reference such aliases, emit a
+    // clean derived `./providers/<id>.resolved.yaml` without mutating the original cached YAML.
+    let base_host_aliases = HostAliasTable::from_hosts_mapping(&merged_hosts);
+    for sid in &all_ids {
+        let resolved_disk_path = runtime_dir
+            .join("providers")
+            .join(format!("{}.resolved.yaml", sid));
+        let is_file_provider = providers
+            .get(&y_str(sid))
+            .and_then(|v| v.as_mapping())
+            .and_then(|m| m.get(&y_str("type")))
+            .and_then(|v| v.as_str())
+            == Some("file");
+        if !is_file_provider {
+            continue;
+        }
+        let mut effective_aliases = base_host_aliases.clone();
+        if let Some(sub_yaml) = parsed_sub_yamls.get(sid) {
+            if let Some(Value::Mapping(sub_hmap)) = sub_yaml.get(&y_str("hosts")) {
+                effective_aliases.merge_hosts_mapping(sub_hmap);
+            }
+        }
+        if let Some(ref ov_hmap) = override_hosts_map {
+            effective_aliases.merge_hosts_mapping(ov_hmap);
+        }
+
+        let mut wrote_resolved = false;
+        if effective_aliases.has_domain_aliases() {
+            if let Some(mut proxies_seq) = parsed_sub_yamls
+                .get(sid)
+                .and_then(|y| y.get(&y_str("proxies")))
+                .and_then(|v| v.as_sequence())
+                .cloned()
+            {
+                if rewrite_proxies_seq_from_hosts(&mut proxies_seq, &effective_aliases) > 0 {
+                    let mut derived = Mapping::new();
+                    insert(&mut derived, "proxies", y_seq(proxies_seq));
+                    let resolved_yaml = serde_yaml::to_string(&Value::Mapping(derived))
+                        .with_context(|| format!("failed to serialize resolved provider {}", sid))?;
+                    write_file_if_changed_atomic(&resolved_disk_path, &resolved_yaml)?;
+                    if let Some(Value::Mapping(pmap)) = providers.get_mut(&y_str(sid)) {
+                        insert(
+                            pmap,
+                            "path",
+                            y_str(&format!("./providers/{}.resolved.yaml", sid)),
+                        );
+                    }
+                    wrote_resolved = true;
+                }
+            }
+        }
+        if !wrote_resolved && resolved_disk_path.exists() {
+            let _ = fs::remove_file(&resolved_disk_path);
+        }
+    }
+
+    if !providers.is_empty() {
+        insert(&mut root, "proxy-providers", Value::Mapping(providers));
     }
 
     let has_enabled_custom_nodes = cfg
@@ -2171,6 +2600,10 @@ fn generate_mihomo_yaml_with_mode_and_report(
     } else {
         crate::override_yaml::OverrideApplyReport::default()
     };
+
+    // Expand domain-to-domain `hosts:` aliases on top-level proxies too (chained nodes cloned
+    // from subscription providers and proxies injected by global override).
+    rewrite_root_proxies_from_hosts(&mut root);
 
     let probe_extra = crate::override_yaml::collect_top_level_proxy_names(&root);
     let surviving_providers: Vec<String> = root
@@ -3362,6 +3795,238 @@ proxies:
             String::from_utf8_lossy(&custom_check.stderr)
         );
         let _ = fs::remove_dir_all(&custom_dir);
+
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn hosts_domain_aliases_expand_safely_in_both_modes_and_pass_mihomo_validation() {
+        let tmp = std::env::temp_dir().join(format!("kaze_test_hosts_alias_{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(tmp.join("providers")).unwrap();
+
+        // Unit checks on HostAliasTable matching rules (exact > *. > +./. longest, literal IP stop, multi-hop, cycle)
+        let mut hmap = Mapping::new();
+        insert(&mut hmap, "ls4276qn58.feishupkg.net", y_str("lg5942pw83.larkenterprise.net"));
+        insert(&mut hmap, "hop1.example.test", y_str("domain:hop2.example.test"));
+        insert(&mut hmap, "hop2.example.test", y_str("final.relay.test"));
+        insert(&mut hmap, "cyc-a.test", y_str("cyc-b.test"));
+        insert(&mut hmap, "cyc-b.test", y_str("cyc-a.test"));
+        insert(&mut hmap, "*.wild.test", y_str("single-level.relay.test"));
+        insert(&mut hmap, "+.wild.test", y_str("multi-level.relay.test"));
+        insert(&mut hmap, "direct.wild.test", y_str("127.0.0.1"));
+        let table = HostAliasTable::from_hosts_mapping(&hmap);
+
+        assert_eq!(
+            table.resolve_domain_alias("ls4276qn58.feishupkg.net").as_deref(),
+            Some("lg5942pw83.larkenterprise.net")
+        );
+        assert_eq!(
+            table.resolve_domain_alias("hop1.example.test").as_deref(),
+            Some("final.relay.test")
+        );
+        assert_eq!(
+            table.resolve_domain_alias("cyc-a.test").as_deref(),
+            Some("cyc-b.test")
+        );
+        assert_eq!(
+            table.resolve_domain_alias("foo.wild.test").as_deref(),
+            Some("single-level.relay.test")
+        );
+        assert_eq!(
+            table.resolve_domain_alias("a.b.wild.test").as_deref(),
+            Some("multi-level.relay.test")
+        );
+        assert_eq!(
+            table.resolve_domain_alias("direct.wild.test"),
+            None,
+            "exact literal-IP host must override wildcard alias and stay native"
+        );
+
+        let sub_yaml = r#"hosts:
+  ls4276qn58.feishupkg.net: lg5942pw83.larkenterprise.net
+  trojan-alias.example.net: real-trojan.relay.net
+  vmess-alias.example.net: real-vmess.relay.net
+  ip-alias.example.net: 127.0.0.1
+proxies:
+  - name: "🇭🇰 HK SS Obfs"
+    type: ss
+    server: ls4276qn58.feishupkg.net
+    port: 12022
+    cipher: aes-128-gcm
+    password: pass
+    plugin: obfs
+    plugin-opts:
+      mode: http
+      host: 87e97033f6f7.microsoft.com
+    udp: true
+  - name: "🇯🇵 JP Trojan Implicit SNI"
+    type: trojan
+    server: trojan-alias.example.net
+    port: 443
+    password: pass
+  - name: "🇸🇬 SG Trojan Explicit SNI"
+    type: trojan
+    server: trojan-alias.example.net
+    port: 443
+    password: pass
+    sni: custom-sni.example.org
+  - name: "🇺🇸 US VMess WS TLS"
+    type: vmess
+    server: vmess-alias.example.net
+    port: 443
+    uuid: 11111111-1111-1111-1111-111111111111
+    alterId: 0
+    cipher: auto
+    tls: true
+    network: ws
+    ws-opts:
+      path: /ws
+  - name: "🇬🇧 UK Literal IP Host"
+    type: ss
+    server: ip-alias.example.net
+    port: 10001
+    cipher: aes-128-gcm
+    password: pass
+proxy-groups:
+  - name: "TAGSS"
+    type: select
+    proxies:
+      - "🇭🇰 HK SS Obfs"
+      - "🇯🇵 JP Trojan Implicit SNI"
+      - "🇸🇬 SG Trojan Explicit SNI"
+      - "🇺🇸 US VMess WS TLS"
+      - "🇬🇧 UK Literal IP Host"
+rules:
+  - MATCH,TAGSS
+"#;
+        let sub_id = "sub-tagmeta-test";
+        let orig_path = tmp.join("providers").join(format!("{}.yaml", sub_id));
+        let resolved_path = tmp.join("providers").join(format!("{}.resolved.yaml", sub_id));
+        fs::write(&orig_path, sub_yaml).unwrap();
+
+        let mut cfg = AppConfig::default();
+        cfg.subscriptions.push(Subscription {
+            id: sub_id.into(),
+            name: "TAGMeta".into(),
+            kind: "file".into(),
+            url: orig_path.display().to_string(),
+            role: "primary".into(),
+            enabled: true,
+            interval: 86400,
+            prefix: String::new(),
+            updated_at: None,
+            traffic_info: None,
+            update_proxy: None,
+        });
+
+        let bin = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../src-tauri/binaries")
+            .join(crate::mihomo::MihomoManager::target_sidecar_name());
+
+        // 1. Mode A (multi-sub merge): emits `.resolved.yaml` and preserves original file untouched
+        cfg.settings.use_client_rules = true;
+        let mode_a_yaml = generate_mihomo_yaml(&cfg, &tmp).unwrap();
+        let mode_a_doc: Value = serde_yaml::from_str(&mode_a_yaml).unwrap();
+        assert_eq!(
+            mode_a_doc["proxy-providers"][sub_id]["path"].as_str(),
+            Some("./providers/sub-tagmeta-test.resolved.yaml")
+        );
+        assert!(resolved_path.is_file(), "derived .resolved.yaml must be created");
+        assert_eq!(
+            fs::read_to_string(&orig_path).unwrap(),
+            sub_yaml,
+            "original cached subscription YAML must never be mutated"
+        );
+
+        let derived_doc: Value =
+            serde_yaml::from_str(&fs::read_to_string(&resolved_path).unwrap()).unwrap();
+        let proxies = derived_doc["proxies"].as_sequence().unwrap();
+        assert_eq!(proxies[0]["server"].as_str(), Some("lg5942pw83.larkenterprise.net"));
+        assert_eq!(
+            proxies[0]["plugin-opts"]["host"].as_str(),
+            Some("87e97033f6f7.microsoft.com")
+        );
+        assert!(proxies[0].get("sni").is_none());
+
+        assert_eq!(proxies[1]["server"].as_str(), Some("real-trojan.relay.net"));
+        assert_eq!(proxies[1]["sni"].as_str(), Some("trojan-alias.example.net"));
+
+        assert_eq!(proxies[2]["server"].as_str(), Some("real-trojan.relay.net"));
+        assert_eq!(proxies[2]["sni"].as_str(), Some("custom-sni.example.org"));
+
+        assert_eq!(proxies[3]["server"].as_str(), Some("real-vmess.relay.net"));
+        assert_eq!(proxies[3]["servername"].as_str(), Some("vmess-alias.example.net"));
+        assert_eq!(
+            proxies[3]["ws-opts"]["headers"]["Host"].as_str(),
+            Some("vmess-alias.example.net")
+        );
+
+        assert_eq!(
+            proxies[4]["server"].as_str(),
+            Some("ip-alias.example.net"),
+            "literal-IP hosts entry must remain unchanged for native Mihomo resolution"
+        );
+
+        let mode_a_cfg_path = tmp.join("mode_a.yaml");
+        fs::write(&mode_a_cfg_path, &mode_a_yaml).unwrap();
+        let check_a = std::process::Command::new(&bin)
+            .args(["-t", "-d"])
+            .arg(&tmp)
+            .arg("-f")
+            .arg(&mode_a_cfg_path)
+            .output()
+            .expect("mihomo -t Mode A failed");
+        assert!(
+            check_a.status.success(),
+            "Mode A mihomo -t failed:\n{}\n{}",
+            String::from_utf8_lossy(&check_a.stdout),
+            String::from_utf8_lossy(&check_a.stderr)
+        );
+
+        // 2. Mode B (single-sub exclusive): expands inline proxies in memory and validates with mihomo -t
+        cfg.settings.use_client_rules = false;
+        cfg.settings.active_single_sub_id = Some(sub_id.into());
+        let mode_b_yaml = generate_mihomo_yaml(&cfg, &tmp).unwrap();
+        let mode_b_doc: Value = serde_yaml::from_str(&mode_b_yaml).unwrap();
+        let b_proxies = mode_b_doc["proxies"].as_sequence().unwrap();
+        assert_eq!(b_proxies[0]["server"].as_str(), Some("lg5942pw83.larkenterprise.net"));
+        assert_eq!(b_proxies[1]["server"].as_str(), Some("real-trojan.relay.net"));
+        assert_eq!(b_proxies[1]["sni"].as_str(), Some("trojan-alias.example.net"));
+        assert_eq!(b_proxies[4]["server"].as_str(), Some("ip-alias.example.net"));
+
+        let mode_b_cfg_path = tmp.join("mode_b.yaml");
+        fs::write(&mode_b_cfg_path, &mode_b_yaml).unwrap();
+        let check_b = std::process::Command::new(&bin)
+            .args(["-t", "-d"])
+            .arg(&tmp)
+            .arg("-f")
+            .arg(&mode_b_cfg_path)
+            .output()
+            .expect("mihomo -t Mode B failed");
+        assert!(
+            check_b.status.success(),
+            "Mode B mihomo -t failed:\n{}\n{}",
+            String::from_utf8_lossy(&check_b.stdout),
+            String::from_utf8_lossy(&check_b.stderr)
+        );
+
+        // 3. Removing domain aliases from subscription cleans up stale `.resolved.yaml`
+        cfg.settings.use_client_rules = true;
+        fs::write(
+            &orig_path,
+            "proxies:\n  - {name: 'HK-Plain', type: ss, server: 1.1.1.1, port: 443, cipher: aes-128-gcm, password: p}\n",
+        )
+        .unwrap();
+        let plain_yaml = generate_mihomo_yaml(&cfg, &tmp).unwrap();
+        let plain_doc: Value = serde_yaml::from_str(&plain_yaml).unwrap();
+        assert_eq!(
+            plain_doc["proxy-providers"][sub_id]["path"].as_str(),
+            Some("./providers/sub-tagmeta-test.yaml")
+        );
+        assert!(
+            !resolved_path.exists(),
+            "stale .resolved.yaml must be deleted when subscription no longer uses domain aliases"
+        );
 
         let _ = fs::remove_dir_all(&tmp);
     }

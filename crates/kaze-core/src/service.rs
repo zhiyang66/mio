@@ -976,6 +976,12 @@ impl AppService {
         if removed && cached_path.exists() {
             let _ = std::fs::remove_file(&cached_path);
         }
+        if removed {
+            let resolved_path = store::resolved_provider_file_path(id);
+            if resolved_path.exists() {
+                let _ = std::fs::remove_file(&resolved_path);
+            }
+        }
 
         if let Err(e) = self.core.reload_config(&cfg).await {
             if let Some(raw) = prev_yaml {

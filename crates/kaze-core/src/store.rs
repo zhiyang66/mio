@@ -51,6 +51,10 @@ pub fn provider_file_path(sub_id: &str) -> PathBuf {
     providers_dir().join(format!("{}.yaml", sub_id))
 }
 
+pub fn resolved_provider_file_path(sub_id: &str) -> PathBuf {
+    providers_dir().join(format!("{}.resolved.yaml", sub_id))
+}
+
 pub fn mihomo_config_path() -> PathBuf {
     runtime_dir().join("config.yaml")
 }

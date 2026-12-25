@@ -660,6 +660,16 @@ impl Drop for TempFileGuard {
     }
 }
 
+struct TempFilesGuard(Vec<PathBuf>);
+
+impl Drop for TempFilesGuard {
+    fn drop(&mut self) {
+        for p in &self.0 {
+            let _ = std::fs::remove_file(p);
+        }
+    }
+}
+
 fn strip_ansi(input: &str) -> String {
     let mut out = String::with_capacity(input.len());
     let mut chars = input.chars().peekable();
@@ -752,7 +762,8 @@ pub async fn validate_override_with_core_in_dir(
         Ok(Some(_)) => {}
     }
 
-    // 2. Dry-run full Mio YAML generation with override enabled
+    // 2. Dry-run full Mio YAML generation with override enabled using isolated temporary derived
+    // provider paths so live `providers/<id>.resolved.yaml` files are never mutated or deleted.
     let mut candidate = cfg.clone();
     candidate.global_override = GlobalOverrideConfig {
         enabled: true,
@@ -761,9 +772,14 @@ pub async fn validate_override_with_core_in_dir(
 
     let _ = std::fs::create_dir_all(runtime_dir);
 
-    let (merged_yaml, mut report) =
-        match crate::config_gen::generate_mihomo_yaml_with_report(&candidate, runtime_dir) {
-            Ok(pair) => pair,
+    let check_tag = Uuid::new_v4().simple().to_string();
+    let (merged_yaml, mut report, temp_derived_paths) =
+        match crate::config_gen::generate_mihomo_yaml_for_validation(
+            &candidate,
+            runtime_dir,
+            &check_tag,
+        ) {
+            Ok(triple) => triple,
             Err(e) => {
                 return GlobalOverrideValidationResult {
                     valid: false,
@@ -775,6 +791,7 @@ pub async fn validate_override_with_core_in_dir(
                 };
             }
         };
+    let mut temp_guard = TempFilesGuard(temp_derived_paths);
 
     // 3. Real `mihomo -t` verification if Mihomo binary is installed
     let Some(bin) = MihomoManager::find_binary() else {
@@ -794,7 +811,7 @@ pub async fn validate_override_with_core_in_dir(
         };
     };
 
-    let tmp_path = runtime_dir.join(format!(".override-check-{}.yaml", Uuid::new_v4().simple()));
+    let tmp_path = runtime_dir.join(format!(".override-check-{}.yaml", check_tag));
     if let Err(e) = std::fs::write(&tmp_path, &merged_yaml)
         .with_context(|| format!("写入临时校验文件失败: {}", tmp_path.display()))
     {
@@ -807,7 +824,7 @@ pub async fn validate_override_with_core_in_dir(
             error_detail: Some(e.to_string()),
         };
     }
-    let _guard = TempFileGuard(tmp_path.clone());
+    temp_guard.0.push(tmp_path.clone());
 
     match run_mihomo_test(&bin, runtime_dir, &tmp_path).await {
         Ok(()) => GlobalOverrideValidationResult {

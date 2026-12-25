@@ -1869,7 +1869,7 @@ impl AppService {
 
     pub async fn get_generated_yaml(&self) -> ServiceResult<String> {
         let cfg = self.config.lock().await.clone();
-        config_gen::generate_mihomo_yaml(&cfg, &store::runtime_dir())
+        config_gen::generate_mihomo_yaml_readonly(&cfg, &store::runtime_dir())
             .map_err(|e| ServiceError::internal(e.to_string()))
     }
 

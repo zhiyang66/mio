@@ -7,7 +7,7 @@ use anyhow::{Context, Result};
 use serde_yaml::{Mapping, Value};
 use std::collections::HashSet;
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 pub const PROBE_GROUP_NAME: &str = "__MioProbe";
 const URL_TEST_TOLERANCE_MS: u64 = 50;
@@ -1442,38 +1442,87 @@ impl HostAliasTable {
     }
 }
 
+fn parse_host_string_target(raw: &str) -> Option<HostTarget> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let stripped = trimmed
+        .strip_prefix("domain:")
+        .or_else(|| trimmed.strip_prefix("DOMAIN:"))
+        .unwrap_or(trimmed)
+        .trim()
+        .trim_end_matches('.');
+    if stripped.is_empty() {
+        return None;
+    }
+    if stripped.parse::<std::net::IpAddr>().is_ok() {
+        return Some(HostTarget::LiteralIp);
+    }
+    let valid_domain = stripped.len() <= 253
+        && stripped.contains('.')
+        && stripped
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_'));
+    if valid_domain {
+        Some(HostTarget::Domain(stripped.to_ascii_lowercase()))
+    } else {
+        None
+    }
+}
+
 fn parse_host_target(val: &Value) -> Option<HostTarget> {
     match val {
-        Value::Sequence(seq) if !seq.is_empty() => Some(HostTarget::LiteralIp),
-        Value::String(raw) => {
-            let trimmed = raw.trim();
-            if trimmed.is_empty() {
-                return None;
+        Value::Sequence(seq) if !seq.is_empty() => {
+            let mut first_domain: Option<String> = None;
+            for item in seq {
+                let Some(s) = item.as_str() else {
+                    continue;
+                };
+                match parse_host_string_target(s) {
+                    Some(HostTarget::LiteralIp) => return Some(HostTarget::LiteralIp),
+                    Some(HostTarget::Domain(d)) => {
+                        if first_domain.is_none() {
+                            first_domain = Some(d);
+                        }
+                    }
+                    None => {}
+                }
             }
-            let stripped = trimmed
-                .strip_prefix("domain:")
-                .or_else(|| trimmed.strip_prefix("DOMAIN:"))
-                .unwrap_or(trimmed)
-                .trim()
-                .trim_end_matches('.');
-            if stripped.is_empty() {
-                return None;
-            }
-            if stripped.parse::<std::net::IpAddr>().is_ok() {
-                return Some(HostTarget::LiteralIp);
-            }
-            let valid_domain = stripped.len() <= 253
-                && stripped.contains('.')
-                && stripped
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_'));
-            if valid_domain {
-                Some(HostTarget::Domain(stripped.to_ascii_lowercase()))
-            } else {
-                None
+            first_domain.map(HostTarget::Domain)
+        }
+        Value::String(raw) => parse_host_string_target(raw),
+        _ => None,
+    }
+}
+
+fn ensure_ws_host_header(proxy_map: &mut Mapping, orig_server: &str) {
+    let is_ws = proxy_map
+        .get(&y_str("network"))
+        .and_then(|v| v.as_str())
+        .map(|s| s.eq_ignore_ascii_case("ws"))
+        .unwrap_or(false);
+    if !is_ws {
+        return;
+    }
+    let ws_entry = proxy_map
+        .entry(y_str("ws-opts"))
+        .or_insert_with(|| Value::Mapping(Mapping::new()));
+    if let Value::Mapping(ws_map) = ws_entry {
+        let headers_entry = ws_map
+            .entry(y_str("headers"))
+            .or_insert_with(|| Value::Mapping(Mapping::new()));
+        if let Value::Mapping(hmap) = headers_entry {
+            let has_host = hmap.iter().any(|(k, v)| {
+                k.as_str()
+                    .map(|s| s.eq_ignore_ascii_case("host"))
+                    .unwrap_or(false)
+                    && v.as_str().map(|s| !s.trim().is_empty()).unwrap_or(false)
+            });
+            if !has_host {
+                insert(hmap, "Host", y_str(orig_server));
             }
         }
-        _ => None,
     }
 }
 
@@ -1513,7 +1562,13 @@ fn rewrite_proxy_server_from_hosts(proxy_map: &mut Mapping, table: &HostAliasTab
         .unwrap_or(false);
 
     match ptype.as_str() {
-        "trojan" | "hysteria" | "hysteria2" | "tuic" | "anytls" | "juicity" => {
+        "trojan" => {
+            if !mapping_str_non_empty(proxy_map, "sni") {
+                insert(proxy_map, "sni", y_str(&orig_server));
+            }
+            ensure_ws_host_header(proxy_map, &orig_server);
+        }
+        "hysteria" | "hysteria2" | "tuic" | "anytls" | "juicity" => {
             if !mapping_str_non_empty(proxy_map, "sni") {
                 insert(proxy_map, "sni", y_str(&orig_server));
             }
@@ -1522,32 +1577,7 @@ fn rewrite_proxy_server_from_hosts(proxy_map: &mut Mapping, table: &HostAliasTab
             if tls_enabled && !mapping_str_non_empty(proxy_map, "servername") {
                 insert(proxy_map, "servername", y_str(&orig_server));
             }
-            let is_ws = proxy_map
-                .get(&y_str("network"))
-                .and_then(|v| v.as_str())
-                .map(|s| s.eq_ignore_ascii_case("ws"))
-                .unwrap_or(false);
-            if is_ws {
-                let ws_entry = proxy_map
-                    .entry(y_str("ws-opts"))
-                    .or_insert_with(|| Value::Mapping(Mapping::new()));
-                if let Value::Mapping(ws_map) = ws_entry {
-                    let headers_entry = ws_map
-                        .entry(y_str("headers"))
-                        .or_insert_with(|| Value::Mapping(Mapping::new()));
-                    if let Value::Mapping(hmap) = headers_entry {
-                        let has_host = hmap.iter().any(|(k, v)| {
-                            k.as_str()
-                                .map(|s| s.eq_ignore_ascii_case("host"))
-                                .unwrap_or(false)
-                                && v.as_str().map(|s| !s.trim().is_empty()).unwrap_or(false)
-                        });
-                        if !has_host {
-                            insert(hmap, "Host", y_str(&orig_server));
-                        }
-                    }
-                }
-            }
+            ensure_ws_host_header(proxy_map, &orig_server);
         }
         "http" | "socks5" => {
             if tls_enabled && !mapping_str_non_empty(proxy_map, "sni") {
@@ -1644,16 +1674,55 @@ fn write_file_if_changed_atomic(path: &Path, content: &str) -> Result<()> {
     Ok(())
 }
 
+#[derive(Clone, Debug)]
+enum DerivedProviderMode {
+    /// Persist live `./providers/<sid>.resolved.yaml` and prune stale ones.
+    PersistLive,
+    /// Pure read-only preview: compute paths without writing or deleting any files on disk.
+    ReadOnlyPreview,
+    /// Isolated validation: write derived files to `./providers/.override-check-<tag>-<sid>.resolved.yaml`
+    /// and record their paths so the caller cleans them up without touching live files.
+    TempCheck { tag: String },
+}
+
 pub fn generate_mihomo_yaml(cfg: &AppConfig, runtime_dir: &Path) -> Result<String> {
-    let (yaml, _) = generate_mihomo_yaml_with_mode_and_report(cfg, runtime_dir, is_openwrt_mode())?;
+    let (yaml, _, _) = generate_mihomo_yaml_with_mode_and_report(
+        cfg,
+        runtime_dir,
+        is_openwrt_mode(),
+        &DerivedProviderMode::PersistLive,
+    )?;
     Ok(yaml)
 }
 
-pub fn generate_mihomo_yaml_with_report(
+/// Generates Mihomo YAML for read-only display/MCP inspection without writing or deleting
+/// any derived `.resolved.yaml` files in `runtime_dir`.
+pub fn generate_mihomo_yaml_readonly(cfg: &AppConfig, runtime_dir: &Path) -> Result<String> {
+    let (yaml, _, _) = generate_mihomo_yaml_with_mode_and_report(
+        cfg,
+        runtime_dir,
+        is_openwrt_mode(),
+        &DerivedProviderMode::ReadOnlyPreview,
+    )?;
+    Ok(yaml)
+}
+
+/// Generates Mihomo YAML for isolated dry-run validation (`validate_global_override`), writing any
+/// needed derived provider files to unique temporary paths returned in the 3rd tuple element so
+/// live `providers/<id>.resolved.yaml` files are never mutated or deleted.
+pub fn generate_mihomo_yaml_for_validation(
     cfg: &AppConfig,
     runtime_dir: &Path,
-) -> Result<(String, crate::override_yaml::OverrideApplyReport)> {
-    generate_mihomo_yaml_with_mode_and_report(cfg, runtime_dir, is_openwrt_mode())
+    check_tag: &str,
+) -> Result<(String, crate::override_yaml::OverrideApplyReport, Vec<PathBuf>)> {
+    generate_mihomo_yaml_with_mode_and_report(
+        cfg,
+        runtime_dir,
+        is_openwrt_mode(),
+        &DerivedProviderMode::TempCheck {
+            tag: check_tag.to_string(),
+        },
+    )
 }
 
 #[cfg(test)]
@@ -1662,7 +1731,12 @@ fn generate_mihomo_yaml_with_mode(
     runtime_dir: &Path,
     openwrt_mode: bool,
 ) -> Result<String> {
-    let (yaml, _) = generate_mihomo_yaml_with_mode_and_report(cfg, runtime_dir, openwrt_mode)?;
+    let (yaml, _, _) = generate_mihomo_yaml_with_mode_and_report(
+        cfg,
+        runtime_dir,
+        openwrt_mode,
+        &DerivedProviderMode::PersistLive,
+    )?;
     Ok(yaml)
 }
 
@@ -1670,8 +1744,10 @@ fn generate_mihomo_yaml_with_mode_and_report(
     cfg: &AppConfig,
     runtime_dir: &Path,
     openwrt_mode: bool,
-) -> Result<(String, crate::override_yaml::OverrideApplyReport)> {
+    derived_mode: &DerivedProviderMode,
+) -> Result<(String, crate::override_yaml::OverrideApplyReport, Vec<PathBuf>)> {
     store::ensure_dirs()?;
+    let mut temp_derived_paths: Vec<PathBuf> = Vec::new();
 
     let url_test_interval = cfg.settings.url_test_interval.clamp(30, 86400);
     // Mode B: Single-subscription exclusive mode (keep active subscription's own groups & rules)
@@ -1921,9 +1997,22 @@ fn generate_mihomo_yaml_with_mode_and_report(
                                 );
                             }
 
+                            if matches!(derived_mode, DerivedProviderMode::PersistLive) {
+                                for s_item in &cfg.subscriptions {
+                                    if store::validate_sub_id(&s_item.id).is_ok() {
+                                        let stale = runtime_dir
+                                            .join("providers")
+                                            .join(format!("{}.resolved.yaml", s_item.id));
+                                        if stale.exists() {
+                                            let _ = fs::remove_file(&stale);
+                                        }
+                                    }
+                                }
+                            }
+
                             let yaml = serde_yaml::to_string(&Value::Mapping(sub_map))
                                 .context("failed to serialize single-sub Mihomo YAML")?;
-                            return Ok((yaml, override_report));
+                            return Ok((yaml, override_report, temp_derived_paths));
                         }
                     }
                 }
@@ -2037,76 +2126,7 @@ fn generate_mihomo_yaml_with_mode_and_report(
         parsed_sub_yamls.insert(sid.clone(), sub_yaml);
     }
     if !merged_hosts.is_empty() {
-        insert(&mut root, "hosts", Value::Mapping(merged_hosts.clone()));
-    }
-
-    // Optional `hosts:` from global override so domain aliases defined there also apply to providers.
-    let override_hosts_map: Option<Mapping> = if cfg.global_override.enabled
-        && !cfg.global_override.yaml.trim().is_empty()
-    {
-        serde_yaml::from_str::<Value>(&cfg.global_override.yaml)
-            .ok()
-            .and_then(|v| v.as_mapping().cloned())
-            .and_then(|m| m.get(&y_str("hosts")).and_then(|h| h.as_mapping()).cloned())
-    } else {
-        None
-    };
-
-    // Mihomo's ProxyServerHostResolver ignores domain-to-domain `hosts:` redirections when dialing
-    // proxy-provider nodes directly. When a subscription's proxies reference such aliases, emit a
-    // clean derived `./providers/<id>.resolved.yaml` without mutating the original cached YAML.
-    let base_host_aliases = HostAliasTable::from_hosts_mapping(&merged_hosts);
-    for sid in &all_ids {
-        let resolved_disk_path = runtime_dir
-            .join("providers")
-            .join(format!("{}.resolved.yaml", sid));
-        let is_file_provider = providers
-            .get(&y_str(sid))
-            .and_then(|v| v.as_mapping())
-            .and_then(|m| m.get(&y_str("type")))
-            .and_then(|v| v.as_str())
-            == Some("file");
-        if !is_file_provider {
-            continue;
-        }
-        let mut effective_aliases = base_host_aliases.clone();
-        if let Some(sub_yaml) = parsed_sub_yamls.get(sid) {
-            if let Some(Value::Mapping(sub_hmap)) = sub_yaml.get(&y_str("hosts")) {
-                effective_aliases.merge_hosts_mapping(sub_hmap);
-            }
-        }
-        if let Some(ref ov_hmap) = override_hosts_map {
-            effective_aliases.merge_hosts_mapping(ov_hmap);
-        }
-
-        let mut wrote_resolved = false;
-        if effective_aliases.has_domain_aliases() {
-            if let Some(mut proxies_seq) = parsed_sub_yamls
-                .get(sid)
-                .and_then(|y| y.get(&y_str("proxies")))
-                .and_then(|v| v.as_sequence())
-                .cloned()
-            {
-                if rewrite_proxies_seq_from_hosts(&mut proxies_seq, &effective_aliases) > 0 {
-                    let mut derived = Mapping::new();
-                    insert(&mut derived, "proxies", y_seq(proxies_seq));
-                    let resolved_yaml = serde_yaml::to_string(&Value::Mapping(derived))
-                        .with_context(|| format!("failed to serialize resolved provider {}", sid))?;
-                    write_file_if_changed_atomic(&resolved_disk_path, &resolved_yaml)?;
-                    if let Some(Value::Mapping(pmap)) = providers.get_mut(&y_str(sid)) {
-                        insert(
-                            pmap,
-                            "path",
-                            y_str(&format!("./providers/{}.resolved.yaml", sid)),
-                        );
-                    }
-                    wrote_resolved = true;
-                }
-            }
-        }
-        if !wrote_resolved && resolved_disk_path.exists() {
-            let _ = fs::remove_file(&resolved_disk_path);
-        }
+        insert(&mut root, "hosts", Value::Mapping(merged_hosts));
     }
 
     if !providers.is_empty() {
@@ -2601,6 +2621,135 @@ fn generate_mihomo_yaml_with_mode_and_report(
         crate::override_yaml::OverrideApplyReport::default()
     };
 
+    // Mihomo's ProxyServerHostResolver ignores domain-to-domain `hosts:` redirections when dialing
+    // proxy-provider nodes directly. Expand such aliases AFTER `apply_global_override` so `hosts: null`
+    // and per-key `hosts` overrides follow the exact same semantics without mutating original YAML.
+    let override_cleared_hosts = override_report.applied_keys.iter().any(|k| k == "hosts")
+        && root.get(&y_str("hosts")).and_then(|v| v.as_mapping()).is_none();
+    let override_hosts_map: Option<Mapping> = if !override_cleared_hosts
+        && cfg.global_override.enabled
+        && !cfg.global_override.yaml.trim().is_empty()
+    {
+        serde_yaml::from_str::<Value>(&cfg.global_override.yaml)
+            .ok()
+            .and_then(|v| v.as_mapping().cloned())
+            .and_then(|m| m.get(&y_str("hosts")).and_then(|h| h.as_mapping()).cloned())
+    } else {
+        None
+    };
+    let root_host_aliases = root
+        .get(&y_str("hosts"))
+        .and_then(|v| v.as_mapping())
+        .map(HostAliasTable::from_hosts_mapping)
+        .unwrap_or_default();
+
+    for sid in &all_ids {
+        let live_resolved_path = runtime_dir
+            .join("providers")
+            .join(format!("{}.resolved.yaml", sid));
+        let is_file_provider = root
+            .get(&y_str("proxy-providers"))
+            .and_then(|v| v.as_mapping())
+            .and_then(|pm| pm.get(&y_str(sid)))
+            .and_then(|v| v.as_mapping())
+            .and_then(|m| m.get(&y_str("type")))
+            .and_then(|v| v.as_str())
+            == Some("file");
+        if !is_file_provider {
+            if matches!(derived_mode, DerivedProviderMode::PersistLive)
+                && live_resolved_path.exists()
+            {
+                let _ = fs::remove_file(&live_resolved_path);
+            }
+            continue;
+        }
+
+        let effective_aliases = if override_cleared_hosts {
+            HostAliasTable::default()
+        } else {
+            let mut tbl = root_host_aliases.clone();
+            if let Some(sub_yaml) = parsed_sub_yamls.get(sid) {
+                if let Some(Value::Mapping(sub_hmap)) = sub_yaml.get(&y_str("hosts")) {
+                    tbl.merge_hosts_mapping(sub_hmap);
+                }
+            }
+            if let Some(ref ov_hmap) = override_hosts_map {
+                tbl.merge_hosts_mapping(ov_hmap);
+            }
+            tbl
+        };
+
+        let mut used_derived = false;
+        if effective_aliases.has_domain_aliases() {
+            if let Some(mut proxies_seq) = parsed_sub_yamls
+                .get(sid)
+                .and_then(|y| y.get(&y_str("proxies")))
+                .and_then(|v| v.as_sequence())
+                .cloned()
+            {
+                if rewrite_proxies_seq_from_hosts(&mut proxies_seq, &effective_aliases) > 0 {
+                    let mut derived = Mapping::new();
+                    insert(&mut derived, "proxies", y_seq(proxies_seq));
+                    let (rel_path, write_target) = match derived_mode {
+                        DerivedProviderMode::PersistLive => (
+                            format!("./providers/{}.resolved.yaml", sid),
+                            Some(live_resolved_path.clone()),
+                        ),
+                        DerivedProviderMode::ReadOnlyPreview => {
+                            (format!("./providers/{}.resolved.yaml", sid), None)
+                        }
+                        DerivedProviderMode::TempCheck { tag } => {
+                            let fname = format!(".override-check-{}-{}.resolved.yaml", tag, sid);
+                            (
+                                format!("./providers/{}", fname),
+                                Some(runtime_dir.join("providers").join(fname)),
+                            )
+                        }
+                    };
+                    if let Some(disk_path) = write_target {
+                        let resolved_yaml = serde_yaml::to_string(&Value::Mapping(derived))
+                            .with_context(|| {
+                                format!("failed to serialize resolved provider {}", sid)
+                            })?;
+                        write_file_if_changed_atomic(&disk_path, &resolved_yaml)?;
+                        if matches!(derived_mode, DerivedProviderMode::TempCheck { .. }) {
+                            temp_derived_paths.push(disk_path);
+                        }
+                    }
+                    if let Some(Value::Mapping(pm)) = root.get_mut(&y_str("proxy-providers")) {
+                        if let Some(Value::Mapping(pmap)) = pm.get_mut(&y_str(sid)) {
+                            insert(pmap, "path", y_str(&rel_path));
+                        }
+                    }
+                    used_derived = true;
+                }
+            }
+        }
+        if !used_derived
+            && matches!(derived_mode, DerivedProviderMode::PersistLive)
+            && live_resolved_path.exists()
+        {
+            let _ = fs::remove_file(&live_resolved_path);
+        }
+    }
+
+    // Prune stale `.resolved.yaml` files belonging to disabled subscriptions during live writes.
+    if matches!(derived_mode, DerivedProviderMode::PersistLive) {
+        let active_set: HashSet<&str> = all_ids.iter().map(|s| s.as_str()).collect();
+        for s_item in &cfg.subscriptions {
+            if !active_set.contains(s_item.id.as_str())
+                && store::validate_sub_id(&s_item.id).is_ok()
+            {
+                let stale = runtime_dir
+                    .join("providers")
+                    .join(format!("{}.resolved.yaml", s_item.id));
+                if stale.exists() {
+                    let _ = fs::remove_file(&stale);
+                }
+            }
+        }
+    }
+
     // Expand domain-to-domain `hosts:` aliases on top-level proxies too (chained nodes cloned
     // from subscription providers and proxies injected by global override).
     rewrite_root_proxies_from_hosts(&mut root);
@@ -2621,7 +2770,7 @@ fn generate_mihomo_yaml_with_mode_and_report(
 
     let yaml = serde_yaml::to_string(&Value::Mapping(root))
         .context("failed to serialize Mihomo YAML")?;
-    Ok((yaml, override_report))
+    Ok((yaml, override_report, temp_derived_paths))
 }
 
 pub fn write_mihomo_config(cfg: &AppConfig) -> Result<String> {
@@ -4026,6 +4175,168 @@ rules:
         assert!(
             !resolved_path.exists(),
             "stale .resolved.yaml must be deleted when subscription no longer uses domain aliases"
+        );
+
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[tokio::test]
+    async fn hosts_alias_dry_run_and_override_edge_cases_do_not_mutate_live_files() {
+        let tmp = std::env::temp_dir().join(format!(
+            "kaze-hosts-dryrun-test-{}",
+            uuid::Uuid::new_v4()
+        ));
+        fs::create_dir_all(tmp.join("providers")).unwrap();
+
+        let sub_yaml = r#"hosts:
+  alias.feishupkg.net: real.larkenterprise.net
+  seq-alias.example.net:
+    - "domain:seq-real.relay.net"
+  multi-ip.example.net:
+    - "1.2.3.4"
+    - "5.6.7.8"
+proxies:
+  - name: "🇭🇰 HK SS"
+    type: ss
+    server: alias.feishupkg.net
+    port: 12022
+    cipher: aes-128-gcm
+    password: pass
+  - name: "🇯🇵 JP Trojan WS"
+    type: trojan
+    server: seq-alias.example.net
+    port: 443
+    password: pass
+    network: ws
+    ws-opts:
+      path: /t-ws
+  - name: "🇬🇧 UK Multi IP"
+    type: ss
+    server: multi-ip.example.net
+    port: 10001
+    cipher: aes-128-gcm
+    password: pass
+"#;
+        let sub_id = "sub-dryrun-test";
+        let orig_path = tmp.join("providers").join(format!("{}.yaml", sub_id));
+        let resolved_path = tmp
+            .join("providers")
+            .join(format!("{}.resolved.yaml", sub_id));
+        fs::write(&orig_path, sub_yaml).unwrap();
+
+        let mut cfg = AppConfig::default();
+        cfg.settings.use_client_rules = true;
+        cfg.subscriptions.push(Subscription {
+            id: sub_id.into(),
+            name: "DryRunSub".into(),
+            kind: "file".into(),
+            url: orig_path.display().to_string(),
+            role: "primary".into(),
+            enabled: true,
+            interval: 86400,
+            prefix: String::new(),
+            updated_at: None,
+            traffic_info: None,
+            update_proxy: None,
+        });
+
+        // 1. Read-only preview before live generation must NOT create `.resolved.yaml` on disk
+        let preview_yaml = generate_mihomo_yaml_readonly(&cfg, &tmp).unwrap();
+        let preview_doc: Value = serde_yaml::from_str(&preview_yaml).unwrap();
+        assert_eq!(
+            preview_doc["proxy-providers"][sub_id]["path"].as_str(),
+            Some("./providers/sub-dryrun-test.resolved.yaml")
+        );
+        assert!(
+            !resolved_path.exists(),
+            "readonly preview must never write derived provider files to disk"
+        );
+
+        // 2. Live generation creates `.resolved.yaml`, expands sequence domain alias + trojan WS Host, keeps multi-IP intact
+        let _ = generate_mihomo_yaml(&cfg, &tmp).unwrap();
+        assert!(resolved_path.is_file());
+        let live_before = fs::read_to_string(&resolved_path).unwrap();
+        let derived_doc: Value = serde_yaml::from_str(&live_before).unwrap();
+        let proxies = derived_doc["proxies"].as_sequence().unwrap();
+        assert_eq!(proxies[0]["server"].as_str(), Some("real.larkenterprise.net"));
+        assert_eq!(proxies[1]["server"].as_str(), Some("seq-real.relay.net"));
+        assert_eq!(proxies[1]["sni"].as_str(), Some("seq-alias.example.net"));
+        assert_eq!(
+            proxies[1]["ws-opts"]["headers"]["Host"].as_str(),
+            Some("seq-alias.example.net")
+        );
+        assert_eq!(
+            proxies[2]["server"].as_str(),
+            Some("multi-ip.example.net"),
+            "multi-IP hosts sequence must remain untouched"
+        );
+
+        // 3. Dry-run validate_override_with_core_in_dir with `hosts: null` and with overriding `hosts:` must NOT mutate or delete live `.resolved.yaml`
+        let res_clear = crate::override_yaml::validate_override_with_core_in_dir(
+            &cfg,
+            "hosts: null\n",
+            true,
+            &tmp,
+        )
+        .await;
+        assert!(res_clear.valid, "hosts: null dry-run should validate cleanly: {:?}", res_clear);
+        assert_eq!(
+            fs::read_to_string(&resolved_path).unwrap(),
+            live_before,
+            "validate_override_with_core_in_dir(hosts: null) must not delete or alter live .resolved.yaml"
+        );
+
+        let res_override = crate::override_yaml::validate_override_with_core_in_dir(
+            &cfg,
+            "hosts:\n  alias.feishupkg.net: draft-only.relay.net\n",
+            true,
+            &tmp,
+        )
+        .await;
+        assert!(
+            res_override.valid,
+            "draft hosts override dry-run should validate cleanly: {:?}",
+            res_override
+        );
+        assert_eq!(
+            fs::read_to_string(&resolved_path).unwrap(),
+            live_before,
+            "validate_global_override with draft hosts must not overwrite live .resolved.yaml"
+        );
+        // Ensure zero leftover `.override-check-*` temp files remain
+        let leftover: Vec<_> = fs::read_dir(tmp.join("providers"))
+            .unwrap()
+            .flatten()
+            .filter(|e| e.file_name().to_string_lossy().starts_with(".override-check-"))
+            .collect();
+        assert!(leftover.is_empty(), "temp validation derived files must be cleaned up");
+
+        // 4. Saving `hosts: null` in live global_override clears expansion and removes `.resolved.yaml`
+        let mut cleared_cfg = cfg.clone();
+        cleared_cfg.global_override = crate::models::GlobalOverrideConfig {
+            enabled: true,
+            yaml: "hosts: null\n".to_string(),
+        };
+        let cleared_yaml = generate_mihomo_yaml(&cleared_cfg, &tmp).unwrap();
+        let cleared_doc: Value = serde_yaml::from_str(&cleared_yaml).unwrap();
+        assert_eq!(
+            cleared_doc["proxy-providers"][sub_id]["path"].as_str(),
+            Some("./providers/sub-dryrun-test.yaml")
+        );
+        assert!(
+            !resolved_path.exists(),
+            "live hosts: null override must clear stale .resolved.yaml"
+        );
+
+        // 5. Re-enable live, then disable subscription -> stale `.resolved.yaml` must be pruned
+        let _ = generate_mihomo_yaml(&cfg, &tmp).unwrap();
+        assert!(resolved_path.is_file());
+        let mut disabled_cfg = cfg.clone();
+        disabled_cfg.subscriptions[0].enabled = false;
+        let _ = generate_mihomo_yaml(&disabled_cfg, &tmp).unwrap();
+        assert!(
+            !resolved_path.exists(),
+            "disabling subscription must prune stale .resolved.yaml on live config generation"
         );
 
         let _ = fs::remove_dir_all(&tmp);

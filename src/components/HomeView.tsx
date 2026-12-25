@@ -1,31 +1,20 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
-  ArrowRight,
   Check,
   ChevronRight,
   Copy,
   Loader2,
   Network,
-  Rss,
   ShieldCheck,
-  SignalHigh,
-  SignalLow,
-  SignalMedium,
   Trash2,
 } from "lucide-react";
 import { api } from "../lib/api";
 import { formatAxisRate, formatBytes, formatRate } from "../lib/format";
 import { SlidingTabs } from "./SlidingTabs";
-import { OutboundInfo } from "./OutboundInfo";
+import { CurrentNodeCard } from "./CurrentNodeCard";
 import { RankIdentity } from "./AppIdentity";
 import { useNodeMenu } from "./useNodeMenu";
-import { NodeDelayBadge } from "./NodeDelayBadge";
-import {
-  delayBadgeClass,
-  delayToLatencyTier,
-  isPhysicalNode,
-  splitNodePrefix,
-} from "../lib/proxyNodes";
+import { splitNodePrefix } from "../lib/proxyNodes";
 import type {
   AppSettings,
   ConnectionsSnapshot,
@@ -33,7 +22,6 @@ import type {
   CustomRule,
   ProxiesOverview,
   ProxyMode,
-  ProxyNodeItem,
   RuntimeMode,
   Subscription,
   TrafficSnapshot,
@@ -67,6 +55,7 @@ interface HomeViewProps {
   onToggleTun: (enable: boolean) => void;
   onSelectProxy: (group: string, name: string) => void;
   onTestSingle: (name: string) => void;
+  onTestGroup?: (group: string, targetNames?: string[]) => void;
   onOpenLogs: () => void;
   onRequestRestartCore: () => void;
   onBootstrapCore?: () => void;
@@ -75,8 +64,6 @@ interface HomeViewProps {
   onNotifyError?: (message: string) => void;
   onGoTab: (tab: "subscriptions" | "proxies" | "connections") => void;
 }
-
-const MAX_QUICK_NODES = 8;
 
 function buildSvgCurve(
   values: number[],
@@ -119,7 +106,7 @@ export function HomeView({
   traffic,
   downHistory,
   upHistory,
-  searchQuery,
+  searchQuery: _searchQuery,
   busyTun,
   runtimeMode = "desktop",
   windowVisible = true,
@@ -133,6 +120,7 @@ export function HomeView({
   onToggleTun,
   onSelectProxy,
   onTestSingle,
+  onTestGroup,
   onOpenLogs,
   onRequestRestartCore,
   onBootstrapCore,
@@ -144,45 +132,6 @@ export function HomeView({
   const [copiedCmd, setCopiedCmd] = useState(false);
 
   const enabledSubs = subscriptions.filter((s) => s.enabled);
-  const hasSubscriptions = proxies.groups.length > 0;
-  const mainGroup = proxies.groups[0];
-
-  const resolved = useMemo(() => {
-    if (settings.mode === "direct") {
-      return { name: "Direct 本地直连", nodeType: "Direct", delay: 1 as number | null };
-    }
-    if (!hasSubscriptions || !mainGroup) {
-      return {
-        name: subscriptions.length === 0 ? "未导入订阅" : "未启用订阅",
-        nodeType: "直连待机",
-        delay: null as number | null,
-      };
-    }
-    const gmap = new Map(proxies.groups.map((g) => [g.name, g]));
-    const nmap = new Map<string, ProxyNodeItem>();
-    for (const g of proxies.groups) {
-      for (const n of g.nodes) if (!nmap.has(n.name)) nmap.set(n.name, n);
-    }
-    let cur = mainGroup.resolvedNow || mainGroup.now || "";
-    const seen = new Set<string>();
-    while (cur && !seen.has(cur)) {
-      seen.add(cur);
-      const next =
-        gmap.get(cur)?.resolvedNow ||
-        gmap.get(cur)?.now ||
-        nmap.get(cur)?.resolvedNode;
-      if (!next || next === cur) break;
-      cur = next;
-    }
-    const name = cur || "DIRECT";
-    const leaf = nmap.get(name);
-    const directCard = mainGroup.now ? nmap.get(mainGroup.now) : undefined;
-    return {
-      name,
-      nodeType: leaf?.nodeType || directCard?.nodeType || "Direct",
-      delay: leaf?.delay ?? directCard?.delay ?? null,
-    };
-  }, [settings.mode, hasSubscriptions, subscriptions.length, proxies.groups, mainGroup]);
 
   const tcpCount = useMemo(
     () => connections.connections.filter((c) => c.network === "TCP").length,
@@ -190,46 +139,6 @@ export function HomeView({
   );
   const udpCount = Math.max(0, connections.connections.length - tcpCount);
   const enabledRulesCount = rules.filter((r) => r.enabled).length;
-
-  // Compact Quick-Switch nodes: at most 8 high-priority/low-latency cards from main outbound group
-  const quickNodes = useMemo(() => {
-    if (!hasSubscriptions || !mainGroup) return [];
-    const q = searchQuery.trim().toLowerCase();
-    const candidates = q
-      ? mainGroup.nodes.filter(
-          (n) =>
-            n.name.toLowerCase().includes(q) ||
-            n.nodeType.toLowerCase().includes(q) ||
-            (n.subscriptionName || "").toLowerCase().includes(q)
-        )
-      : mainGroup.nodes;
-
-    const scored = [...candidates].sort((a, b) => {
-      const aSel = a.name === mainGroup.now ? 0 : 1;
-      const bSel = b.name === mainGroup.now ? 0 : 1;
-      if (aSel !== bSel) return aSel - bSel;
-
-      const aPhys = isPhysicalNode(a) ? 0 : 1;
-      const bPhys = isPhysicalNode(b) ? 0 : 1;
-      const aHasDelay = Boolean(a.delay && a.delay > 0);
-      const bHasDelay = Boolean(b.delay && b.delay > 0);
-
-      // Rank tested low-latency physical nodes right after the selected item
-      if (aHasDelay && bHasDelay && aPhys === bPhys) {
-        return (a.delay as number) - (b.delay as number);
-      }
-      if (aPhys === 0 && aHasDelay !== bHasDelay && bPhys === 0) {
-        return aHasDelay ? -1 : 1;
-      }
-      if (aPhys !== bPhys) return aPhys - bPhys;
-      if (a.alive !== b.alive) return a.alive ? -1 : 1;
-      return 0;
-    });
-
-    return scored.slice(0, MAX_QUICK_NODES);
-  }, [hasSubscriptions, mainGroup, searchQuery]);
-
-  const mainGroupProgress = mainGroup ? groupTestProgress[mainGroup.name] : undefined;
 
   const totalTraffic = connections.downloadTotal + connections.uploadTotal;
   const downRatio =
@@ -496,102 +405,79 @@ export function HomeView({
         </section>
       )}
 
-      {/* Section 2: 4-Column KPI Summary Row */}
-      <section aria-label="核心状态概览" className="kpi-grid">
-        <article
-          className="card kpi-card clickable"
-          onClick={() => onGoTab(hasSubscriptions ? "proxies" : "subscriptions")}
-        >
-          <header className="kpi-head">
-            <span>当前出站节点</span>
-            <span className={`${delayBadgeClass(resolved.delay)} mono`}>
-              {!hasSubscriptions
-                ? "未配置"
-                : resolved.nodeType === "Direct"
-                  ? "直连"
-                  : resolved.delay
-                    ? `${resolved.delay} ms`
-                    : "—"}
-            </span>
-          </header>
-          {(() => {
-            const parsed = splitNodePrefix(resolved.name);
-            return (
-              <div>
-                <div className="kpi-value-md" title={resolved.name}>
-                  {parsed.label}
-                </div>
-                <div className="kpi-sub" title={resolved.name}>
-                  {hasSubscriptions
-                    ? [resolved.nodeType, parsed.source, mainGroup?.name || "Proxy"]
-                        .filter(Boolean)
-                        .join(" · ")
-                    : "点击前往「订阅」页导入"}
-                </div>
+      {/* Section 2: Overview Bento Row (Current Node Card + Stacked KPI Cards) */}
+      <section aria-label="核心状态概览" className="home-overview-grid">
+        <CurrentNodeCard
+          settings={settings}
+          core={core}
+          proxies={proxies}
+          subscriptions={subscriptions}
+          testingNodes={testingNodes}
+          groupTestProgress={groupTestProgress}
+          onSelectProxy={onSelectProxy}
+          onTestSingle={onTestSingle}
+          onTestGroup={onTestGroup}
+          onCopyText={onCopyText}
+          onGoTab={onGoTab}
+          menuBind={(node, group, canSelect) =>
+            menu.bind(node, group, canSelect) as unknown as Record<string, unknown>
+          }
+        />
+
+        <div className="home-kpi-stack">
+          <article
+            className="card kpi-card clickable"
+            onClick={() => onGoTab("connections")}
+          >
+            <header className="kpi-head">
+              <span>当前活跃连接</span>
+              <Network size={18} style={{ color: "var(--primary)" }} />
+            </header>
+            <div>
+              <div className="kpi-value-lg mono">{connections.connections.length}</div>
+              <div className="kpi-sub mono">
+                TCP {tcpCount} · UDP {udpCount} ·{" "}
+                {settings.useClientRules ? `规则 ${enabledRulesCount} 条` : "订阅自带规则"}
               </div>
-            );
-          })()}
-          {core.running && (mainGroup || settings.mode === "direct" || !subscriptions.length) && (
-            <OutboundInfo
-              key={String(core.pid ?? 0)}
-              node={settings.mode === "direct" || !mainGroup ? "DIRECT" : resolved.name}
-              copy={onCopyText}
-            />
-          )}
-        </article>
+            </div>
+          </article>
 
-        <article
-          className="card kpi-card clickable"
-          onClick={() => onGoTab("connections")}
-        >
-          <header className="kpi-head">
-            <span>当前活跃连接</span>
-            <Network size={18} style={{ color: "var(--primary)" }} />
-          </header>
-          <div>
-            <div className="kpi-value-lg mono">{connections.connections.length}</div>
-            <div className="kpi-sub mono">
-              TCP {tcpCount} · UDP {udpCount} ·{" "}
-              {settings.useClientRules ? `规则 ${enabledRulesCount} 条` : "订阅自带规则"}
+          <article className="card kpi-card">
+            <header className="kpi-head">
+              <span style={{ whiteSpace: "nowrap" }}>本地入口</span>
+              {onCopyProxyCmd ? (
+                <button
+                  type="button"
+                  className="kpi-copy-btn"
+                  title="复制终端代理环境变量命令"
+                  onClick={() => {
+                    void onCopyProxyCmd().then((ok) => {
+                      if (ok) {
+                        setCopiedCmd(true);
+                        window.setTimeout(() => setCopiedCmd(false), 1600);
+                      }
+                    });
+                  }}
+                >
+                  {copiedCmd ? <Check size={11} /> : <Copy size={11} />}
+                  <span>{copiedCmd ? "已复制" : "复制命令"}</span>
+                </button>
+              ) : (
+                <ShieldCheck size={18} style={{ color: "var(--success)" }} />
+              )}
+            </header>
+            <div>
+              <div className="kpi-value-md mono">
+                {settings.allowLan ? "0.0.0.0" : "127.0.0.1"}:{settings.mixedPort}
+              </div>
+              <div className="kpi-sub">
+                {settings.useClientRules
+                  ? `多合一模式 · ${enabledSubs.length} 订阅 · ${proxies.totalNodes} 节点`
+                  : `单订阅独占 · ${subscriptions.length} 配置 · ${proxies.totalNodes} 节点`}
+              </div>
             </div>
-          </div>
-        </article>
-
-        <article className="card kpi-card">
-          <header className="kpi-head">
-            <span style={{ whiteSpace: "nowrap" }}>本地入口</span>
-            {onCopyProxyCmd ? (
-              <button
-                type="button"
-                className="kpi-copy-btn"
-                title="复制终端代理环境变量命令"
-                onClick={() => {
-                  void onCopyProxyCmd().then((ok) => {
-                    if (ok) {
-                      setCopiedCmd(true);
-                      window.setTimeout(() => setCopiedCmd(false), 1600);
-                    }
-                  });
-                }}
-              >
-                {copiedCmd ? <Check size={11} /> : <Copy size={11} />}
-                <span>{copiedCmd ? "已复制" : "复制命令"}</span>
-              </button>
-            ) : (
-              <ShieldCheck size={18} style={{ color: "var(--success)" }} />
-            )}
-          </header>
-          <div>
-            <div className="kpi-value-md mono">
-              {settings.allowLan ? "0.0.0.0" : "127.0.0.1"}:{settings.mixedPort}
-            </div>
-            <div className="kpi-sub">
-              {settings.useClientRules
-                ? `多合一模式 · ${enabledSubs.length} 订阅 · ${proxies.totalNodes} 节点`
-                : `单订阅独占 · ${subscriptions.length} 配置 · ${proxies.totalNodes} 节点`}
-            </div>
-          </div>
-        </article>
+          </article>
+        </div>
       </section>
 
       {/* Section 3: Split Real-Time Traffic Speed + Historical Traffic Stats */}
@@ -957,154 +843,6 @@ export function HomeView({
           </div>
         </section>
       </div>
-
-      {/* Section 4: Slim Quick Node Switcher (max 8 nodes + link to Proxies) */}
-      <section
-        aria-label="快捷切点"
-        className="card card-pad"
-        style={{ display: "flex", flexDirection: "column", gap: 12 }}
-      >
-        <div className="section-head-row">
-          <div>
-            <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-              <h2 className="section-title">快捷切点</h2>
-              {mainGroupProgress && (
-                <span className="badge badge-primary mono">
-                  <Loader2 size={11} className="is-spinning" />
-                  测速 {mainGroupProgress.done}/{mainGroupProgress.total}
-                </span>
-              )}
-            </div>
-            <p className="section-sub">
-              {hasSubscriptions && mainGroup
-                ? `当前主策略组：${mainGroup.name} · 展示前 ${quickNodes.length} 个精选低延迟节点`
-                : core.running
-                  ? "当前未导入或未启用任何订阅，所有流量默认直连"
-                  : "正在启动 Mihomo 内核..."}
-            </p>
-          </div>
-
-          {hasSubscriptions && (
-            <button
-              type="button"
-              className="btn btn-secondary btn-sm"
-              onClick={() => onGoTab("proxies")}
-            >
-              <span>管理全部节点</span>
-              <ArrowRight size={13} />
-            </button>
-          )}
-        </div>
-
-        {!hasSubscriptions ? (
-          <div className="empty-state-box">
-            <span className="empty-state-icon">
-              <Rss size={20} />
-            </span>
-            <div style={{ fontWeight: 600, color: "var(--text)", fontSize: 14 }}>
-              暂未导入订阅配置
-            </div>
-            <div style={{ fontSize: 13 }}>
-              导入远程订阅链接或本地 YAML 配置文件后，此处将自动展示主策略组的快捷切点
-            </div>
-            <button
-              type="button"
-              className="btn btn-primary"
-              style={{ marginTop: 4 }}
-              onClick={() => onGoTab("subscriptions")}
-            >
-              前往订阅页导入
-            </button>
-          </div>
-        ) : quickNodes.length === 0 ? (
-          <div className="empty-state-box" style={{ padding: "24px 16px" }}>
-            <div style={{ fontSize: 13 }}>当前搜索条件下没有匹配的快捷节点</div>
-          </div>
-        ) : (
-          <div className="node-grid-4">
-            {quickNodes.map((node) => {
-              const selected = mainGroup?.now === node.name;
-              const canSelect = mainGroup?.groupType === "Selector";
-              const isTesting = testingNodes.has(node.name);
-              const d = node.delay;
-              const tier = delayToLatencyTier(d, node.alive);
-              const parsed = splitNodePrefix(node.name);
-              const sourceLabel = node.subscriptionName || parsed.source;
-              const nodeTooltip = [
-                parsed.label,
-                `协议：${node.nodeType}`,
-                sourceLabel ? `订阅来源：${sourceLabel}` : null,
-                isTesting
-                  ? "状态：正在测速..."
-                  : node.nodeType === "Direct"
-                    ? "延迟：1 ms"
-                    : d && d > 0
-                      ? `延迟：${d} ms`
-                      : node.alive === false
-                        ? "状态：超时"
-                        : null,
-              ]
-                .filter(Boolean)
-                .join("\n");
-              return (
-                <button
-                  key={node.name}
-                  type="button"
-                  {...menu.bind(node, mainGroup?.name ?? "", canSelect && !selected)}
-                  className={`node-card ${selected ? "selected" : ""}`}
-                  onClick={() => {
-                    if (!mainGroup) return;
-                    if (canSelect) onSelectProxy(mainGroup.name, node.name);
-                    else onTestSingle(node.name);
-                  }}
-                  title={nodeTooltip}
-                >
-                  <header className="node-card-head">
-                    <span className="node-card-name">{parsed.label}</span>
-                    <NodeDelayBadge
-                      node={node}
-                      testing={isTesting}
-                      running={core.running}
-                      onTest={onTestSingle}
-                    />
-                  </header>
-                  <div className="node-card-foot">
-                    <span
-                      style={{
-                        minWidth: 0,
-                        overflow: "hidden",
-                        textOverflow: "ellipsis",
-                        whiteSpace: "nowrap",
-                      }}
-                    >
-                      {sourceLabel
-                        ? `${node.nodeType} · ${sourceLabel}`
-                        : node.nodeType}
-                    </span>
-                    {isTesting ? (
-                      <Loader2
-                        size={13}
-                        className="is-spinning"
-                        style={{ color: "var(--primary)", flexShrink: 0 }}
-                      />
-                    ) : tier === "fast" ? (
-                      <SignalHigh size={15} style={{ color: "var(--success)", flexShrink: 0 }} />
-                    ) : tier === "good" ? (
-                      <SignalHigh size={15} style={{ color: "var(--primary)", flexShrink: 0 }} />
-                    ) : tier === "slow" ? (
-                      <SignalMedium size={15} style={{ color: "var(--warning)", flexShrink: 0 }} />
-                    ) : tier === "bad" ? (
-                      <SignalLow size={15} style={{ color: "var(--error)", flexShrink: 0 }} />
-                    ) : (
-                      <SignalLow size={15} style={{ color: "var(--text-muted)", flexShrink: 0 }} />
-                    )}
-                  </div>
-                </button>
-              );
-            })}
-          </div>
-        )}
-      </section>
     </div>
   );
 }

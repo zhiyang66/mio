@@ -50,26 +50,44 @@ export function SubscriptionSummary({
   testing: Set<string>;
 }) {
   const counts = subscriptionCounts(id, proxies, running, single, testing, change);
+  if (!counts.total && !change) return null;
+
+  const tooltip = [
+    counts.total
+      ? `可用 ${counts.ok}/${counts.total} · 待测 ${counts.pending} · 超时 ${counts.timeout} · 未加载 ${counts.unloaded}`
+      : null,
+    change
+      ? `最近同步：新增 ${change.added} · 删除 ${change.removed} · 变更 ${change.changed}`
+      : null,
+  ]
+    .filter(Boolean)
+    .join("\n");
+
+  const statusText = counts.total
+    ? counts.timeout > 0
+      ? `可用 ${counts.ok}/${counts.total} · 超时 ${counts.timeout}`
+      : `可用 ${counts.ok}/${counts.total}`
+    : null;
+
   return (
     <div
-      className="kpi-sub mono"
+      className="mono"
+      title={tooltip}
       style={{
-        whiteSpace: "normal",
-        overflowWrap: "anywhere",
+        fontSize: 11.5,
+        color: "var(--text-sub)",
         display: "flex",
-        flexDirection: "column",
-        gap: 2,
+        alignItems: "center",
+        gap: 8,
+        flexWrap: "wrap",
       }}
     >
-      {change && (
-        <div style={{ color: "var(--primary)" }}>
-          最近同步：新增 {change.added} · 删除 {change.removed} · 变更 {change.changed}
-        </div>
+      {statusText && <span>{statusText}</span>}
+      {change && (change.added > 0 || change.removed > 0 || change.changed > 0) && (
+        <span style={{ color: "var(--primary)" }}>
+          同步 +{change.added} / -{change.removed} / ~{change.changed}
+        </span>
       )}
-      <div>
-        可用 {counts.ok}/{counts.total || "—"} · 待测 {counts.pending} · 超时 {counts.timeout} · 未加载{" "}
-        {counts.total ? counts.unloaded : "—"}
-      </div>
     </div>
   );
 }

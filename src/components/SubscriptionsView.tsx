@@ -16,7 +16,6 @@ import {
   Pencil,
   Plus,
   RefreshCw,
-  Route,
   Rss,
   Server,
   ShieldCheck,
@@ -39,7 +38,6 @@ import type {
   SubscriptionTrafficInfo,
 } from "../types";
 import type { ChainPresetKind } from "./CustomNodeModal";
-import { HelpTip } from "./HelpTip";
 import { SelectMenu } from "./SelectMenu";
 import { SlidingTabs } from "./SlidingTabs";
 
@@ -456,20 +454,6 @@ export function SubscriptionsView({
                           <span className="badge badge-primary">备用池</span>
                         )}
                       </div>
-                      <p
-                        className="mono"
-                        style={{
-                          margin: 0,
-                          fontSize: 11,
-                          color: "var(--text-sub)",
-                          whiteSpace: "nowrap",
-                          overflow: "hidden",
-                          textOverflow: "ellipsis",
-                        }}
-                        title={sub.url}
-                      >
-                        {maskUrl(sub.url)}
-                      </p>
                     </div>
 
                     <span
@@ -625,40 +609,8 @@ export function SubscriptionsView({
                   )}
                 </div>
 
-                {/* Per-subscription Update Proxy Selector (HTTP subs only) */}
-                {sub.kind === "http" && (
-                  <div className="sub-update-proxy-row">
-                    <div className="sub-update-proxy-label">
-                      <Route size={13} style={{ color: "var(--text-sub)", flexShrink: 0 }} />
-                      <span>更新通道</span>
-                      <HelpTip
-                        title="订阅更新通道"
-                        summary="可指定直连、单个节点或代理组用于拉取本订阅。选择代理组时，更新会按「当前活跃 → 低延迟优先」逐个轮询组内节点，直到拉取成功即停。"
-                        note="全程复用隔离探测通道，不会切换或打断你当前的上网线路。"
-                        ariaLabel="更新通道说明"
-                      />
-                      {isProxyGroupTarget(proxies, sub.updateProxy) && (
-                        <span className="badge badge-primary" style={{ fontSize: 10.5, padding: "1px 6px" }}>
-                          组内轮询
-                        </span>
-                      )}
-                    </div>
-                    <div className="sub-update-proxy-select">
-                      <SelectMenu
-                        compact
-                        searchable
-                        searchPlaceholder="搜索代理组或节点..."
-                        ariaLabel={`${sub.name} 更新通道`}
-                        value={normalizeUpdateProxyValue(sub.updateProxy)}
-                        options={withSavedUpdateProxyOption(sharedUpdateProxyOptions, sub.updateProxy)}
-                        onChange={(val) => onSetUpdateProxy(sub.id, val || null)}
-                      />
-                    </div>
-                  </div>
-                )}
-
-                {/* Card Footer Actions */}
-                <footer className="sub-card-foot">
+                {/* Card Footer Actions (compact single row with update-proxy selector inline) */}
+                <footer className="sub-card-foot" style={{ flexWrap: "wrap", gap: 8 }}>
                   <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 6 }}>
                     {sub.kind === "http" && (
                       <button
@@ -677,7 +629,7 @@ export function SubscriptionsView({
                         <span>
                           {refreshingSubId === sub.id
                             ? isProxyGroupTarget(proxies, sub.updateProxy)
-                              ? "轮询更新中..."
+                              ? "轮询中..."
                               : "更新中..."
                             : "更新"}
                         </span>
@@ -688,7 +640,7 @@ export function SubscriptionsView({
                       <button
                         type="button"
                         className="btn btn-secondary btn-sm btn-icon"
-                        title="复制原始订阅链接"
+                        title={`复制链接（${maskUrl(sub.url)}）`}
                         aria-label={`复制 ${sub.name} 链接`}
                         onClick={() => onCopyUrl(sub.url, sub.name)}
                       >
@@ -702,18 +654,34 @@ export function SubscriptionsView({
                       onClick={() => onEditYaml(sub)}
                     >
                       <Code2 size={14} style={{ color: "var(--text-sub)" }} />
-                      <span>编辑 YAML</span>
+                      <span>YAML</span>
                     </button>
 
                     <button
                       type="button"
-                      className="btn btn-outline-danger btn-sm"
+                      className="btn btn-outline-danger btn-sm btn-icon"
+                      title={`删除 ${sub.name}`}
+                      aria-label={`删除 ${sub.name}`}
                       onClick={() => onRequestDelete(sub)}
                     >
-                      <Trash2 size={14} />
-                      <span>删除</span>
+                      <Trash2 size={13} />
                     </button>
                   </div>
+
+                  <div style={{ display: "flex", alignItems: "center", gap: 6, marginLeft: "auto" }}>
+                    {sub.kind === "http" && (
+                      <div style={{ minWidth: 126, maxWidth: 168 }} title="订阅更新通道（支持直连、单节点或代理组轮询）">
+                        <SelectMenu
+                          compact
+                          searchable
+                          searchPlaceholder="搜索代理组或节点..."
+                          ariaLabel={`${sub.name} 更新通道`}
+                          value={normalizeUpdateProxyValue(sub.updateProxy)}
+                          options={withSavedUpdateProxyOption(sharedUpdateProxyOptions, sub.updateProxy)}
+                          onChange={(val) => onSetUpdateProxy(sub.id, val || null)}
+                        />
+                      </div>
+                    )}
 
                   {useClientRules ? (
                     <button
@@ -750,6 +718,7 @@ export function SubscriptionsView({
                       切换使用
                     </button>
                   )}
+                  </div>
                 </footer>
               </article>
             );
@@ -768,9 +737,6 @@ export function SubscriptionsView({
                     <Sparkles size={15} style={{ color: "var(--primary)" }} />
                     <h2 className="section-title">30 秒看懂链式代理（前置中转 + 干净落地）</h2>
                   </div>
-                  <p className="section-sub">
-                    不知道什么时候该用？看下面这张路径图和 3 个常见场景即可，全程无需手写 YAML。
-                  </p>
                 </div>
               </div>
 

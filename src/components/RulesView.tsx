@@ -32,7 +32,6 @@ import type {
   Subscription,
   SubscriptionInspection,
 } from "../types";
-import { HelpTip } from "./HelpTip";
 import { SlidingTabs } from "./SlidingTabs";
 import {
   BUILTIN_PROVIDER_LABELS,
@@ -514,19 +513,6 @@ export function RulesView({
         (p.action || "").toLowerCase().includes(q)
     );
   }, [allProvidersList, q]);
-
-  const totalEffectiveRuleCount = useMemo(() => {
-    let total = 0;
-    for (const r of rules) {
-      if (!r.enabled) continue;
-      if (r.ruleType === "RULE-SET") {
-        total += providerMap.get(r.payload)?.ruleCount ?? 0;
-      } else {
-        total += 1;
-      }
-    }
-    return total;
-  }, [rules, providerMap]);
 
   const renderTargetBadge = (action: string) => {
     if (action === "DIRECT") {
@@ -1081,25 +1067,6 @@ export function RulesView({
       {/* Tab 1: My Manual Rules */}
       {subTab === "manual" && (
         <section aria-label="我的手动规则" className="card rule-section-card">
-          <div className="rule-section-head">
-            <div style={{ display: "flex", flexDirection: "column", gap: 3, minWidth: 0 }}>
-              <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
-                <h2 className="section-title">我的规则（手动添加）</h2>
-                <span className="badge badge-primary mono">
-                  {manualRules.filter((r) => r.enabled).length} / {manualRules.length} 条启用
-                </span>
-                <span className="badge badge-neutral" style={{ fontSize: 11 }}>
-                  多合一与单订阅均置顶生效
-                </span>
-              </div>
-              <p className="section-sub">
-                {isOpenWrt
-                  ? "手动新增的域名或 IP 规则始终优先于内置与订阅规则命中，也可在「连接」页一键按域名添加。"
-                  : "手动新增的域名、进程或 IP 规则始终优先命中；支持从「连接」页按域名/进程建规则，或从「内置规则集」单条迁入覆写。"}
-              </p>
-            </div>
-          </div>
-
           {manualRules.length > 0 && (
             <div className="rule-sub-toolbar">
               <SlidingTabs
@@ -1239,30 +1206,6 @@ export function RulesView({
       {/* Tab 2: Builtin Scene Rules (Multi-Sub) OR Subscription Native Rules (Single-Sub) */}
       {subTab === "builtin" && (
         <section aria-label="内置场景或订阅规则" className="card rule-section-card">
-          <div className="rule-section-head">
-            <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
-              <h2 className="section-title">
-                {useClientRules ? "内置场景规则（多合一）" : "订阅自带规则（只读）"}
-              </h2>
-              {useClientRules ? (
-                <>
-                  <span className="badge badge-neutral mono">
-                    {builtinRules.filter((r) => r.enabled).length} / {builtinRules.length} 项启用
-                  </span>
-                  {totalEffectiveRuleCount > rules.length && (
-                    <span className="badge badge-primary mono">
-                      含 {totalEffectiveRuleCount.toLocaleString()} 条域名/IP
-                    </span>
-                  )}
-                </>
-              ) : (
-                <span className="badge badge-neutral mono">
-                  共 {inspection?.totalRules ?? 0} 条
-                </span>
-              )}
-            </div>
-          </div>
-
           <div className="rule-builtin-body">
             {useClientRules ? (
               builtinSceneGroups.length === 0 ? (
@@ -1392,44 +1335,15 @@ export function RulesView({
       {/* Tab 3: Builtin Rule Sets (Unified Terminology + Cross-Ruleset Reverse Lookup + Viewer) */}
       {subTab === "providers" && (
         <section aria-label="内置规则集" className="card rule-section-card">
-          <div className="rule-section-head">
-            <div style={{ display: "flex", flexDirection: "column", gap: 4, minWidth: 0 }}>
-              <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
-                <h2 className="section-title">内置规则集</h2>
-                <span className="badge badge-neutral mono">
-                  {q
-                    ? `匹配 ${displayedProviders.length} / ${allProvidersList.length} 份规则集`
-                    : `共 ${allProvidersList.length} 份规则集`}
-                </span>
-                {!useClientRules && (
-                  <span className="badge badge-warning">
-                    {canInspectRulesets
-                      ? "当前为单订阅模式 · 仍可反查并迁入「我的规则」"
-                      : "当前为单订阅模式 · 仅多合一模式下生效"}
-                  </span>
-                )}
-                <HelpTip
-                  title="内置规则集说明"
-                  summary="已内置于客户端，支持离线生效与在线同步更新；规则集是域名/IP 名单，『内置场景规则』负责引用这些名单并指定分流策略。"
-                  scenario={
-                    canInspectRulesets
-                      ? `点击任意规则集可按需检索十万级域名/IP 条目，也可在下方输入框跨全部 ${allProvidersList.length} 份规则集反查单个域名或 IP 的归属与策略。`
-                      : "OpenWrt 端为控制路由器内存占用，默认直接由 Mihomo 内核加载二进制规则集，界面提供同步更新与状态展示。"
-                  }
-                  recommend={
-                    canInspectRulesets
-                      ? "如需修改个别网站或 IP 的分流，直接点击条目右侧「迁入我的规则」覆写即可，无需改写只读规则集。"
-                      : "如需覆写个别域名或 IP 的分流，直接在「我的规则」页手动新增高优先级规则即可。"
-                  }
-                />
-              </div>
-              <p className="section-sub">
+          {!useClientRules && (
+            <div className="rule-section-head">
+              <span className="badge badge-warning">
                 {canInspectRulesets
-                  ? "已内置于客户端，支持离线生效与在线同步更新；规则集是域名/IP 名单，点击任意卡片可查阅检索并一键迁入「我的规则」覆写。"
-                  : "已内置于客户端，支持离线生效与在线同步更新；OpenWrt 端为节省路由器内存，仅提供状态展示与在线同步。"}
-              </p>
+                  ? "当前为单订阅模式 · 仍可反查并迁入「我的规则」"
+                  : "当前为单订阅模式 · 仅多合一模式下生效"}
+              </span>
             </div>
-          </div>
+          )}
 
           <div className="rule-manage-body">
             {/* Cross-All-Rulesets Reverse Lookup (Desktop Only) */}

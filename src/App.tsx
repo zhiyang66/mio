@@ -1560,6 +1560,7 @@ export function App() {
               onToggleTun={(e) => void handleToggleTun(e)}
               onSelectProxy={(g, n) => void handleSelectProxy(g, n)}
               onTestSingle={(n) => void handleTestSingle(n)}
+              onTestGroup={(g, names) => void handleTestGroup(g, names)}
               onOpenLogs={() =>
                 runtimeMode === "openwrt"
                   ? navigateTab("logs")

@@ -613,7 +613,6 @@ export function SettingsView({
           <div className="settings-group">
             <div className="settings-group-head">
               <h2 className="settings-group-title">外观主题</h2>
-              <span className="settings-group-hint">6 套纯净与极简底纹主题，实时无感切换</span>
             </div>
             <section aria-label="外观主题" className="card settings-theme-card">
               <div role="radiogroup" aria-label="界面外观主题" className="setting-theme-grid">

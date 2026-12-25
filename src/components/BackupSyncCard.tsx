@@ -272,7 +272,6 @@ export function BackupSyncCard({
             recommend="公有云 WebDAV（坚果云/Alist）建议填写加密口令，确保订阅链接密文传输"
           />
         </div>
-        <span className="settings-group-hint">自动隔离本机端口与 TUN 开关</span>
       </div>
 
       <section className="card setting-section">

@@ -244,8 +244,8 @@ cargo test --manifest-path openwrt/server/Cargo.toml
 npm run tauri build
 
 # 推送版本标签触发 GitHub Actions 全平台（Windows / macOS / Linux / OpenWrt）自动构建与 Release
-git tag -a v1.2.7 -m "发布 v1.2.7"
-git push origin v1.2.7
+git tag -a v1.2.8 -m "发布 v1.2.8"
+git push origin v1.2.8
 ```
 
 ---

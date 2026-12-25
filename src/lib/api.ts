@@ -157,7 +157,7 @@ export async function initRuntime(): Promise<RuntimeInfo> {
     currentRuntimeMode = "desktop";
     currentRuntimeInfo = {
       runtime: "desktop",
-      version: "1.2.7",
+      version: "1.2.8",
       arch: "desktop",
       authRequired: false,
       authenticated: true,
@@ -194,7 +194,7 @@ export async function initRuntime(): Promise<RuntimeInfo> {
   currentRuntimeMode = "preview";
   currentRuntimeInfo = {
     runtime: "preview",
-    version: "1.2.7",
+    version: "1.2.8",
     arch: "preview",
     authRequired: false,
     authenticated: true,
@@ -531,7 +531,7 @@ let previewState: AppStateSnapshot = {
   core: {
     running: true,
     version: "v1.19.34",
-    appVersion: "1.2.7",
+    appVersion: "1.2.8",
     binaryPath: "src-tauri/binaries/mihomo-x86_64-unknown-linux-gnu",
     configPath: "~/.config/kaze/runtime/config.yaml",
     dataDir: "~/.config/kaze",
@@ -1990,23 +1990,24 @@ export const api = {
     if (isTauri()) return invoke("check_app_update");
     if (isOpenWrt()) return owrtFetch<AppUpdateInfo>("/api/updates/app");
     return {
-      currentVersion: "1.2.7",
-      latestVersion: "1.2.7",
+      currentVersion: "1.2.8",
+      latestVersion: "1.2.8",
       hasUpdate: false,
-      releaseName: "Mio v1.2.7",
+      releaseName: "Mio v1.2.8",
       releaseNotes: [
-        "### Mio v1.2.7 国内 DNS 解析判定大陆 IP 开关（默认开启）与泄露检测联动",
-        "- **「使用国内 DNS 解析判定大陆 IP」开关（设置 + MCP 全打通）**：默认开启，使 `geoip-cn` 与 `GEOIP,CN` 移除 `no-resolve`，未收录进 `geosite-cn` 的国内域名经阿里/腾讯 DoH 解析出大陆 IP 后直接走 `DIRECT`；关闭后立即恢复 `no-resolve` 严防 DNS 泄露。",
-        "- **路由诊断与隐私泄露检测智能联动**：路由诊断同步提示当前大陆 IP 解析策略；TUN 模式隐私泄露检测精准区分“开启大陆 IP 解析导致的预期境内 DoH 解析”与“关闭状态下的异常泄露”。",
+        "### Mio v1.2.8 修复订阅 hosts 域名别名全超时、批量测速提速与界面精简重构",
+        "- **修复订阅 `hosts:` 域名别名节点全量超时**：多合一/单订阅/链式代理/全局覆写全面自动展开 `hosts:` 中的域名→域名重定向，完整保留 TLS SNI / WS Host，并隔离覆写干跑与只读预览，零污染线上派生文件。",
+        "- **批量测速提速**：桌面端并发提升至 `24 / 28`（OpenWrt `6`），批量任务使用 `3500ms` 超时且不重复重试（单节点手动测速仍保留 `5000ms` + 1 次重试）。",
+        "- **首页、代理、订阅与规则页精简升级**：首页移除「快捷切点」并重构为紧凑「当前节点」双栏布局；代理节点卡片调整为舒适折中尺寸、去除协议前缀并强化选中态高亮；订阅卡片合并冗余行与更新通道；规则页移除重复标题栏并清理全站多余小字提示。",
       ].join("\n"),
       publishedAt: new Date().toISOString(),
       htmlUrl: "https://github.com/zhiyang66/mio/releases",
-      assetName: "Mio_1.2.7_amd64.deb",
+      assetName: "Mio_1.2.8_amd64.deb",
       assetSize: 26_800_000,
       downloadUrl:
-        "https://github.com/zhiyang66/mio/releases/download/v1.2.7/Mio_1.2.7_amd64.deb",
+        "https://github.com/zhiyang66/mio/releases/download/v1.2.8/Mio_1.2.8_amd64.deb",
       repoUrl: "https://github.com/zhiyang66/mio",
-      message: "当前已是最新版本 v1.2.7",
+      message: "当前已是最新版本 v1.2.8",
     };
   },
   async downloadAppUpdate(
@@ -2359,7 +2360,7 @@ export const api = {
         encrypted: Boolean(passphrase),
         exportedAt: new Date().toISOString().slice(0, 19).replace("T", " "),
         sourcePlatform: "preview-web",
-        sourceAppVersion: "1.2.7",
+        sourceAppVersion: "1.2.8",
         scopes,
         payload: {
           subscriptions: scopes.subscriptions ? previewState.config.subscriptions : undefined,
@@ -2402,7 +2403,7 @@ export const api = {
       needsPassphrase: Boolean(parsed.encrypted && !passphrase),
       exportedAt: parsed.exportedAt || "刚刚",
       sourcePlatform: parsed.sourcePlatform || "linux-x86_64",
-      sourceAppVersion: parsed.sourceAppVersion || "1.2.7",
+      sourceAppVersion: parsed.sourceAppVersion || "1.2.8",
       availableScopes: parsed.scopes || {
         subscriptions: true,
         manualRules: true,

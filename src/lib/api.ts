@@ -157,7 +157,7 @@ export async function initRuntime(): Promise<RuntimeInfo> {
     currentRuntimeMode = "desktop";
     currentRuntimeInfo = {
       runtime: "desktop",
-      version: "1.2.8",
+      version: "1.2.9",
       arch: "desktop",
       authRequired: false,
       authenticated: true,
@@ -194,7 +194,7 @@ export async function initRuntime(): Promise<RuntimeInfo> {
   currentRuntimeMode = "preview";
   currentRuntimeInfo = {
     runtime: "preview",
-    version: "1.2.8",
+    version: "1.2.9",
     arch: "preview",
     authRequired: false,
     authenticated: true,
@@ -531,7 +531,7 @@ let previewState: AppStateSnapshot = {
   core: {
     running: true,
     version: "v1.19.34",
-    appVersion: "1.2.8",
+    appVersion: "1.2.9",
     binaryPath: "src-tauri/binaries/mihomo-x86_64-unknown-linux-gnu",
     configPath: "~/.config/kaze/runtime/config.yaml",
     dataDir: "~/.config/kaze",
@@ -1990,24 +1990,24 @@ export const api = {
     if (isTauri()) return invoke("check_app_update");
     if (isOpenWrt()) return owrtFetch<AppUpdateInfo>("/api/updates/app");
     return {
-      currentVersion: "1.2.8",
-      latestVersion: "1.2.8",
+      currentVersion: "1.2.9",
+      latestVersion: "1.2.9",
       hasUpdate: false,
-      releaseName: "Mio v1.2.8",
+      releaseName: "Mio v1.2.9",
       releaseNotes: [
-        "### Mio v1.2.8 修复订阅 hosts 域名别名全超时、批量测速提速与界面精简重构",
-        "- **修复订阅 `hosts:` 域名别名节点全量超时**：多合一/单订阅/链式代理/全局覆写全面自动展开 `hosts:` 中的域名→域名重定向，完整保留 TLS SNI / WS Host，并隔离覆写干跑与只读预览，零污染线上派生文件。",
-        "- **批量测速提速**：桌面端并发提升至 `24 / 28`（OpenWrt `6`），批量任务使用 `3500ms` 超时且不重复重试（单节点手动测速仍保留 `5000ms` + 1 次重试）。",
-        "- **首页、代理、订阅与规则页精简升级**：首页移除「快捷切点」并重构为紧凑「当前节点」双栏布局；代理节点卡片调整为舒适折中尺寸、去除协议前缀并强化选中态高亮；订阅卡片合并冗余行与更新通道；规则页移除重复标题栏并清理全站多余小字提示。",
+        "### Mio v1.2.9 原生窗口外观升级与全链路内存优化",
+        "- **macOS 原生三大金刚与窗口圆角**：新增 `tauri.macos.conf.json` 启用 `Overlay` 透明叠加标题栏、原生圆角/阴影及原生红黄绿窗口控制按钮（支持原生悬停图标、系统分屏菜单与失焦置灰），移除侧边栏手绘按钮并保留固定安全拖拽区；Windows 11 通过 DWM 同步启用无边框窗口原生圆角。",
+        "- **托盘休眠自动释放 WebView 内存**：关闭窗口至托盘 15 秒后自动销毁 WebView 窗口并清理后端规则集/图标缓存（后台常驻内存大幅降低），点击托盘或 Dock 图标自动重建窗口秒开。",
+        "- **内核与前后端缓存全面收敛**：桌面端 Mihomo 默认注入 `GOGC=50` / `GOMEMLIMIT=96MiB` 降低 Go 堆占用；收敛日志/连接历史/规则集 LRU 与应用图标缓存（macOS 图标按 32px 提取），主题色块改用纯 CSS 渐变避免一次性解码多张高清壁纸占用 GPU 显存。",
       ].join("\n"),
       publishedAt: new Date().toISOString(),
       htmlUrl: "https://github.com/zhiyang66/mio/releases",
-      assetName: "Mio_1.2.8_amd64.deb",
+      assetName: "Mio_1.2.9_amd64.deb",
       assetSize: 26_800_000,
       downloadUrl:
-        "https://github.com/zhiyang66/mio/releases/download/v1.2.8/Mio_1.2.8_amd64.deb",
+        "https://github.com/zhiyang66/mio/releases/download/v1.2.9/Mio_1.2.9_amd64.deb",
       repoUrl: "https://github.com/zhiyang66/mio",
-      message: "当前已是最新版本 v1.2.8",
+      message: "当前已是最新版本 v1.2.9",
     };
   },
   async downloadAppUpdate(
@@ -2360,7 +2360,7 @@ export const api = {
         encrypted: Boolean(passphrase),
         exportedAt: new Date().toISOString().slice(0, 19).replace("T", " "),
         sourcePlatform: "preview-web",
-        sourceAppVersion: "1.2.8",
+        sourceAppVersion: "1.2.9",
         scopes,
         payload: {
           subscriptions: scopes.subscriptions ? previewState.config.subscriptions : undefined,
@@ -2403,7 +2403,7 @@ export const api = {
       needsPassphrase: Boolean(parsed.encrypted && !passphrase),
       exportedAt: parsed.exportedAt || "刚刚",
       sourcePlatform: parsed.sourcePlatform || "linux-x86_64",
-      sourceAppVersion: parsed.sourceAppVersion || "1.2.8",
+      sourceAppVersion: parsed.sourceAppVersion || "1.2.9",
       availableScopes: parsed.scopes || {
         subscriptions: true,
         manualRules: true,

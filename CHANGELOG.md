@@ -1,5 +1,21 @@
 # 更新日志 (Changelog)
 
+## v1.2.9
+
+### macOS 原生三大金刚与桌面端窗口圆角
+- **macOS 升级为系统原生标题栏叠加（Overlay）与原生圆角**：
+  - 新增 `src-tauri/tauri.macos.conf.json`，启用 `decorations: true`、`titleBarStyle: "Overlay"`、`hiddenTitle: true` 与 `trafficLightPosition`，由 macOS 原生绘制窗口圆角、阴影及红/黄/绿窗口控制按钮（完整支持原生悬停图标、macOS 分屏菜单、失焦置灰及点击关闭隐藏至托盘）。
+  - 移除侧边栏自定义手绘 `.mac-dot` 按钮，改为顶部固定不随导航滚动的 `38px` 拖拽安全区 `.mac-traffic-spacer`。
+- **Windows 11 无边框窗口原生圆角**：
+  - 保留 Windows 端简洁无边框自定义标题栏，通过 DWM `DwmSetWindowAttribute(DWMWA_WINDOW_CORNER_PREFERENCE = DWMWCP_ROUND)` 启用系统原生圆角。
+
+### 全链路内存占用优化（托盘休眠 WebView 释放 + 内核/缓存调优）
+- **托盘休眠自动销毁 WebView 窗口**：
+  - 关闭主窗口隐藏至托盘后，若持续隐藏超过 15 秒，自动销毁 `main` WebView 实例释放 WebKit / WebView2 渲染与 GPU 进程内存，并同步释放后端规则集与图标缓存；再次点击托盘或 Dock 图标时自动重建窗口秒开，同时保障 Cmd+Q 与托盘「退出程序」正常退出。
+- **Mihomo 桌面端 Go 堆内存调优与前后端缓存收敛**：
+  - 桌面端启动 Mihomo 内核默认注入 `GOGC=50` 与 `GOMEMLIMIT=96MiB`（尊重外部环境变量覆盖），收敛内存日志缓冲（`500 → 300`）、已关闭连接历史（`300 → 150`）、规则集解码 LRU 缓存（`4 → 2`）及应用图标缓存（macOS 图标提取尺寸由 `48px → 32px`）。
+  - 主题选择器缩略色块改用纯 CSS 渐变，避免打开主题菜单时将 4 张高清壁纸全量解码进 GPU 显存（主背景壁纸仍按当前激活主题按需加载），关闭日志弹窗时自动释放前端日志数组。
+
 ## v1.2.8
 
 ### 修复订阅 `hosts:` 域名别名节点全量超时

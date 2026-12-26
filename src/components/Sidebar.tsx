@@ -4,14 +4,11 @@ import {
   Globe,
   Home,
   Link2,
-  Minus,
   MonitorSmartphone,
   Route,
   Rss,
   Settings,
-  Square,
   Terminal,
-  X,
 } from "lucide-react";
 import { formatCoreVersion, formatMemory, formatUptime } from "../lib/format";
 import type { NavTab, RuntimeMode } from "../types";
@@ -36,9 +33,6 @@ interface SidebarProps {
   windowVisible?: boolean;
   platform: DesktopPlatform;
   runtimeMode?: RuntimeMode;
-  onMinimize: () => void;
-  onToggleMaximize: () => void;
-  onClose: () => void;
   onStartDrag: (e: React.MouseEvent) => void;
 }
 
@@ -98,9 +92,6 @@ export function Sidebar({
   windowVisible = true,
   platform,
   runtimeMode = "desktop",
-  onMinimize,
-  onToggleMaximize,
-  onClose,
   onStartDrag,
 }: SidebarProps) {
   const [bootTimedOut, setBootTimedOut] = useState(false);
@@ -173,42 +164,14 @@ export function Sidebar({
 
   return (
     <aside className="sidebar">
+      {platform === "macos" && runtimeMode === "desktop" && (
+        <div
+          className="mac-traffic-spacer"
+          aria-hidden="true"
+          onMouseDown={onStartDrag}
+        />
+      )}
       <div className="sidebar-top">
-        {platform === "macos" && runtimeMode !== "openwrt" && (
-          <div className="mac-sidebar-controls" onMouseDown={onStartDrag}>
-            <button
-              type="button"
-              className="mac-dot close"
-              title="隐藏到托盘"
-              aria-label="隐藏到托盘"
-              onMouseDown={(e) => e.stopPropagation()}
-              onClick={onClose}
-            >
-              <X size={8} strokeWidth={2.5} />
-            </button>
-            <button
-              type="button"
-              className="mac-dot minimize"
-              title="最小化"
-              aria-label="最小化"
-              onMouseDown={(e) => e.stopPropagation()}
-              onClick={onMinimize}
-            >
-              <Minus size={8} strokeWidth={2.5} />
-            </button>
-            <button
-              type="button"
-              className="mac-dot maximize"
-              title="最大化 / 还原"
-              aria-label="最大化 / 还原"
-              onMouseDown={(e) => e.stopPropagation()}
-              onClick={onToggleMaximize}
-            >
-              <Square size={6} strokeWidth={2.5} />
-            </button>
-          </div>
-        )}
-
         {/* Mio Brand Mark */}
         <div className="brand-row" onMouseDown={onStartDrag}>
           <div className="brand-mark">

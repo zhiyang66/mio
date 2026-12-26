@@ -8,7 +8,9 @@ use std::{
 
 #[derive(Clone, Debug)]
 struct RegisteredApp {
+    #[cfg(target_os = "linux")]
     key: String,
+    #[cfg(target_os = "linux")]
     name: String,
     exe_path: String,
 }
@@ -20,10 +22,17 @@ static APPS: LazyLock<Mutex<HashMap<String, RegisteredApp>>> = LazyLock::new(Def
 static ICON_CACHE: LazyLock<Mutex<HashMap<String, Option<String>>>> = LazyLock::new(Default::default);
 static WORKERS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(3);
 
-const MAX_REGISTERED_APPS: usize = 512;
-const MAX_ICON_CACHE_ENTRIES: usize = 256;
-const MAX_PNG_BYTES: usize = 512 * 1024;
-const MAX_SVG_BYTES: usize = 256 * 1024;
+const MAX_REGISTERED_APPS: usize = 256;
+const MAX_ICON_CACHE_ENTRIES: usize = 96;
+const MAX_PNG_BYTES: usize = 128 * 1024;
+const MAX_SVG_BYTES: usize = 128 * 1024;
+
+pub fn clear_icon_cache() {
+    if let Ok(mut cache) = ICON_CACHE.lock() {
+        cache.clear();
+        cache.shrink_to_fit();
+    }
+}
 
 fn norm_lookup_key(raw: &str) -> String {
     let lower = raw.trim().to_ascii_lowercase();
@@ -46,7 +55,9 @@ pub fn register(apps: &[SystemAppProcess]) {
             continue;
         }
         let info = RegisteredApp {
+            #[cfg(target_os = "linux")]
             key: app.key.clone(),
+            #[cfg(target_os = "linux")]
             name: app.name.clone(),
             exe_path: app.exe_path.clone(),
         };
@@ -298,7 +309,7 @@ fn extract(path: &Path) -> Option<Vec<u8>> {
     }
     let tmp = std::env::temp_dir().join(format!("mio-{}.png", uuid::Uuid::new_v4()));
     let result = Command::new("/usr/bin/sips")
-        .args(["-s", "format", "png", "-Z", "48"])
+        .args(["-s", "format", "png", "-Z", "32"])
         .arg(icon)
         .arg("--out")
         .arg(&tmp)

@@ -38,44 +38,14 @@
   overflow-y: auto;
 }
 
-.mac-sidebar-controls {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 2px 6px 2px;
+/* Fixed non-scrolling safe-area drag region for macOS native Overlay traffic lights */
+.mac-traffic-spacer {
+  height: 38px;
+  flex-shrink: 0;
 }
 
-.mac-dot {
-  width: 12px;
-  height: 12px;
-  border-radius: 9999px;
-  border: none;
-  padding: 0;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  cursor: pointer;
-  color: transparent;
-  transition: transform 180ms var(--spring), color 120ms ease;
-}
-
-.mac-sidebar-controls:hover .mac-dot {
-  color: rgba(15, 23, 42, 0.72);
-}
-.mac-dot:hover {
-  transform: scale(1.12);
-}
-.mac-dot:active {
-  transform: scale(0.92);
-}
-.mac-dot.close {
-  background: #ff5f57;
-}
-.mac-dot.minimize {
-  background: #febc2e;
-}
-.mac-dot.maximize {
-  background: #28c840;
+.mac-traffic-spacer + .sidebar-top {
+  padding-top: 8px;
 }
 
 .brand-row {

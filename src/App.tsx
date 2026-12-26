@@ -593,7 +593,7 @@ export function App() {
   const handleCloseWindow = () => {
     if (isTauri()) {
       setWindowVisible(false);
-      void getCurrentWindow().hide();
+      void getCurrentWindow().close();
     }
   };
 
@@ -1413,9 +1413,6 @@ export function App() {
           windowVisible={windowVisible}
           platform={platform}
           runtimeMode={runtimeMode}
-          onMinimize={handleMinimize}
-          onToggleMaximize={handleToggleMaximize}
-          onClose={handleCloseWindow}
           onStartDrag={handleStartDrag}
         />
       )}

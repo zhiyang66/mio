@@ -1,7 +1,3 @@
-import mistWallpaper from "../assets/themes/mist.webp";
-import sakuraWallpaper from "../assets/themes/sakura.webp";
-import auroraWallpaper from "../assets/themes/aurora.webp";
-import midnightWallpaper from "../assets/themes/midnight.webp";
 import type { ThemeMode } from "../types";
 
 export interface ThemeOption {
@@ -31,8 +27,7 @@ export const THEME_OPTIONS: ThemeOption[] = [
     desc: "远山淡雾浅色",
     isDark: false,
     hasWallpaper: true,
-    swatchBg: "#eef4fc",
-    swatchImage: mistWallpaper,
+    swatchBg: "linear-gradient(145deg, #f5f9ff 0%, #dbeafe 52%, #bfd7f8 100%)",
     swatchAccent: "#1d6fe8",
   },
   {
@@ -41,8 +36,7 @@ export const THEME_OPTIONS: ThemeOption[] = [
     desc: "柔焦暖杏浅色",
     isDark: false,
     hasWallpaper: true,
-    swatchBg: "#fdf8f5",
-    swatchImage: sakuraWallpaper,
+    swatchBg: "linear-gradient(145deg, #fff9f5 0%, #fce7f3 54%, #fde2d2 100%)",
     swatchAccent: "#be185d",
   },
   {
@@ -60,8 +54,7 @@ export const THEME_OPTIONS: ThemeOption[] = [
     desc: "天幕极光深色",
     isDark: true,
     hasWallpaper: true,
-    swatchBg: "#0a121e",
-    swatchImage: auroraWallpaper,
+    swatchBg: "linear-gradient(145deg, #07131e 0%, #0f293a 52%, #134e4a 100%)",
     swatchAccent: "#2dd4bf",
   },
   {
@@ -70,8 +63,7 @@ export const THEME_OPTIONS: ThemeOption[] = [
     desc: "建筑线纹深色",
     isDark: true,
     hasWallpaper: true,
-    swatchBg: "#0e0d19",
-    swatchImage: midnightWallpaper,
+    swatchBg: "linear-gradient(145deg, #0d0b1a 0%, #1e1638 54%, #312054 100%)",
     swatchAccent: "#c084fc",
   },
 ];

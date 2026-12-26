@@ -121,7 +121,7 @@ export function useCorePolling({
             if (seen.has(item.id)) continue;
             seen.add(item.id);
             merged.push(item);
-            if (merged.length >= 300) break;
+            if (merged.length >= 150) break;
           }
           return merged;
         });
@@ -244,9 +244,13 @@ export function useCorePolling({
     return () => window.clearInterval(id);
   }, [runtimeMode, tab, authenticated, hasState, windowVisible, refreshSystemProcesses]);
 
-  // Refresh logs when logs modal is open, visible, and authenticated
+  // Refresh logs when logs modal is open, visible, and authenticated; release when closed
   useEffect(() => {
-    if (!logsModalOpen || !authenticated || !hasState || !windowVisible) return;
+    if (!logsModalOpen) {
+      setLogs((prev) => (prev.length > 0 ? [] : prev));
+      return;
+    }
+    if (!authenticated || !hasState || !windowVisible) return;
     let cancelled = false;
     const fetchLogs = async () => {
       try {

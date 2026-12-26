@@ -22,11 +22,11 @@ use kaze_core::{config_gen, store};
 use local_api::LocalApiManager;
 use std::collections::HashMap;
 use std::process::Command;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use tauri::menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
-use tauri::{Emitter, Manager, RunEvent, State, WindowEvent, Wry};
+use tauri::{Emitter, Manager, RunEvent, State, WebviewWindowBuilder, WindowEvent, Wry};
 use tokio::sync::Mutex;
 
 pub struct TrayControls {
@@ -43,6 +43,8 @@ pub struct AppState {
     pub local_api: LocalApiManager,
     pub tray: Arc<Mutex<Option<TrayControls>>>,
     pub skip_exit_cleanup: Arc<AtomicBool>,
+    pub hide_generation: Arc<AtomicU64>,
+    pub tray_sleeping: Arc<AtomicBool>,
 }
 
 async fn sync_tray_menu(state: &AppState, cfg: &AppConfig) {
@@ -1412,12 +1414,89 @@ fn ensure_linux_desktop_icon() {
     let _ = fs::write(apps_dir.join("io.kaze.mihomo.desktop"), &desktop_content);
 }
 
+const TRAY_WEBVIEW_IDLE_SECS: u64 = 15;
+
+fn configure_main_window(window: &tauri::WebviewWindow) {
+    if let Ok(win_icon) =
+        tauri::image::Image::from_bytes(include_bytes!("../icons/128x128@2x.png"))
+    {
+        let _ = window.set_icon(win_icon);
+    }
+    #[cfg(target_os = "windows")]
+    enable_windows_rounded_corners(window);
+}
+
+fn schedule_tray_sleep(app: &tauri::AppHandle) {
+    let st = app.state::<AppState>();
+    let gen = st.hide_generation.fetch_add(1, Ordering::SeqCst) + 1;
+    let handle = app.clone();
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(std::time::Duration::from_secs(TRAY_WEBVIEW_IDLE_SECS)).await;
+        let st = handle.state::<AppState>();
+        if st.hide_generation.load(Ordering::SeqCst) != gen
+            || st.skip_exit_cleanup.load(Ordering::SeqCst)
+        {
+            return;
+        }
+        if let Some(win) = handle.get_webview_window("main") {
+            if !win.is_visible().unwrap_or(false) {
+                st.tray_sleeping.store(true, Ordering::SeqCst);
+                let _ = win.destroy();
+                kaze_core::mrs::invalidate_all_cache();
+                app_icons::clear_icon_cache();
+            }
+        }
+    });
+}
+
 fn show_main_window(app: &tauri::AppHandle) {
+    if let Some(st) = app.try_state::<AppState>() {
+        st.hide_generation.fetch_add(1, Ordering::SeqCst);
+        st.tray_sleeping.store(false, Ordering::SeqCst);
+    }
     if let Some(w) = app.get_webview_window("main") {
         let _ = w.show();
         let _ = w.unminimize();
         let _ = w.set_focus();
         let _ = app.emit("window-visibility-changed", true);
+        return;
+    }
+    if let Some(win_cfg) = app.config().app.windows.first().cloned() {
+        if let Ok(builder) = WebviewWindowBuilder::from_config(app, &win_cfg) {
+            if let Ok(w) = builder.build() {
+                configure_main_window(&w);
+                let _ = w.show();
+                let _ = w.set_focus();
+                let _ = app.emit("window-visibility-changed", true);
+            }
+        }
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn enable_windows_rounded_corners(window: &tauri::WebviewWindow) {
+    const DWMWA_WINDOW_CORNER_PREFERENCE: u32 = 33;
+    const DWMWCP_ROUND: u32 = 2;
+    #[link(name = "dwmapi")]
+    extern "system" {
+        fn DwmSetWindowAttribute(
+            hwnd: *mut std::ffi::c_void,
+            dw_attribute: u32,
+            pv_attribute: *const std::ffi::c_void,
+            cb_attribute: u32,
+        ) -> i32;
+    }
+    if let Ok(hwnd) = window.hwnd() {
+        let preference = DWMWCP_ROUND;
+        // SAFETY: valid top-level HWND and stack-allocated u32 matching cb_attribute.
+        unsafe {
+            let _ = DwmSetWindowAttribute(
+                hwnd.0 as *mut std::ffi::c_void,
+                DWMWA_WINDOW_CORNER_PREFERENCE,
+                (&preference as *const u32).cast(),
+                std::mem::size_of::<u32>() as u32,
+            );
+        }
     }
 }
 
@@ -1474,11 +1553,7 @@ pub fn run() {
             let core_arc = st.service.core.clone();
 
             if let Some(main_win) = app.get_webview_window("main") {
-                if let Ok(win_icon) =
-                    tauri::image::Image::from_bytes(include_bytes!("../icons/128x128@2x.png"))
-                {
-                    let _ = main_win.set_icon(win_icon);
-                }
+                configure_main_window(&main_win);
             }
 
             let show_i = MenuItem::with_id(app, "show", "打开主窗口", true, None::<&str>)?;
@@ -1820,6 +1895,7 @@ pub fn run() {
                         api.prevent_close();
                         let _ = window.hide();
                         let _ = window.emit("window-visibility-changed", false);
+                        schedule_tray_sleep(window.app_handle());
                     }
                     WindowEvent::Resized(_) => {
                         let minimized = window.is_minimized().unwrap_or(false);
@@ -1832,6 +1908,10 @@ pub fn run() {
                         let visible = window.is_visible().unwrap_or(true)
                             && !window.is_minimized().unwrap_or(false);
                         if visible {
+                            if let Some(st) = window.app_handle().try_state::<AppState>() {
+                                st.hide_generation.fetch_add(1, Ordering::SeqCst);
+                                st.tray_sleeping.store(false, Ordering::SeqCst);
+                            }
                             was_minimized.store(false, Ordering::SeqCst);
                             let _ = window.emit("window-visibility-changed", true);
                         }
@@ -1954,20 +2034,34 @@ pub fn run() {
     let local_api = LocalApiManager::new();
     let tray_arc = Arc::new(Mutex::new(None));
     let skip_exit_arc = Arc::new(AtomicBool::new(false));
+    let hide_gen_arc = Arc::new(AtomicU64::new(0));
+    let tray_sleeping_arc = Arc::new(AtomicBool::new(false));
 
     app.manage(AppState {
         service,
         local_api: local_api.clone(),
         tray: tray_arc,
         skip_exit_cleanup: skip_exit_arc.clone(),
+        hide_generation: hide_gen_arc,
+        tray_sleeping: tray_sleeping_arc.clone(),
     });
 
     let cleanup_core = core_arc;
     let cleanup_local_api = local_api;
     let cleanup_cfg = config_arc;
     let cleanup_skip = skip_exit_arc;
+    let cleanup_tray_sleeping = tray_sleeping_arc;
 
     app.run(move |app_handle, event| {
+        if let RunEvent::ExitRequested { ref api, code, .. } = event {
+            if code.is_none()
+                && !cleanup_skip.load(Ordering::SeqCst)
+                && cleanup_tray_sleeping.load(Ordering::SeqCst)
+            {
+                api.prevent_exit();
+                return;
+            }
+        }
         #[cfg(target_os = "macos")]
         if let RunEvent::Reopen {
             has_visible_windows: false,

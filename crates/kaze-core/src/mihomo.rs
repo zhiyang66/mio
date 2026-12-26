@@ -19,8 +19,8 @@ use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::{Child, Command};
 use tokio::sync::Mutex;
 
-const MAX_LOGS: usize = 500;
-const MAX_CLOSED_CONNECTIONS: usize = 300;
+const MAX_LOGS: usize = 300;
+const MAX_CLOSED_CONNECTIONS: usize = 150;
 
 #[derive(Default)]
 struct ConnectionTracker {
@@ -581,6 +581,14 @@ impl MihomoManager {
                     ),
                 )
                 .await;
+            }
+        } else {
+            // Keep desktop Mihomo Go heap lean without hurting throughput unless user overrides env vars.
+            if std::env::var("GOMEMLIMIT").ok().filter(|v| !v.trim().is_empty()).is_none() {
+                cmd.env("GOMEMLIMIT", "96MiB");
+            }
+            if std::env::var("GOGC").ok().filter(|v| !v.trim().is_empty()).is_none() {
+                cmd.env("GOGC", "50");
             }
         }
 

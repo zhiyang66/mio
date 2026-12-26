@@ -13,7 +13,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::UNIX_EPOCH;
 
 const MAX_DECOMPRESSED_BYTES: u64 = 32 * 1024 * 1024;
-const MAX_CACHED_RULESETS: usize = 4;
+const MAX_CACHED_RULESETS: usize = 2;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct FileStamp {

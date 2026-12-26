@@ -17,14 +17,14 @@ function requestIcon(lookupKey: string, exePath?: string) {
   }
   let result = pendingIcons.get(id);
   if (!result) {
-    if (pendingIcons.size >= 160) {
+    if (pendingIcons.size >= 64) {
       pendingIcons.delete(pendingIcons.keys().next().value!);
     }
     result = api
       .getAppIcon(lookupKey)
       .catch(() => null)
       .then((icon) => {
-        if (resolvedIcons.size >= 160) {
+        if (resolvedIcons.size >= 64) {
           resolvedIcons.delete(resolvedIcons.keys().next().value!);
         }
         resolvedIcons.set(id, icon);
